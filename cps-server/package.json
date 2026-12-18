@@ -1,0 +1,23 @@
+{
+  "name": "suanli-cps-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "算利聚合 CPS 聚合返利后端服务（用户端 + 运营中台 API）",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js",
+    "migrate": "node scripts/migrate.js",
+    "seed": "node scripts/seed.js",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check src/server.js"
+  },
+  "dependencies": {
+    "mysql2": "^3.11.5"
+  }
+}

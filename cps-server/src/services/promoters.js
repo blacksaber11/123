@@ -1,0 +1,768 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const { badRequest, forbidden, notFound, conflict, newId, yuan, monthKey, prevMonthKey, monthRangeMs, startOfDayMs, maskNickname } = require('../util');
+const { getCommissionConfig, getPromoterLevels, audit, verifyDualReview } = require('./config');
+const { inspectText } = require('./catalog');
+const { encryptField } = require('../security/crypto');
+
+async function notify(storeOrTx, userId, type, title, content) {
+  await storeOrTx.insert('notifications', newId('ntf'), { userId, type, title, content, read: false, createdAt: Date.now() });
+}
+
+async function computeLeaderQualifiedAt(storeOrTx, leader, atMs) {
+  if (!leader || !leader.isLeader || leader.leaderStatus !== 'active' || leader.riskStatus === 'frozen' || leader.riskStatus === 'banned') return false;
+  const mk = monthKey(atMs);
+  if (leader.protectedMonth === mk) return true;
+  const prev = prevMonthKey(atMs);
+  const review = await storeOrTx.get('leader_monthly_reviews', `${leader.id}:${prev}`);
+  return !!(review && review.qualified);
+}
+
+async function resolveTeamContext(storeOrTx, buyer, sharer, atMs) {
+  let teamId = null;
+  if (buyer && buyer.teamId) {
+    const buyerTeam = await storeOrTx.get('teams', buyer.teamId);
+    if (buyerTeam && buyerTeam.status === 'active') {
+      if (buyer.isLeader && buyer.leaderTeamId === buyerTeam.id) teamId = buyerTeam.id;
+      else {
+        const member = (await storeOrTx.findBy('team_members', 'teamId', buyerTeam.id)).filter(m => m.userId === buyer.id && m.status === 'active')[0];
+        if (member) teamId = buyerTeam.id;
+      }
+    }
+  }
+  if (!teamId && sharer && sharer.teamId) {
+    const sharerTeam = await storeOrTx.get('teams', sharer.teamId);
+    if (sharerTeam && sharerTeam.status === 'active') {
+      const member = (await storeOrTx.findBy('team_members', 'teamId', sharerTeam.id)).filter(m => m.userId === sharer.id && m.status === 'active')[0];
+      if (member || (sharer.isLeader && sharer.leaderTeamId === sharerTeam.id)) teamId = sharerTeam.id;
+    }
+  }
+  if (!teamId) return null;
+  const team = await storeOrTx.get('teams', teamId);
+  if (!team || team.status !== 'active') return null;
+  const leader = await storeOrTx.get('users', team.leaderId);
+  if (!leader) return null;
+  const qualified = await computeLeaderQualifiedAt(storeOrTx, leader, atMs);
+  return {
+    id: team.id,
+    leaderId: leader.id,
+    leaderLevel: leader.level || 3,
+    leaderQualified: qualified,
+    leaderFrozen: leader.riskStatus === 'frozen' || leader.riskStatus === 'banned'
+  };
+}
+
+function publicTeamMember(m, user) {
+  return { userId: user.id, uid: user.id.slice(-6).toUpperCase(), nickname: maskNickname(user.nickname), level: user.level, joinedAt: m.joinedAt, status: m.status };
+}
+
+async function promoterOverview(ctx, user) {
+  const { store } = ctx;
+  const cfg = await getCommissionConfig(store);
+  const levels = await getPromoterLevels(store);
+  const beanAccount = await store.get('gold_bean_accounts', user.id);
+  const orderMap = new Map();
+  for (const o of [...(await store.findBy('orders', 'buyerId', user.id)), ...(await store.findBy('orders', 'sharerId', user.id))]) {
+    if (o.status === 'credited') orderMap.set(o.id, o);
+  }
+  const orders = Array.from(orderMap.values());
+  const shareOrders = orders.filter(o => o.sharerId === user.id && o.buyerId !== user.id);
+  const relations = (await store.findBy('user_relations', 'inviterId', user.id)).filter(r => r.status === 'active');
+  let validInvitees = 0;
+  for (const r of relations) {
+    const inviteeOrders = (await store.findBy('orders', 'buyerId', r.inviteeId)).filter(o => o.status === 'credited');
+    if (inviteeOrders.length) validInvitees += 1;
+  }
+  const member = user.teamId ? (await store.findBy('team_members', 'userId', user.id)).filter(m => m.status === 'active')[0] : null;
+  const leaderTeam = user.isLeader ? await store.get('teams', user.leaderTeamId) : null;
+  const currentMonth = monthKey(Date.now());
+  const monthOrders = orders.filter(o => monthKey(o.creditedAt || o.createdAt) === currentMonth);
+  const shareIncomeBeans = shareOrders.reduce((s, o) => {
+    const snap = o.commissionSnapshot;
+    return s + (snap && snap.sharerId === user.id ? snap.sharerCommissionCents : 0);
+  }, 0);
+  return {
+    opened: !!user.opened,
+    level: user.level,
+    levelName: (levels.levels[user.level] || levels.levels[1]).name,
+    beanAccount: user.opened ? {
+      availableBeans: beanAccount ? beanAccount.availableBeans : 0,
+      pendingBeans: beanAccount ? beanAccount.pendingBeans : 0,
+      totalEarnedBeans: beanAccount ? beanAccount.totalEarnedBeans : 0,
+      totalExchangedBeans: beanAccount ? beanAccount.totalExchangedBeans : 0,
+      negativeBeans: beanAccount && beanAccount.availableBeans < 0 ? -beanAccount.availableBeans : 0
+    } : null,
+    shareOrdersCount: shareOrders.length,
+    shareIncomeBeans,
+    validOrders: orders.length,
+    directInvitees: relations.length,
+    validInvitees,
+    inviteCode: user.inviteCode,
+    team: member ? { teamId: member.teamId, joinedAt: member.joinedAt, lockUntil: member.lockUntil } : null,
+    isLeader: !!user.isLeader,
+    leaderStatus: user.leaderStatus || null,
+    leaderTeam: leaderTeam ? { id: leaderTeam.id, name: leaderTeam.name, inviteCode: leaderTeam.inviteCode } : null,
+    currentMonthOrders: monthOrders.length,
+    levelsPreview: [1, 2, 3].map(lv => ({ level: lv, name: levels.levels[lv].name, minOrders: levels.levels[lv].minOrders, minBeans: levels.levels[lv].minBeans, minInvitees: levels.levels[lv].minInvitees || 0 })),
+    // 仅说明展示口径，不对外披露佣金比例与平台佣金基数
+    exampleRatioNote: '商品页会展示本单预计返现金额；不同商品、不同等级返现金额不同，实际以商品页展示与最终结算为准',
+    internalConfigVersion: undefined
+  };
+}
+
+async function openPromoter(ctx, user, input, meta = {}) {
+  const { store } = ctx;
+  if (input.agreed !== true) throw badRequest('请先同意《推客协议》');
+  if (input.feePaid) throw badRequest('推客开通为 0 元，不得付费购买推广资格');
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (fresh.riskStatus === 'frozen' || fresh.riskStatus === 'banned') throw forbidden('账号存在风控限制，暂无法开通');
+    if (!fresh.realNameVerified) throw badRequest('请先完成实名认证');
+    if (fresh.opened) return { opened: true, level: fresh.level, alreadyOpened: true };
+    const updated = await tx.update('users', fresh.id, { opened: true, level: Math.max(1, fresh.level || 1), promoterActivatedAt: Date.now(), updatedAt: Date.now() });
+    await tx.insert('agreement_records', newId('agr'), { userId: fresh.id, type: 'promoter_agreement', version: String(input.version || '1.8'), agreed: true, ip: meta.ip || null, createdAt: Date.now() });
+    await tx.insert('gold_bean_accounts', fresh.id, { userId: fresh.id, availableBeans: 0, pendingBeans: 0, frozenBeans: 0, totalEarnedBeans: 0, totalExchangedBeans: 0, createdAt: Date.now() });
+    await tx.insert('cash_accounts', fresh.id, { userId: fresh.id, availableCents: 0, frozenCents: 0, totalWithdrawnCents: 0, totalExchangedCents: 0, createdAt: Date.now() });
+    await notify(tx, fresh.id, 'promoter_opened', '推客已开通', '已成功 0 元开通推客，当前 Lv1 初级推客');
+    await audit(tx, { action: 'open_promoter', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id, ip: meta.ip, requestId: meta.requestId });
+    return { opened: true, level: updated.level };
+  });
+}
+
+async function createPromoterLink(ctx, user, input, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (!fresh.opened) throw forbidden('未开通推客不可生成推广链接');
+    if (fresh.riskStatus === 'frozen' || fresh.riskStatus === 'banned') throw forbidden('账号存在风控限制，暂不可转链');
+    const product = await tx.get('products', String(input.productId || ''));
+    if (!product || product.status !== 'active') throw notFound('商品不存在或已下架');
+    const ch = await tx.get('channels', product.channelKey);
+    if (!ch || ch.status !== 'connected') throw badRequest('该平台待接入，暂不支持转链');
+    if (ch.guideOnly) throw badRequest('该场景仅导购，不支持转链归因');
+    if (input.text) {
+      const ins = await inspectText(tx, input.text);
+      if (!ins.passed) throw badRequest('推广文案包含违规词：' + ins.hits.join('、'));
+    }
+    const slotId = `slot_${fresh.id}`;
+    let slot = await tx.get('promotion_slots', slotId);
+    if (!slot) slot = await tx.insert('promotion_slots', slotId, { channelKey: product.channelKey, name: `${fresh.nickname}的推广位`, ownerType: 'promoter', ownerId: fresh.id, param: `p_${fresh.id.slice(-8)}`, status: 'active', createdAt: Date.now() });
+    const clickToken = crypto.randomBytes(12).toString('hex');
+    await tx.insert('click_logs', clickToken, {
+      clickToken, userId: fresh.id, promoterId: fresh.id, slotId: slot.id, channelKey: product.channelKey,
+      productId: product.id, activityId: input.activityId || null, createdAt: Date.now(), ip: meta.ip || null, deviceId: meta.deviceId || null
+    });
+    return {
+      productId: product.id,
+      platform: product.platform,
+      // H5 哈希路由（#/product/:id?ct=...）与微信小程序原生页面路径分别返回，避免两端混用
+      linkPath: `/product/${encodeURIComponent(product.id)}?ct=${clickToken}`,
+      miniPath: `/pages/product/product?id=${encodeURIComponent(product.id)}&ct=${clickToken}`,
+      clickToken,
+      wxCodePlaceholder: `promoter_${fresh.id.slice(-6)}_${product.id}`,
+      shareText: `${product.title} 券后 ¥${yuan(product.priceCents)}，点击查看`,
+      note: '分享成交以最终结算为准；淘宝在微信内需用户主动复制淘口令'
+    };
+  });
+}
+
+async function createClick(ctx, user, input, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const product = await tx.get('products', String(input.productId || ''));
+    if (!product || product.status !== 'active') throw notFound('商品不存在');
+    const ch = await tx.get('channels', product.channelKey);
+    if (!ch || ch.status !== 'connected') throw badRequest('该平台待接入，暂不可下单');
+    let promoterId = null;
+    let slotId = 'slot_platform';
+    if (input.promoterId) {
+      const promoter = await tx.get('users', String(input.promoterId));
+      if (promoter && promoter.opened) {
+        promoterId = promoter.id;
+        slotId = `slot_${promoter.id}`;
+        const slot = await tx.get('promotion_slots', slotId);
+        if (!slot) await tx.insert('promotion_slots', slotId, { channelKey: product.channelKey, name: `${promoter.nickname}的推广位`, ownerType: 'promoter', ownerId: promoter.id, param: `p_${promoter.id.slice(-8)}`, status: 'active', createdAt: Date.now() });
+      }
+    } else if (input.clickToken) {
+      const existing = await tx.get('click_logs', String(input.clickToken));
+      if (existing && existing.promoterId) { promoterId = existing.promoterId; slotId = existing.slotId; }
+    }
+    if (!input.promoterId && !input.clickToken) {
+      const platformSlot = await tx.get('promotion_slots', 'slot_platform');
+      if (!platformSlot) await tx.insert('promotion_slots', 'slot_platform', { channelKey: null, name: '平台公共位', ownerType: 'platform', ownerId: null, param: 'platform', status: 'active', createdAt: Date.now() });
+    }
+    const clickToken = crypto.randomBytes(12).toString('hex');
+    await tx.insert('click_logs', clickToken, {
+      clickToken, userId: user.id, promoterId, slotId, channelKey: product.channelKey,
+      productId: product.id, activityId: input.activityId || null, createdAt: Date.now(), ip: meta.ip || null, deviceId: meta.deviceId || null
+    });
+    const channelsMod = require('../domain/channels');
+    const def = channelsMod.findChannelDef(product.channelKey) || { type: product.channelType, shortName: product.platform };
+    return {
+      clickToken,
+      productId: product.id,
+      platform: def ? channelsMod.displayPlatform(def, product.platform) : '合作平台',
+      pending: false,
+      expiresAt: Date.now() + 15 * 60 * 1000
+    };
+  });
+}
+
+async function bindInvite(ctx, user, input, meta = {}) {
+  const { store } = ctx;
+  const code = String(input.inviteCode || '').trim().toUpperCase();
+  if (!code) throw badRequest('邀请码不能为空');
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (fresh.inviterId) throw conflict('已绑定邀请关系');
+    const inviter = (await tx.findBy('users', 'inviteCode', code))[0];
+    if (!inviter) throw notFound('邀请码无效');
+    if (inviter.id === fresh.id) throw badRequest('不能绑定自己的邀请码');
+    // 防循环绑定：沿邀请人上级链向上回溯，若回到当前用户则拒绝
+    let cursor = inviter.inviterId || null;
+    let steps = 0;
+    while (cursor) {
+      if (cursor === fresh.id) throw badRequest('邀请关系不能形成循环绑定');
+      steps += 1;
+      if (steps > 100) throw badRequest('邀请关系层级异常');
+      const up = await tx.get('users', cursor, { lock: false });
+      cursor = up ? up.inviterId || null : null;
+    }
+    const existing = (await tx.findBy('user_relations', 'inviteeId', fresh.id)).filter(r => r.status === 'active')[0];
+    const cfg = await getCommissionConfig(tx);
+    const lockDays = cfg.teamLockDays || 30;
+    if (existing && existing.lockedUntil > Date.now()) throw conflict('邀请关系锁定期内不可更换');
+    if (existing) await tx.update('user_relations', existing.id, { status: 'expired', expiredAt: Date.now() });
+    await tx.insert('user_relations', newId('rel'), { inviterId: inviter.id, inviteeId: fresh.id, lockedUntil: Date.now() + lockDays * 86400000, status: 'active', createdAt: Date.now() });
+    await tx.update('users', fresh.id, { inviterId: inviter.id });
+    await audit(tx, { action: 'bind_invite', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id, detail: { inviterId: inviter.id }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, inviterId: inviter.id, note: '邀请关系仅用于等级统计，不产生人头奖励' };
+  });
+}
+
+async function leaderApplyProgress(ctx, user, includeInternal = false) {
+  const { store } = ctx;
+  const nowMs = Date.now();
+  const since = nowMs - 30 * 86400000;
+  const orders = (await store.findBy('orders', 'buyerId', user.id)).filter(o => o.status === 'credited' && (o.creditedAt || o.createdAt) >= since);
+  const netCCents = orders.reduce((s, o) => s + (o.netCCents || 0), 0);
+  const cfg = await getCommissionConfig(store);
+  const checks = {
+    realName: !!user.realNameVerified,
+    level3: (user.level || 1) >= 3,
+    opened: !!user.opened,
+    noRisk: user.riskStatus === 'normal',
+    orders: orders.length >= cfg.applyMinOrders30d,
+    netCommission: netCCents >= cfg.applyMinNetCCents30d
+  };
+  const out = {
+    eligible: checks.realName && checks.level3 && checks.opened && checks.noRisk && (checks.orders || checks.netCommission),
+    checks,
+    orders30d: orders.length,
+    ordersThreshold: cfg.applyMinOrders30d,
+    note: '团长不支持自助开通，须联系平台客服，由平台核实后人工开通；具体考核标准以客服说明为准'
+  };
+  // 平台佣金总额仅内部使用（管理员审核/存档），不下发给用户端
+  if (includeInternal) out.income30dCents = netCCents;
+  return out;
+}
+
+async function registerLeaderContact(ctx, user, input, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const progress = await leaderApplyProgress({ store: tx }, user, true);
+    if (!user.opened) throw forbidden('请先 0 元开通推客');
+    const income30dCents = progress.income30dCents || 0;
+    delete progress.income30dCents;
+    const doc = await tx.insert('leader_applies', newId('lap'), {
+      userId: user.id, teamName: String(input.teamName || `${user.nickname}的团队`).slice(0, 40),
+      status: 'contacted', note: '用户已在团长入驻页联系平台客服', eligibleSnapshot: progress.eligible,
+      orders30d: progress.orders30d, income30dCents, createdAt: Date.now()
+    });
+    await notify(tx, user.id, 'leader_apply_contacted', '团长入驻登记', '已登记，平台客服将联系您核实条件并说明入驻要求');
+    await audit(tx, { action: 'leader_contact', module: 'users', actor: { type: 'user', id: user.id, name: user.nickname, role: 'user' }, target: user.id, ip: meta.ip, requestId: meta.requestId });
+    return { registered: true, applyId: doc.id, progress };
+  });
+}
+
+async function adminLeaderAction(ctx, actor, userId, input, meta = {}) {
+  const { store } = ctx;
+  const action = input.action;
+  if (!['approve', 'reject', 'freeze', 'unfreeze', 'cancel'].includes(action)) throw badRequest('操作不合法');
+  const reason = String(input.reason || '').trim();
+  if (!reason) throw badRequest('必须填写原因');
+  return store.transaction(async (tx) => {
+    const review = await verifyDualReview(tx, actor, input, `leader_${action}`, userId);
+    const reviewerId = review.reviewer.id;
+    const user = await tx.get('users', userId);
+    if (!user) throw notFound('用户不存在');
+    const nowMs = Date.now();
+    if (action === 'approve') {
+      if (user.isLeader && user.leaderStatus === 'active') throw conflict('已是团长');
+      if (!input.override) {
+        const p = await leaderApplyProgress({ store: tx }, user);
+        if (!p.eligible) throw badRequest('不满足团长开通条件，如需豁免请填写 override 与原因走双人复核');
+      } else if (reason.length < 4) {
+        throw badRequest('豁免开通必须详细填写原因');
+      }
+      if (!user.realNameVerified || !user.opened) throw badRequest('需已实名并已开通推客');
+      if (input.agreementConfirmed === false) throw badRequest('需确认团长已同意《推客团长协议》');
+      const teamId = user.leaderTeamId && await tx.get('teams', user.leaderTeamId) ? user.leaderTeamId : newId('team');
+      const teamName = String(input.teamName || `${user.nickname}的团队`).slice(0, 40);
+      const inviteCode = crypto.randomBytes(5).toString('hex').toUpperCase();
+      const existingTeam = await tx.get('teams', teamId);
+      if (existingTeam) await tx.update('teams', teamId, { leaderId: user.id, name: teamName, status: 'active', inviteCode, inviteExpiresAt: nowMs + 30 * 86400000, updatedAt: nowMs });
+      else await tx.insert('teams', teamId, { leaderId: user.id, name: teamName, status: 'active', inviteCode, inviteExpiresAt: nowMs + 30 * 86400000, createdAt: nowMs });
+      await tx.update('users', user.id, {
+        isLeader: true, leaderStatus: 'active', leaderTeamId: teamId, teamId,
+        leaderApprovedAt: nowMs, protectedMonth: monthKey(nowMs), leaderConsecutiveMissed: 0, updatedAt: nowMs
+      });
+      const applies = (await tx.findBy('leader_applies', 'userId', user.id)).filter(a => a.status === 'contacted');
+      for (const a of applies) await tx.update('leader_applies', a.id, { status: 'approved', reviewedBy: actor.id, reviewerId, reason, reviewedAt: nowMs });
+      await tx.insert('agreement_records', newId('agr'), { userId: user.id, type: 'leader_agreement', version: String(input.agreementVersion || '1.8'), agreed: true, recordedBy: actor.id, createdAt: nowMs });
+      await notify(tx, user.id, 'leader_approved', '团长已开通', '您已成为推客团长，可进入团长中心管理团队');
+      await audit(tx, { action: 'leader_approve', module: 'users', actor, target: user.id, detail: { reviewerId, reason, override: !!input.override, teamId }, ip: meta.ip, requestId: meta.requestId });
+      return { ok: true, teamId, status: 'active' };
+    }
+    if (action === 'reject') {
+      const applies = (await tx.findBy('leader_applies', 'userId', user.id)).filter(a => a.status === 'contacted');
+      for (const a of applies) await tx.update('leader_applies', a.id, { status: 'rejected', reviewedBy: actor.id, reviewerId, reason, reviewedAt: nowMs });
+      await audit(tx, { action: 'leader_reject', module: 'users', actor, target: user.id, detail: { reviewerId, reason }, ip: meta.ip, requestId: meta.requestId });
+      return { ok: true, status: 'rejected' };
+    }
+    if (!user.isLeader) throw conflict('该用户不是团长');
+    if (action === 'freeze') {
+      await tx.update('users', user.id, { leaderStatus: 'frozen', updatedAt: nowMs });
+      await audit(tx, { action: 'leader_freeze', module: 'users', actor, target: user.id, detail: { reviewerId, reason }, ip: meta.ip, requestId: meta.requestId });
+      return { ok: true, status: 'frozen' };
+    }
+    if (action === 'unfreeze') {
+      if (user.leaderStatus !== 'frozen') throw conflict('团长未被冻结');
+      await tx.update('users', user.id, { leaderStatus: 'active', updatedAt: nowMs });
+      await audit(tx, { action: 'leader_unfreeze', module: 'users', actor, target: user.id, detail: { reviewerId, reason }, ip: meta.ip, requestId: meta.requestId });
+      return { ok: true, status: 'active' };
+    }
+    if (action === 'cancel') {
+      await tx.update('users', user.id, { isLeader: false, leaderStatus: 'revoked', leaderTeamId: null, teamId: null, leaderConsecutiveMissed: 0, updatedAt: nowMs });
+      if (user.leaderTeamId) {
+        const team = await tx.get('teams', user.leaderTeamId);
+        if (team) {
+          await tx.update('teams', team.id, { status: 'closed', closedAt: nowMs, closedBy: actor.id });
+          const members = (await tx.findBy('team_members', 'teamId', team.id)).filter(m => m.status === 'active');
+          for (const m of members) {
+            await tx.update('team_members', m.id, { status: 'released', leftAt: nowMs, releaseReason: 'leader_cancelled' });
+            await tx.update('users', m.userId, { teamId: null });
+            await notify(tx, m.userId, 'team_released', '团队关系已解除', '团长资格已取消，您可选择加入其他团队或保持普通推客身份');
+          }
+        }
+      }
+      await notify(tx, user.id, 'leader_cancelled', '团长资格已取消', `原因：${reason}`);
+      await audit(tx, { action: 'leader_cancel', module: 'users', actor, target: user.id, detail: { reviewerId, reason }, ip: meta.ip, requestId: meta.requestId });
+      return { ok: true, status: 'revoked' };
+    }
+    throw badRequest('操作不合法');
+  });
+}
+
+async function leaderGenerateInvite(ctx, user, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (!fresh.isLeader || fresh.leaderStatus !== 'active') throw forbidden('仅有效团长可生成团队邀请');
+    const team = await tx.get('teams', fresh.leaderTeamId);
+    if (!team || team.status !== 'active') throw notFound('团队不存在');
+    const inviteCode = team.inviteCode || crypto.randomBytes(5).toString('hex').toUpperCase();
+    await tx.update('teams', team.id, { inviteCode, inviteExpiresAt: Date.now() + 30 * 86400000, updatedAt: Date.now() });
+    return {
+      teamId: team.id, teamName: team.name, inviteCode,
+      sharePath: `/join-confirm/${encodeURIComponent(inviteCode)}`,
+      miniPath: `/pages/team-join/team-join?code=${encodeURIComponent(inviteCode)}`,
+      note: '仅可通过团长分享的小程序卡片进入入团确认页；团员须勾选同意《团规》与信息授权后确认加入'
+    };
+  });
+}
+
+async function getTeamCard(ctx, code) {
+  const { store } = ctx;
+  const inviteCode = String(code || '').trim().toUpperCase();
+  const team = (await store.findBy('teams', 'inviteCode', inviteCode)).filter(t => t.status === 'active')[0];
+  if (!team) throw notFound('团队邀请无效或已失效');
+  if (team.inviteExpiresAt && team.inviteExpiresAt < Date.now()) throw notFound('团队邀请已过期');
+  const leader = await store.get('users', team.leaderId);
+  return {
+    teamId: team.id,
+    teamName: team.name,
+    leaderNickname: maskNickname(leader.nickname),
+    benefits: ['团内分享佣金更有优势', '自购返现规则入团不变', '入团不收费'],
+    rules: { lockDays: 30, exitCooldownDays: 30, oneTeamOnly: true },
+    agreementNote: '需勾选「我已阅读并同意《团规》与信息授权」后确认加入',
+    noLeaderRewardShown: true
+  };
+}
+
+async function joinTeam(ctx, user, input, meta = {}) {
+  const { store } = ctx;
+  if (input.agreed !== true) throw badRequest('请先勾选同意《团规》与信息授权');
+  const cfg = await getCommissionConfig(store);
+  const code = String(input.inviteCode || '').trim().toUpperCase();
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (!fresh.opened) throw badRequest('请先 0 元开通推客后再确认入团');
+    if (!fresh.realNameVerified) throw badRequest('请先完成实名认证');
+    if (fresh.riskStatus !== 'normal') throw forbidden('账号存在风控限制，暂不可入团');
+    const team = (await tx.findBy('teams', 'inviteCode', code)).filter(t => t.status === 'active')[0];
+    if (!team) throw notFound('团队邀请无效或已失效');
+    if (team.inviteExpiresAt && team.inviteExpiresAt < Date.now()) throw notFound('团队邀请已过期');
+    if (fresh.isLeader) throw conflict('团长不可加入其他团队');
+    if (team.leaderId === fresh.id) throw badRequest('不可加入自己的团队');
+    const nowMs = Date.now();
+    const activeMember = (await tx.findBy('team_members', 'userId', fresh.id)).filter(m => m.status === 'active')[0];
+    if (activeMember) {
+      if (activeMember.teamId === team.id) throw conflict('已在该团队中');
+      if (activeMember.lockUntil && activeMember.lockUntil > nowMs) throw conflict('团关系锁定期内不可更换团队');
+      await tx.update('team_members', activeMember.id, { status: 'left', leftAt: nowMs });
+    }
+    const cooldownMs = (cfg.teamExitCooldownDays || 30) * 86400000;
+    const recentLeft = (await tx.findBy('team_members', 'userId', fresh.id)).filter(m => ['left', 'released', 'removed'].includes(m.status) && m.leftAt && m.leftAt + cooldownMs > nowMs)[0];
+    if (recentLeft && recentLeft.teamId !== team.id) throw conflict('退出 / 被移出团队 30 天内不可加入新团队');
+    if (recentLeft && recentLeft.teamId === team.id) throw conflict('退出 / 被移出团队 30 天内不可重新加入');
+    const lockDays = cfg.teamLockDays || 30;
+    const member = await tx.insert('team_members', newId('tm'), {
+      teamId: team.id, leaderId: team.leaderId, userId: fresh.id, status: 'active',
+      joinedAt: nowMs, lockUntil: nowMs + lockDays * 86400000, agreementVersion: String(input.agreementVersion || '1.8'),
+      ip: meta.ip || null, deviceId: meta.deviceId || null
+    });
+    await tx.update('users', fresh.id, { teamId: team.id, updatedAt: nowMs });
+    await tx.insert('agreement_records', newId('agr'), { userId: fresh.id, type: 'team_agreement', version: String(input.agreementVersion || '1.8'), agreed: true, ip: meta.ip || null, createdAt: nowMs });
+    await notify(tx, team.leaderId, 'team_member_joined', '新团员加入', '有新的团员确认加入您的团队');
+    await notify(tx, fresh.id, 'team_joined', '已加入团队', `已加入 ${team.name}，团内分享佣金按团内权益执行，自购返现规则不变`);
+    await audit(tx, { action: 'join_team', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id, detail: { teamId: team.id }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, teamId: team.id, teamName: team.name, joinedAt: member.joinedAt, lockUntil: member.lockUntil };
+  });
+}
+
+async function leaveTeam(ctx, user, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (fresh.isLeader) throw badRequest('团长请通过客服或后台处理团队退出 / 转让');
+    const member = (await tx.findBy('team_members', 'userId', fresh.id)).filter(m => m.status === 'active')[0];
+    if (!member) throw notFound('当前未加入任何团队');
+    const nowMs = Date.now();
+    await tx.update('team_members', member.id, { status: 'left', leftAt: nowMs });
+    await tx.update('users', fresh.id, { teamId: null, updatedAt: nowMs });
+    await notify(tx, member.leaderId, 'team_member_left', '团员退出', '有团员退出了团队');
+    await audit(tx, { action: 'leave_team', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id, detail: { teamId: member.teamId }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, note: '退出后 30 天内不可加入新团队' };
+  });
+}
+
+async function leaderCenter(ctx, user) {
+  const { store } = ctx;
+  const fresh = await store.get('users', user.id);
+  if (!fresh.isLeader) throw forbidden('仅团长可访问团长中心');
+  const cfg = await getCommissionConfig(store);
+  const team = fresh.leaderTeamId ? await store.get('teams', fresh.leaderTeamId) : null;
+  if (!team) throw notFound('团队不存在');
+  const members = (await store.findBy('team_members', 'teamId', team.id)).filter(m => m.status === 'active');
+  const teamOrders = await store.findBy('orders', 'teamId', team.id);
+  const teamMemberFlows = await Promise.all(members.map(m => store.findBy('profit_flows', 'userId', m.userId)));
+  const memberViews = [];
+  const nowMs = Date.now();
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    const u = await store.get('users', m.userId);
+    if (!u) continue;
+    const orders = teamOrders.filter(o => (o.buyerId === m.userId || o.sharerId === m.userId) && (o.status === 'credited' || o.status === 'pending_review'));
+    const commissionBeans = teamMemberFlows[i]
+      .filter(f => (f.type === 'buyer_self' || f.type === 'share') && f.teamId === team.id)
+      .reduce((sum, f) => sum + (f.amountCents || 0), 0);
+    memberViews.push({ ...publicTeamMember(m, u), orders: orders.length, commissionBeans, commissionYuan: yuan(commissionBeans) });
+  }
+  const mk = monthKey(nowMs);
+  const { start, end } = monthRangeMs(mk);
+  const monthTeamOrders = teamOrders.filter(o => o.status === 'credited' && (o.creditedAt || 0) >= start && (o.creditedAt || 0) < end);
+  const teamNetC = monthTeamOrders.reduce((s, o) => s + (o.netCCents || 0), 0);
+  const allAwardFlows = (await store.findBy('profit_flows', 'userId', fresh.id)).filter(f => f.type === 'leader_award');
+  const awardFlows = allAwardFlows.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 50);
+  const settledAwardBeans = allAwardFlows.filter(f => f.status === 'settled').reduce((s, f) => s + (f.beans || 0), 0);
+  const reviews = (await store.findBy('leader_monthly_reviews', 'leaderId', fresh.id)).sort((a, b) => String(b.month).localeCompare(String(a.month)));
+  const qualifiedNow = await computeLeaderQualifiedAt(store, fresh, nowMs);
+  const status = fresh.leaderStatus === 'active' ? (qualifiedNow ? (fresh.protectedMonth === mk ? 'protected' : 'qualified') : 'pending_review') : fresh.leaderStatus;
+  return {
+    leader: { isLeader: true, status, teamId: team.id, teamName: team.name, inviteCode: team.inviteCode, protectedMonth: fresh.protectedMonth || null },
+    monthlyProgress: {
+      month: mk,
+      teamOrders: monthTeamOrders.length,
+      ordersThreshold: cfg.monthlyMinOrders,
+      // 平台佣金总额（teamNetC）仅内部考核使用，不返回给团长端
+      qualified: monthTeamOrders.length >= cfg.monthlyMinOrders || teamNetC >= cfg.monthlyMinNetCCents
+    },
+    teamMembers: memberViews,
+    awardSummary: { totalBeans: allAwardFlows.reduce((s, f) => s + (f.beans || 0), 0), settledBeans: settledAwardBeans },
+    awardFlows: awardFlows.map(f => ({ id: f.id, orderId: f.orderId, amountYuan: yuan(f.amountCents), beans: f.beans, status: f.status, createdAt: f.createdAt })),
+    reviews: reviews.map(r => ({ month: r.month, teamOrders: r.teamOrders, qualified: r.qualified, protected: r.protected, result: r.result, createdAt: r.createdAt })),
+    rules: { awardRateNote: '团长奖励按达标团内订单计发，具体金额以最终结算为准', exitNote: '退出 / 转让团队请联系平台客服' }
+  };
+}
+
+async function leaderRemoveMember(ctx, user, memberUserId, input, meta = {}) {
+  const { store } = ctx;
+  const reason = String(input.reason || '').trim();
+  if (!reason) throw badRequest('移除团员必须填写原因');
+  return store.transaction(async (tx) => {
+    const leader = await tx.get('users', user.id);
+    if (!leader.isLeader || leader.leaderStatus !== 'active') throw forbidden('仅有效团长可管理团员');
+    const team = await tx.get('teams', leader.leaderTeamId);
+    if (!team || team.status !== 'active') throw notFound('团队不存在');
+    const member = (await tx.findBy('team_members', 'teamId', team.id)).filter(m => m.userId === memberUserId && m.status === 'active')[0];
+    if (!member) throw notFound('团员不存在或已退出');
+    const nowMs = Date.now();
+    await tx.update('team_members', member.id, { status: 'removed', leftAt: nowMs, removedBy: leader.id, removeReason: reason.slice(0, 200) });
+    await tx.update('users', memberUserId, { teamId: null, updatedAt: nowMs });
+    await notify(tx, memberUserId, 'team_removed', '已被移出团队', `您已被移出团队，原因：${reason}。如有异议可通过客服工单申诉，30 天内不可加入新团队`);
+    await audit(tx, { action: 'leader_remove_member', module: 'users', actor: { type: 'user', id: leader.id, name: leader.nickname, role: 'leader' }, target: memberUserId, detail: { teamId: team.id, reason }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, removed: true, note: '已移除并通知团员；团员可通过客服工单申诉' };
+  });
+}
+
+async function currentTeam(ctx, user) {
+  const { store } = ctx;
+  const fresh = await store.get('users', user.id);
+  if (fresh.isLeader && fresh.leaderTeamId) {
+    const team = await store.get('teams', fresh.leaderTeamId);
+    if (team) return { role: 'leader', teamId: team.id, teamName: team.name, leaderNickname: require('../util').maskNickname(fresh.nickname), status: team.status, inviteCode: team.inviteCode || null };
+  }
+  const member = (await store.findBy('team_members', 'userId', user.id)).filter(m => m.status === 'active')[0];
+  if (!member) return { inTeam: false };
+  const team = await store.get('teams', member.teamId);
+  const leader = team ? await store.get('users', team.leaderId) : null;
+  return {
+    inTeam: true, role: 'member', teamId: member.teamId, teamName: team ? team.name : '',
+    leaderNickname: leader ? require('../util').maskNickname(leader.nickname) : '',
+    joinedAt: member.joinedAt, lockUntil: member.lockUntil,
+    rules: { lockDays: 30, exitCooldownDays: 30, exitNote: '退出后 30 天内不可加入新团队' }
+  };
+}
+
+async function runLeaderMonthlyReview(ctx, { month, actor, nowMs = Date.now() } = {}) {
+  const { store } = ctx;
+  const targetMonth = month || prevMonthKey(nowMs);
+  const { start, end } = monthRangeMs(targetMonth);
+  const cfg = await getCommissionConfig(store);
+  const leaderMap = new Map();
+  for (const st of ['active', 'suspended']) {
+    for (const u of await store.findBy('users', 'leaderStatus', st)) {
+      if (u.isLeader) leaderMap.set(u.id, u);
+    }
+  }
+  const leaders = Array.from(leaderMap.values());
+  const results = [];
+  for (const leader of leaders) {
+    const teamId = leader.leaderTeamId;
+    if (!teamId) continue;
+    const reviewId = `${leader.id}:${targetMonth}`;
+    const existing = await store.get('leader_monthly_reviews', reviewId);
+    if (existing) { results.push({ leaderId: leader.id, month: targetMonth, skipped: true }); continue; }
+    const ordersAgg = await store.aggregate('orders', {
+      where: { teamId, status: 'credited' },
+      range: { creditedAt: { gte: start, lt: end } },
+      sumFields: ['netCCents']
+    });
+    const teamOrders = ordersAgg.count;
+    const teamNetC = ordersAgg.sums.netCCents || 0;
+    const approvedMonth = leader.leaderApprovedAt ? monthKey(leader.leaderApprovedAt) : null;
+    const protectedPeriod = approvedMonth === targetMonth;
+    const qualified = protectedPeriod || teamOrders >= cfg.monthlyMinOrders || teamNetC >= cfg.monthlyMinNetCCents;
+    let result = 'qualified';
+    let newStatus = leader.leaderStatus;
+    let missed = leader.leaderConsecutiveMissed || 0;
+    if (!qualified) {
+      missed += 1;
+      if (missed >= 2) { result = 'revoked'; newStatus = 'revoked'; }
+      else { result = 'suspended'; newStatus = 'suspended'; }
+    } else {
+      missed = 0; result = protectedPeriod ? 'protected' : 'qualified'; newStatus = 'active';
+    }
+    await store.transaction(async (tx) => {
+      await tx.insert('leader_monthly_reviews', reviewId, {
+        leaderId: leader.id, teamId, month: targetMonth, teamOrders, teamNetCCents: teamNetC,
+        thresholdOrders: cfg.monthlyMinOrders, thresholdNetCCents: cfg.monthlyMinNetCCents,
+        protected: protectedPeriod, qualified, result, createdAt: nowMs
+      });
+      if (result === 'revoked') {
+        await tx.update('users', leader.id, { isLeader: false, leaderStatus: 'revoked', leaderTeamId: null, teamId: null, leaderConsecutiveMissed: missed, updatedAt: nowMs });
+        const team = await tx.get('teams', teamId);
+        if (team) {
+          await tx.update('teams', teamId, { status: 'closed', closedAt: nowMs, closeReason: 'monthly_review_failed' });
+          const members = (await tx.findBy('team_members', 'teamId', teamId)).filter(m => m.status === 'active');
+          for (const m of members) {
+            await tx.update('team_members', m.id, { status: 'released', leftAt: nowMs, releaseReason: 'leader_revoked' });
+            await tx.update('users', m.userId, { teamId: null });
+            await notify(tx, m.userId, 'team_released', '团队关系已解除', '团长连续未达标已退出，您可选择加入其他团队或保持普通推客身份');
+          }
+        }
+      } else {
+        await tx.update('users', leader.id, { leaderStatus: newStatus, leaderConsecutiveMissed: missed, updatedAt: nowMs });
+      }
+      const content = result === 'qualified' ? '月度考核达标，团长管理奖与团内权益保持' : result === 'protected' ? '首月保护期，按达标处理' : result === 'suspended' ? '上月未达标，次月起暂停团长管理奖与团内权益；达标后次月自动恢复' : '连续 2 个月未达标，已退出团长身份';
+      await notify(tx, leader.id, 'leader_monthly_review', '团长月度考核结果', content);
+      await audit(tx, { action: 'leader_monthly_review', module: 'users', actor: actor || { type: 'system', id: 'system', name: 'scheduler', role: 'system' }, target: leader.id, detail: { month: targetMonth, teamOrders, teamNetCCents: teamNetC, result }, ip: null, requestId: null });
+    });
+    results.push({ leaderId: leader.id, month: targetMonth, teamOrders, qualified, protected: protectedPeriod, result });
+  }
+  return { month: targetMonth, total: results.length, results };
+}
+
+async function evaluatePromoterUpgrade(ctx, userId, actor, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const user = await tx.get('users', userId);
+    if (!user || !user.opened || user.riskStatus !== 'normal') return { upgraded: false };
+    const levels = await getPromoterLevels(tx);
+    const orderMap = new Map();
+    for (const o of [...(await tx.findBy('orders', 'buyerId', userId)), ...(await tx.findBy('orders', 'sharerId', userId))]) {
+      if (o.status === 'credited') orderMap.set(o.id, o);
+    }
+    const orders = Array.from(orderMap.values());
+    const validOrders = orders.length;
+    const acc = await tx.get('gold_bean_accounts', userId);
+    const totalBeans = acc ? Math.max(0, acc.totalEarnedBeans || 0) : 0;
+    const relations = (await tx.findBy('user_relations', 'inviterId', userId)).filter(r => r.status === 'active');
+    let validInvitees = 0;
+    for (const r of relations) {
+      const o = (await tx.findBy('orders', 'buyerId', r.inviteeId)).filter(x => x.status === 'credited')[0];
+      if (o) validInvitees += 1;
+    }
+    let target = user.level || 1;
+    for (const lv of [2, 3]) {
+      const cond = levels.levels[lv];
+      // Lv2：近 30 天订单数或累计金豆达成任一条件即可；Lv3：订单数、累计金豆、邀请人数需同时满足
+      const thresholdMet = lv === 2
+        ? ((validOrders >= cond.minOrders || totalBeans >= cond.minBeans) && validInvitees >= (cond.minInvitees || 0))
+        : (validOrders >= cond.minOrders && totalBeans >= cond.minBeans && validInvitees >= (cond.minInvitees || 0));
+      if (thresholdMet) target = Math.max(target, lv);
+    }
+    if (target > (user.level || 1)) {
+      await tx.update('users', userId, { level: target, upgradedAt: Date.now(), updatedAt: Date.now() });
+      await notify(tx, userId, 'promoter_upgraded', '推客等级升级', `恭喜升级为 ${levels.levels[target].name}`);
+      await audit(tx, { action: 'promoter_auto_upgrade', module: 'users', actor: actor || { type: 'system', id: 'system', name: 'scheduler', role: 'system' }, target: userId, detail: { from: user.level, to: target }, ip: meta.ip, requestId: meta.requestId });
+      return { upgraded: true, from: user.level, to: target };
+    }
+    return { upgraded: false, level: target, validOrders, totalBeans, validInvitees };
+  });
+}
+
+async function adminAdjustPromoterLevel(ctx, actor, userId, input, meta = {}) {
+  const { store } = ctx;
+  const level = Number(input.level);
+  if (![1, 2, 3].includes(level)) throw badRequest('等级不合法');
+  const reason = String(input.reason || '').trim();
+  if (!reason) throw badRequest('人工调级必须填写原因');
+  return store.transaction(async (tx) => {
+    const review = await verifyDualReview(tx, actor, input, 'promoter_level_adjust', userId);
+    const reviewerId = review.reviewer.id;
+    const user = await tx.get('users', userId);
+    if (!user) throw notFound('用户不存在');
+    if (!user.opened) throw badRequest('用户未开通推客');
+    const updated = await tx.update('users', userId, { level, updatedAt: Date.now() });
+    await notify(tx, userId, 'promoter_level_adjusted', '推客等级调整', `您的推客等级已调整为 Lv${level}`);
+    await audit(tx, { action: 'promoter_level_adjust', module: 'users', actor, target: userId, detail: { from: user.level, to: level, reason, reviewerId }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, level: updated.level };
+  });
+}
+
+/**
+ * 后台为指定用户设置专属佣金覆盖（覆盖默认等级比例；仍受全局封顶约束）
+ * - rSelfBps / rShareBps / rShareTeamBps 单位 bps（0~5000 即 0~50%），可只设置其中一项
+ * - input.clear=true 清除覆盖，恢复按等级默认比例
+ */
+async function adminSetUserCommissionOverride(ctx, actor, userId, input = {}, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const review = await verifyDualReview(tx, actor, input, 'commission_override', userId);
+    const reviewerId = review.reviewer.id;
+    const user = await tx.get('users', userId);
+    if (!user) throw notFound('用户不存在');
+    const reason = String(input.reason || '').trim();
+    if (!reason) throw badRequest('调整专属佣金必须填写原因');
+    const clear = input.clear === true || input.mode === 'clear';
+    let ov = null;
+    if (!clear) {
+      const pick = (k) => {
+        const raw = input[k];
+        if (raw === undefined || raw === null || raw === '') return null;
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 0 || n > 5000) throw badRequest('专属佣金比例需为 0~50% 的整数基点');
+        return n;
+      };
+      const rSelfBps = pick('rSelfBps');
+      const rShareBps = pick('rShareBps');
+      const rShareTeamBps = pick('rShareTeamBps');
+      if (rSelfBps === null && rShareBps === null && rShareTeamBps === null) throw badRequest('至少设置一项专属佣金比例，或选择清除覆盖');
+      if (rShareTeamBps !== null && rShareBps !== null && rShareTeamBps < rShareBps) throw badRequest('加团分享专属比例不能低于未加团分享比例');
+      let startsAt = null;
+      if (input.startsAt !== undefined && input.startsAt !== null && input.startsAt !== '') {
+        const n = typeof input.startsAt === 'number' ? input.startsAt : Date.parse(String(input.startsAt));
+        if (!Number.isFinite(n)) throw badRequest('生效开始时间格式不合法');
+        startsAt = n;
+      }
+      let expiresAt = null;
+      if (input.expiresAt !== undefined && input.expiresAt !== null && input.expiresAt !== '') {
+        const n = typeof input.expiresAt === 'number' ? input.expiresAt : Date.parse(String(input.expiresAt));
+        if (!Number.isFinite(n) || n <= Date.now()) throw badRequest('生效截止时间必须晚于当前时间');
+        expiresAt = n;
+      }
+      if (startsAt !== null && expiresAt !== null && expiresAt <= startsAt) throw badRequest('失效时间必须晚于生效时间');
+      ov = { rSelfBps, rShareBps, rShareTeamBps, startsAt, expiresAt, reason, updatedBy: actor.id, reviewerId, updatedAt: Date.now() };
+    }
+    const updated = await tx.update('users', userId, { commissionOverride: ov, updatedAt: Date.now() }, { expectedVersion: user._v });
+    await notify(tx, userId, 'commission_override_updated', '专属佣金调整', clear ? '您的专属佣金设置已恢复为默认等级方案' : '您的专属佣金方案已更新');
+    await audit(tx, { action: 'commission_override_set', module: 'users', actor, target: userId, detail: { clear, override: ov, reason, reviewerId }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, userId, commissionOverride: updated.commissionOverride || null };
+  });
+}
+
+async function listPromoters(ctx, query = {}) {
+  const { store } = ctx;
+  const page = Math.max(1, Number(query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
+  const where = { opened: true };
+  if (query.level) {
+    const lv = Number(query.level);
+    if ([1, 2, 3].includes(lv)) where.level = lv;
+  }
+  const keyword = String(query.keyword || '').trim().slice(0, 80);
+  const res = await store.query('users', {
+    where,
+    search: keyword ? { keyword, fields: ['id', 'nickname', 'phoneMask'] } : undefined,
+    orderBy: 'createdAt', orderDir: 'desc', limit: pageSize, offset: (page - 1) * pageSize
+  });
+  const items = [];
+  for (const u of res.items) {
+    const buyerOrders = await store.findBy('orders', 'buyerId', u.id);
+    const shareOrders = await store.findBy('orders', 'sharerId', u.id);
+    const orderIds = new Set();
+    for (const o of buyerOrders) if (o.status === 'credited') orderIds.add(o.id);
+    for (const o of shareOrders) if (o.status === 'credited') orderIds.add(o.id);
+    const acc = await store.get('gold_bean_accounts', u.id);
+    items.push({
+      id: u.id, nickname: u.nickname, phoneMask: u.phoneMask, level: u.level, opened: u.opened,
+      validOrders: orderIds.size, totalEarnedBeans: acc ? acc.totalEarnedBeans : 0,
+      isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null, teamId: u.teamId || null, riskStatus: u.riskStatus,
+      commissionOverride: u.commissionOverride || null,
+      createdAt: u.createdAt, promoterActivatedAt: u.promoterActivatedAt
+    });
+  }
+  return { total: res.total, page, pageSize, items };
+}
+
+module.exports = {
+  notify, computeLeaderQualifiedAt, resolveTeamContext, promoterOverview, openPromoter,
+  createPromoterLink, createClick, bindInvite, leaderApplyProgress, registerLeaderContact,
+  adminLeaderAction, leaderGenerateInvite, getTeamCard, joinTeam, leaveTeam, leaderCenter,
+  leaderRemoveMember, currentTeam,
+  runLeaderMonthlyReview, evaluatePromoterUpgrade, adminAdjustPromoterLevel, adminSetUserCommissionOverride, listPromoters,
+  publicTeamMember
+};

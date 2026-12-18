@@ -1,0 +1,253 @@
+'use strict';
+
+const { COLLECTIONS, assertCollection, ConflictError, VersionConflictError } = require('./collections');
+const { buildMysqlQuery, buildMysqlAggregate, COLUMN_MAP } = require('./query');
+
+function clone(v) { return v === undefined ? undefined : structuredClone(v); }
+function matches(doc, filter) {
+  if (!filter) return true;
+  if (typeof filter === 'function') return !!filter(doc);
+  for (const [k, v] of Object.entries(filter)) {
+    if (Array.isArray(v)) { if (!v.includes(doc[k])) return false; }
+    else if (v && typeof v === 'object' && v.__ne !== undefined) { if (doc[k] === v.__ne) return false; }
+    else if (doc[k] !== v) return false;
+  }
+  return true;
+}
+function parseDoc(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'object') return raw;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+/**
+ * MySQL 存储（生产推荐）：mysql2 连接池，事务内行锁 + 版本号 CAS。
+ * 每个集合对应白名单文档表（见 db/schema.sql）；所有 SQL 使用占位符，表名来自固定白名单。
+ */
+class MysqlStore {
+  constructor(cfg) {
+    this.driver = 'mysql';
+    this.cfg = cfg.mysql;
+    this.pool = null;
+    this.closed = false;
+  }
+
+  async init() {
+    let mysql;
+    try { mysql = require('mysql2/promise'); }
+    catch (e) { throw new Error('DB_DRIVER=mysql 需要安装依赖：npm install mysql2'); }
+    this.pool = mysql.createPool({
+      host: this.cfg.host,
+      port: this.cfg.port,
+      user: this.cfg.user,
+      password: this.cfg.password,
+      database: this.cfg.database,
+      waitForConnections: true,
+      connectionLimit: this.cfg.connectionLimit,
+      queueLimit: 0,
+      charset: 'utf8mb4',
+      timezone: 'Z',
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 10000,
+      connectTimeout: 10000
+    });
+    // 启动重试，避免数据库短暂不可用导致进程直接退出
+    let lastErr;
+    for (let i = 0; i < 5; i += 1) {
+      try { await this.pool.query('SELECT 1'); lastErr = null; break; }
+      catch (e) { lastErr = e; await new Promise(r => setTimeout(r, Math.min(5000, 500 * (i + 1)))); }
+    }
+    if (lastErr) throw lastErr;
+    return this;
+  }
+
+  _table(col) {
+    assertCollection(col);
+    return '`' + col + '`';
+  }
+
+  async _withConn(fn) {
+    if (this.closed) throw new Error('存储已关闭');
+    const conn = await this.pool.getConnection();
+    try { return await fn(conn); } finally { conn.release(); }
+  }
+
+  async transaction(fn) {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const tableOf = (col) => this._table(col);
+      const tx = {
+        async get(col, id, opts = {}) {
+          const table = tableOf(col);
+          const lockSql = opts.lock === false ? '' : ' FOR UPDATE';
+          const [rows] = await conn.query(`SELECT doc FROM ${table} WHERE id = ?${lockSql}`, [String(id)]);
+          if (!rows.length) return null;
+          return parseDoc(rows[0].doc);
+        },
+        async insert(col, id, doc) {
+          const table = tableOf(col);
+          const sid = String(id);
+          const record = clone(doc || {});
+          record.id = sid;
+          record._v = 1;
+          record.createdAt = record.createdAt || Date.now();
+          record.updatedAt = record.updatedAt || record.createdAt;
+          try {
+            await conn.query(`INSERT INTO ${table} (id, doc, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+              [sid, JSON.stringify(record), record._v, record.createdAt, record.updatedAt]);
+          } catch (e) {
+            if (e && e.code === 'ER_DUP_ENTRY') throw new ConflictError(`记录已存在: ${col}/${sid}`);
+            throw e;
+          }
+          return clone(record);
+        },
+        async update(col, id, patch, opts = {}) {
+          const table = tableOf(col);
+          const sid = String(id);
+          const [rows] = await conn.query(`SELECT doc FROM ${table} WHERE id = ? FOR UPDATE`, [sid]);
+          if (!rows.length) throw new ConflictError(`记录不存在: ${col}/${sid}`);
+          const existing = parseDoc(rows[0].doc);
+          if (opts.expectedVersion !== undefined && existing._v !== opts.expectedVersion) throw new VersionConflictError();
+          const p = typeof patch === 'function' ? await patch(clone(existing)) : patch;
+          const record = { ...existing, ...(p || {}), id: sid, _v: existing._v + 1, createdAt: existing.createdAt, updatedAt: Date.now() };
+          const [res] = await conn.query(`UPDATE ${table} SET doc = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?`,
+            [JSON.stringify(record), record._v, record.updatedAt, sid, existing._v]);
+          if (!res.affectedRows) throw new VersionConflictError();
+          return clone(record);
+        },
+        async remove(col, id) {
+          const table = tableOf(col);
+          const [res] = await conn.query(`DELETE FROM ${table} WHERE id = ?`, [String(id)]);
+          return res.affectedRows > 0;
+        },
+        async list(col, filter) {
+          const table = tableOf(col);
+          const [rows] = await conn.query(`SELECT doc FROM ${table}`);
+          const out = [];
+          for (const r of rows) {
+            const d = parseDoc(r.doc);
+            if (d && matches(d, filter)) out.push(d);
+          }
+          return out;
+        },
+        async reserve(scope, key, docId) {
+          const table = tableOf('unique_keys');
+          const id = `${scope}:${String(key)}`;
+          const rec = { id, scope, key: String(key), docId: docId || null, createdAt: Date.now(), _v: 1, updatedAt: Date.now() };
+          try {
+            await conn.query(`INSERT INTO ${table} (id, doc, version, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`,
+              [id, JSON.stringify(rec), rec.createdAt, rec.updatedAt]);
+          } catch (e) {
+            if (e && e.code === 'ER_DUP_ENTRY') throw new ConflictError('重复请求 / 幂等冲突');
+            throw e;
+          }
+          return clone(rec);
+        },
+        async release(scope, key) {
+          const table = tableOf('unique_keys');
+          const id = `${scope}:${String(key)}`;
+          const [res] = await conn.query(`DELETE FROM ${table} WHERE id = ?`, [id]);
+          return res.affectedRows > 0;
+        }
+      };
+      const result = await fn(tx);
+      await conn.commit();
+      return result;
+    } catch (e) {
+      try { await conn.rollback(); } catch {}
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  /* 只读连接（不开启事务、不加锁）：用于普通查询与索引点查 */
+  async read(fn) {
+    const tableOf = (col) => this._table(col);
+    return this._withConn(async conn => {
+      const readTx = {
+        async get(col, id) {
+          const table = tableOf(col);
+          const [rows] = await conn.query(`SELECT doc FROM ${table} WHERE id = ?`, [String(id)]);
+          return rows.length ? parseDoc(rows[0].doc) : null;
+        },
+        async list(col, filter) {
+          const table = tableOf(col);
+          const [rows] = await conn.query(`SELECT doc FROM ${table}`);
+          const out = [];
+          for (const r of rows) { const d = parseDoc(r.doc); if (d && matches(d, filter)) out.push(d); }
+          return out;
+        }
+      };
+      return fn(readTx);
+    });
+  }
+
+  async query(col, spec = {}) {
+    const table = this._table(col);
+    const q = buildMysqlQuery(table, spec);
+    return this._withConn(async conn => {
+      const [countRows] = await conn.query(q.countSql, q.countParams);
+      const [rows] = await conn.query(q.dataSql, q.dataParams);
+      const items = [];
+      for (const r of rows) { const d = parseDoc(r.doc); if (d) items.push(d); }
+      return { total: Number(countRows[0] && countRows[0].c || 0), limit: q.limit, offset: q.offset, items };
+    });
+  }
+
+  async aggregate(col, spec = {}) {
+    const table = this._table(col);
+    const q = buildMysqlAggregate(table, spec);
+    return this._withConn(async conn => {
+      const [rows] = await conn.query(q.sql, q.params);
+      const toSums = (row) => {
+        const sums = {};
+        q.sumFields.forEach((f, i) => { sums[f] = Number(row[`s${i}`] || 0); });
+        return sums;
+      };
+      if (q.groupBy) {
+        const groups = rows.map(r => ({ key: r.g === null || r.g === undefined ? null : String(r.g), count: Number(r.c || 0), sums: toSums(r) }));
+        return { count: groups.reduce((a, g) => a + g.count, 0), sums: groups.reduce((acc, g) => { for (const f of q.sumFields) acc[f] = (acc[f] || 0) + g.sums[f]; return acc; }, {}), groups };
+      }
+      const row = rows[0] || {};
+      return { count: Number(row.c || 0), sums: toSums(row), groups: [] };
+    });
+  }
+
+  async purgeBefore(col, field, beforeMs, limit = 20000) {
+    const table = this._table(col);
+    if (!/^[a-zA-Z0-9_]+$/.test(field)) throw new Error('非法清理字段');
+    const map = COLUMN_MAP[String(col)];
+    const def = map && map[field];
+    const expr = def ? '`' + def.col + '`' : `CAST(JSON_UNQUOTE(JSON_EXTRACT(doc, '$.${field}')) AS DECIMAL(24,4))`;
+    const lim = Math.max(1, Math.min(100000, Number(limit) || 20000));
+    return this._withConn(async conn => {
+      const [res] = await conn.query(`DELETE FROM ${table} WHERE ${expr} < ? ORDER BY ${expr} ASC LIMIT ?`, [Number(beforeMs), lim]);
+      return Number(res.affectedRows || 0);
+    });
+  }
+
+  async get(col, id) {
+    return this.read(tx => tx.get(col, id));
+  }
+  async list(col, filter) {
+    return this.read(tx => tx.list(col, filter));
+  }
+  async insert(col, id, doc) { return this.transaction(tx => tx.insert(col, id, doc)); }
+  async update(col, id, patch, opts) { return this.transaction(tx => tx.update(col, id, patch, opts)); }
+  async remove(col, id) { return this.transaction(tx => tx.remove(col, id)); }
+
+  async ping() {
+    return this._withConn(async conn => {
+      await conn.query('SELECT 1');
+      return { ok: true, driver: 'mysql', database: this.cfg.database, poolSize: this.cfg.connectionLimit };
+    });
+  }
+  async close() {
+    this.closed = true;
+    if (this.pool) { try { await this.pool.end(); } catch {} }
+  }
+}
+
+module.exports = { MysqlStore, COLLECTIONS };
