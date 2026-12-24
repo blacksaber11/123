@@ -11,6 +11,7 @@ const nearbyCatalog = require('./nearbyCatalog');
 const liveResolve = require('../integrations/liveResolve');
 const priceGuard = require('./priceGuard');
 const channelPriority = require('./channelPriority');
+const promotionPriority = require('./promotionPriority');
 const { TtlCache } = require('../cache');
 const NEARBY_QUERY_BUFFER_KM = 0.8;
 
@@ -337,6 +338,8 @@ function userProductView(p, { user, config, channels, levels, policy, nowMs }) {
   });
   out.recommendable = guard.recommendable !== false;
   out.priceVerdict = guard.priceVerdict || (out.recommendable ? 'pass' : 'fail');
+  // 活动优先标签（有券/补贴/平台活动标签/官方活动会场）：供列表排序与前端展示
+  out.promo = promotionPriority.promotionInfo(p);
   if (pending) out.pendingLabel = '待接入';
   return out;
 }
@@ -939,6 +942,10 @@ async function listProductsPublic(ctx, user, query = {}) {
     }
     // 同款选源强约束：直连渠道优先；同层级选净佣金最高的渠道；按平台/场景/门店隔离同款范围
     visibleRaw = channelPriority.selectBestOffers(visibleRaw, channels);
+    // 活动商品优先：未搜索且综合排序时，把有券/补贴/平台活动标签/官方活动的商品排到前面（同层净佣金高者优先）
+    if (!keyword && (sort === 'default' || sort === 'recommend')) {
+      visibleRaw = promotionPriority.sortByPromotion(visibleRaw);
+    }
     const total = visibleRaw.length;
     const pageRaw = visibleRaw.slice((page - 1) * pageSize, page * pageSize);
     const recommendationFor = (v) => {
@@ -1132,7 +1139,7 @@ const SYNC_LIGHT_FIELDS = [
   'deliveryFeeCents', 'deliveryDuration', 'minOrderCents', 'pending', 'hasCoupon', 'linkMode', 'linkCapability',
   'actionType', 'actionLabel', 'capabilityLabel', 'price', 'origPrice', 'coupon', 'purchaseAvailable', 'purchaseNotice',
   'estimateBeans', 'estimateAmount', 'shareEstimateBeans', 'shareEstimateAmount', 'sharePreviewBeans', 'sharePreviewAmount',
-  'shareOpened', 'rebateAvailable', 'updatedAt'
+  'shareOpened', 'rebateAvailable', 'updatedAt', 'promo'
 ];
 function slimSyncView(v) {
   const out = {};
@@ -1290,8 +1297,9 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   }
   const visibleRawBase = merged.filter(p => p && !p.synthetic && !isHiddenProduct(p) && isPublicProductAllowed(p) && !PUBLIC_BLOCKED_CHANNELS.has(p.channelKey) && p.status === 'active');
   // 同款选源强约束：直连优先 → 同层净佣金最高；去重后再做限额采样，避免聚合同款挤占直连商品名额
-  const visibleRaw = channelPriority.selectBestOffers(visibleRawBase, channels);
-  const sourceRaw = light ? capLightProducts(visibleRaw) : visibleRaw;
+  // 活动优先：采样前先按活动力度排序，保证各场景限额名额优先给活动商品（同层净佣金高者在前）
+  const promoOrdered = promotionPriority.sortByPromotion(channelPriority.selectBestOffers(visibleRawBase, channels));
+  const sourceRaw = light ? capLightProducts(promoOrdered) : promoOrdered;
   const picked = fullMode ? sourceRaw : sourceRaw.filter(p => Number(p.updatedAt || 0) >= since);
   const config = await getCommissionConfig(ctx.store);
   const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
@@ -1816,8 +1824,8 @@ async function getHomeCatalog(ctx, user, query = {}) {
       if (cityName && LOCAL_SCENE_SET.has(p.scene) && cityCatalog.normalizeCityInput(p.city) !== cityName) continue;
       pickedRaw.push(p);
     }
-    // 首页坑位也执行同款选源：直连优先 → 同层净佣金最高
-    for (const p of channelPriority.selectBestOffers(pickedRaw, channels)) {
+    // 首页坑位也执行同款选源：直连优先 → 同层净佣金最高；同款选源后按活动优先排序
+    for (const p of promotionPriority.sortByPromotion(channelPriority.selectBestOffers(pickedRaw, channels))) {
       const view = userProductView(p, { user: enrichedUser, config, channels, policy, nowMs: Date.now() });
       if (!view.pending && view.price != null) products.push(view);
     }

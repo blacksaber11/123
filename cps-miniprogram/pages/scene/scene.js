@@ -419,7 +419,7 @@ function offerView(o) {
     brand: o.brand || p.brand || '', shopName: o.shopName || p.shopName || '',
     tags: (o.tags || []).filter(t => t && t !== '直连同步').slice(0, 2),
     couponText: coupon > 0 ? '券 ¥' + money(coupon) : '',
-    promo: (o.promotionLabels && o.promotionLabels[0]) || '',
+    promo: o.promoLabel || (o.promotionLabels && o.promotionLabels[0]) || '',
     soldText: o.sold ? '月销 ' + compactCount(o.sold) : '',
     commentsText: o.comments ? compactCount(o.comments) + '条评价' : '',
     goodRateText: o.goodRate ? o.goodRate + '%好评' : '',

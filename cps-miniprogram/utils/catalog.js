@@ -446,6 +446,10 @@ function normalizeProduct(ap) {
     goodRate: Number(ap.goodRate) || 0,
     couponList: Array.isArray(ap.couponList) ? ap.couponList.slice(0, 4) : [],
     promotionLabels: Array.isArray(ap.promotionLabels) ? ap.promotionLabels.slice(0, 4) : [],
+    // 活动优先信息（服务端统一口径：有券/补贴/平台活动标签/官方活动 → tier 越高越优先）
+    promo: ap.promo && typeof ap.promo === 'object'
+      ? { tier: Number(ap.promo.tier) || 0, score: Number(ap.promo.score) || 0, label: ap.promo.label || '' }
+      : null,
     purchasePriceCents: Number(ap.purchasePriceCents) || 0,
     thresholdPriceCents: Number(ap.thresholdPriceCents) || 0,
     commissionRate: Number(ap.commissionRate) || 0,
@@ -1525,7 +1529,7 @@ function ecOffers(opts) {
       category: p.category, sold: p.sold, shop: p.storeName || p.brand || '',
       brand: p.brand || '', rating: p.rating || '', comments: p.comments || 0, goodRate: p.goodRate || 0,
       categoryPath: p.categoryPath || [], images: p.images || [], couponList: p.couponList || [],
-      promotionLabels: p.promotionLabels || [], purchasePriceCents: p.purchasePriceCents || 0,
+      promotionLabels: p.promotionLabels || [], promoLabel: (p.promo && p.promo.label) || '', purchasePriceCents: p.purchasePriceCents || 0,
       thresholdPriceCents: p.thresholdPriceCents || 0, shopInfo: p.shop || null,
       purchaseAvailable: p.purchaseAvailable !== false, purchaseNotice: p.purchaseNotice || '',
       estimateBeans: p.estimateBeans || 0, estimateAmount: p.estimateAmount || '',
@@ -1538,18 +1542,29 @@ function ecOffers(opts) {
   const salesOf = o => soldNumber(o.sold);
   // 佣金排序取商品本体（含净佣金兜底），避免 offer 精简字段丢失佣金信息导致排序失真
   const commOf = o => beansScore(getProduct(o.pid) || o);
+  // 活动优先：取服务端统一计算的活动等级/活动分（有券/补贴/平台活动标签/官方活动 → 等级越高越靠前）
+  const promoOf = (o) => {
+    const raw = getProduct(o.pid) || o;
+    const pr = raw && raw.promo;
+    return pr && typeof pr === 'object' ? pr : { tier: 0, score: 0 };
+  };
+  const cmpPromo = (a, b) => {
+    const pa = promoOf(a);
+    const pb = promoOf(b);
+    return ((Number(pb.tier) || 0) - (Number(pa.tier) || 0)) || ((Number(pb.score) || 0) - (Number(pa.score) || 0));
+  };
   if (opts.sort === '券后价') {
-    offers.sort((a, b) => (a.price - b.price) || (commOf(b) - commOf(a)));
+    offers.sort((a, b) => (a.price - b.price) || cmpPromo(a, b) || (commOf(b) - commOf(a)));
   } else if (opts.sort === '好评') {
-    offers.sort((a, b) => ((b.goodRate || 0) - (a.goodRate || 0)) || ((b.comments || 0) - (a.comments || 0)) || (commOf(b) - commOf(a)));
+    offers.sort((a, b) => ((b.goodRate || 0) - (a.goodRate || 0)) || ((b.comments || 0) - (a.comments || 0)) || cmpPromo(a, b) || (commOf(b) - commOf(a)));
   } else if (opts.sort === '销量') {
-    offers.sort((a, b) => (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
+    offers.sort((a, b) => (salesOf(b) - salesOf(a)) || cmpPromo(a, b) || (commOf(b) - commOf(a)));
   } else if (kw) {
-    // 搜索结果：先落在用户价格接受区间内，同区间里佣金（预计返现金豆）最高的排前面，其次销量
-    offers.sort((a, b) => (priceAcceptance(b) - priceAcceptance(a)) || (commOf(b) - commOf(a)) || (salesOf(b) - salesOf(a)));
+    // 搜索结果：活动商品优先，再落在用户价格接受区间，同区间里佣金（预计返现金豆）最高的排前面，其次销量
+    offers.sort((a, b) => cmpPromo(a, b) || (priceAcceptance(b) - priceAcceptance(a)) || (commOf(b) - commOf(a)) || (salesOf(b) - salesOf(a)));
     return offers;
   } else {
-    // 默认浏览：先看心理接受区间 → 区间内销量高 + 佣金（预计返现金豆）高双维度综合
+    // 默认浏览：活动商品优先 → 心理接受区间 → 区间内销量高 + 佣金（预计返现金豆）高双维度综合
     const scoreOf = o => Math.log10(salesOf(o) + 1) * 1.15 + Math.log10(commOf(o) + 1);
     const browsing = !kw && !cat;
     if (browsing) {
@@ -1557,18 +1572,20 @@ function ecOffers(opts) {
       offers = offers.filter(o => !userProfile.isExcluded(o, profile));
       const warm = userProfile.behaviorActive(0, prefs.summary());
       if (!warm) {
-        // 冷启动：按本地性别/年龄段优先便宜的数据线、零食、日化用品
-        offers.sort((a, b) => (userProfile.personaScore(b, profile) - userProfile.personaScore(a, profile))
+        // 冷启动：活动优先，再按本地性别/年龄段优先便宜的数据线、零食、日化用品
+        offers.sort((a, b) => cmpPromo(a, b)
+          || (userProfile.personaScore(b, profile) - userProfile.personaScore(a, profile))
           || (priceAcceptance(b) - priceAcceptance(a))
           || (scoreOf(b) - scoreOf(a)) || (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
       } else {
-        // 已有本地浏览行为：优先与用户点击偏好相近的商品
-        offers.sort((a, b) => (prefs.score(b) - prefs.score(a))
+        // 已有本地浏览行为：活动优先，再优先与用户点击偏好相近的商品
+        offers.sort((a, b) => cmpPromo(a, b)
+          || (prefs.score(b) - prefs.score(a))
           || (priceAcceptance(b) - priceAcceptance(a))
           || (scoreOf(b) - scoreOf(a)) || (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
       }
     } else {
-      offers.sort((a, b) => (priceAcceptance(b) - priceAcceptance(a)) || (scoreOf(b) - scoreOf(a)) || (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
+      offers.sort((a, b) => cmpPromo(a, b) || (priceAcceptance(b) - priceAcceptance(a)) || (scoreOf(b) - scoreOf(a)) || (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
     }
     return diversifyByStore(offers, x => x.brand || x.shop || x.pid);
   }
@@ -2088,9 +2105,13 @@ function localPriceTier(p) {
 function buildLocalSortRow(p, i, seed, hist) {
   const habit = habitScoreOf(p, hist);
   const key = (p && (p.id || p.sid || p.storeId || p.title || p.name)) + '|' + (p && (p.scene || '')) + '|' + (p && (p.platform || ''));
+  const pr = (p && p.promo && typeof p.promo === 'object') ? p.promo : null;
   return {
     p, i,
     dt: distanceTierFor(p),
+    // 活动优先：同距离档内把有券/补贴/活动标签的商品排前
+    pm: pr ? (Number(pr.tier) || 0) : 0,
+    pmS: pr ? (Number(pr.score) || 0) : 0,
     pt: localPriceTier(p),
     hb: habit >= 40 ? 0 : (habit >= 12 ? 1 : 2),
     habit,
@@ -2102,6 +2123,8 @@ function buildLocalSortRow(p, i, seed, hist) {
 }
 function cmpLocalRow(a, b) {
   return (a.dt - b.dt)
+    || (b.pm - a.pm)
+    || (b.pmS - a.pmS)
     || (a.pt - b.pt)
     || (a.hb - b.hb)
     || (a.jitter - b.jitter)
@@ -2182,8 +2205,11 @@ function rankByValue(list, opts) {
       const lr = buildLocalSortRow(p, i, seed, hist);
       return { p, i, local, scene, lr, dt: lr.dt, pt: lr.pt, pref: prefs.score(p), price, it: lr.it, rt: lr.rt, sold: lr.sold, b, rate };
     }
+    const pr = (p && p.promo && typeof p.promo === 'object') ? p.promo : null;
     return {
       p, i, local, scene, lr: null,
+      pm: pr ? (Number(pr.tier) || 0) : 0,
+      pmS: pr ? (Number(pr.score) || 0) : 0,
       pt: youthPriceTier(p), dt: 1,
       pref: prefs.score(p), price,
       it: 0, rt: parseRating(p), sold: soldNumber(p && p.sold), b, rate
@@ -2195,7 +2221,8 @@ function rankByValue(list, opts) {
       if (a.dt !== b.dt) return a.dt - b.dt;
       return a.local ? -1 : 1;
     }
-    return (a.pt - b.pt) || (b.pref - a.pref) || (b.it - a.it) || (b.b - a.b) || (b.rate - a.rate) || (a.i - b.i);
+    // 电商等商品：活动商品优先（同层净佣金高者在前），再按价格带/偏好/返利/销量
+    return (b.pm - a.pm) || (b.pmS - a.pmS) || (a.pt - b.pt) || (b.pref - a.pref) || (b.it - a.it) || (b.b - a.b) || (b.rate - a.rate) || (a.i - b.i);
   });
   return rows.map(x => x.p);
 }
