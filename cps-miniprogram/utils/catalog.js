@@ -991,7 +991,10 @@ async function doLoad(force) {
     // 3) 网络：目录同步（light=1 只拉列表所需字段并限额采样，首屏下载量从十几 MB 降到几百 KB）
     const canDelta = sameScope && meta && meta.userTag === uTag && Number(meta.syncedAt) > 0 && !state.needsFull && state.products.length > 0;
     const since = canDelta ? Number(meta.syncedAt) : 0;
-    const syncReq = API.syncCatalog(loc, { since, v: CACHE_VERSION, light: 1 }).catch((e) => { syncErr = e; return null; });
+    // v 传服务端目录协议版本（首次无缓存用 8，之后沿用服务端返回的 catalogVersion），
+    // 不能用本地缓存 CACHE_VERSION，否则服务端永远判定版本不一致而每次全量下发 2.7MB
+    const syncVersion = Number(meta && meta.catalogVersion) || 8;
+    const syncReq = API.syncCatalog(loc, { since, v: syncVersion, light: 1 }).catch((e) => { syncErr = e; return null; });
     // 首屏不等待大目录：首页接口先返回就先渲染（无缓存时用首页商品兜底），目录同步完成后再次通知刷新
     const home = await homeReq;
     if (home) {
