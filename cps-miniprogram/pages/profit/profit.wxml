@@ -1,0 +1,66 @@
+<view class="page ps-page">
+  <view class="loading" wx:if="{{loading && !records.length}}">正在加载分账明细…</view>
+
+  <view class="empty" wx:elif="{{!loggedIn}}">
+    <view class="empty-ic"><icon name="user" color="muted" size="{{48}}" /></view>
+    <b class="empty-title">请先登录</b>
+    <span class="empty-desc">登录后可查看分账明细、提现与打款记录</span>
+    <button class="btn" bindtap="loginNow" loading="{{acting}}" disabled="{{acting}}">微信一键登录</button>
+  </view>
+
+  <block wx:else>
+    <view class="card ps-hero">
+      <view class="ps-hero-top">
+        <text class="ps-hero-title">累计分账收益</text>
+        <text class="badge {{config.enabled ? 'green' : ''}}">{{config.enabled ? config.modeLabel + '已开启' : '分账系统未启用'}}</text>
+      </view>
+      <view class="ps-amt">¥{{summary.totalYuan}}</view>
+      <view class="ps-sub">累计金豆 {{summary.totalBeans}} · 待结算 ¥{{summary.pendingYuan}}</view>
+      <view class="ps-tags">
+        <text class="badge {{config.autoPayoutReady ? 'green' : 'orange'}}">自动打款{{config.autoPayoutReady ? '已就绪' : '未开启'}}</text>
+        <text class="badge {{config.profitSharingReady ? 'green' : ''}}">微信分账接口{{config.profitSharingReady ? '已配置' : '待配置'}}</text>
+        <text class="badge" wx:if="{{config.receiversCount}}">分账接收方 {{config.receiversCount}} 个</text>
+      </view>
+      <view class="ps-note">{{config.note}}</view>
+      <view class="ps-actions">
+        <button class="btn" bindtap="goWithdraw">去提现</button>
+        <button class="btn soft" bindtap="goOrders">查看订单</button>
+      </view>
+    </view>
+
+    <view class="ps-sec-title">分账明细（{{summary.recordsCount}}）</view>
+    <view class="empty" wx:if="{{!records.length}}">
+      <b class="empty-title">暂无分账记录</b>
+      <span class="empty-desc">自购返现、分享佣金、团长津贴等分账会按订单结算进度逐笔展示在这里。</span>
+    </view>
+    <view class="order-card ps-item" wx:for="{{records}}" wx:key="id">
+      <view class="ps-item-top">
+        <text class="ps-item-role">{{item.roleLabel}}{{item.platform ? ' · ' + item.platform : ''}}</text>
+        <text class="badge {{item.status === 'credited' ? 'green' : (item.status === 'refunded' || item.status === 'reversed' ? '' : 'orange')}}">{{item.statusLabel}}</text>
+      </view>
+      <view class="ps-item-mid">
+        <text class="ps-item-title">{{item.title}}</text>
+        <b class="ps-item-amt">+¥{{item.yuan}}</b>
+      </view>
+      <view class="ps-item-time">{{item.orderNo}} · {{item.timeText}}</view>
+    </view>
+
+    <view class="ps-sec-title">提现与打款记录（{{summary.payoutsCount}}）</view>
+    <view class="empty" wx:if="{{!payouts.length}}">
+      <b class="empty-title">暂无提现记录</b>
+      <span class="empty-desc">提现申请、审核与微信零钱打款进度会展示在这里。</span>
+    </view>
+    <view class="order-card ps-item" wx:for="{{payouts}}" wx:key="id">
+      <view class="ps-item-top">
+        <text class="ps-item-role">提现 ¥{{item.amountYuan}} · {{item.auto ? '自动打款' : '申请打款'}}</text>
+        <text class="badge {{item.status === 'paid' ? 'green' : (item.status === 'failed' || item.status === 'rejected' ? '' : 'orange')}}">{{item.statusLabel}}</text>
+      </view>
+      <view class="ps-item-mid">
+        <text class="ps-item-title">预计到账 ¥{{item.netYuan}}（微信零钱）</text>
+      </view>
+      <view class="ps-item-time">{{item.timeText}}</view>
+    </view>
+
+    <view class="ps-foot">分账与提现金额均以订单最终结算及风控审核结果为准；100 金豆 = ¥1.00。</view>
+  </block>
+</view>

@@ -527,6 +527,10 @@ API.promoterOrders = async function () {
   await API.ensureLogin();
   return API.request('GET', '/api/promoter/orders');
 };
+API.profitSharingOverview = async function () {
+  await API.ensureLogin();
+  return API.request('GET', '/api/profit-sharing/overview');
+};
 API.invites = async function () {
   await API.ensureLogin();
   return API.request('GET', '/api/invites');

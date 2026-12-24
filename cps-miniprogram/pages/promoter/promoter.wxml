@@ -124,6 +124,11 @@
             <view class="tree-tx"><b>提现</b><span>现金余额 ¥{{cashYuan}} · 提现到微信零钱</span></view>
             <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
           </view>
+          <view class="tree-row" bindtap="goProfit">
+            <view class="tree-ic" style="background:#E7F8F1"><icon name="exchange" color="teal" size="{{32}}" /></view>
+            <view class="tree-tx"><b>分账明细</b><span>收益分账、自动打款与提现记录</span></view>
+            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+          </view>
           <view class="tree-row" data-type="realname" bindtap="goSub">
             <view class="tree-ic" style="background:#F1EDFF"><icon name="idcard" color="purple" size="{{32}}" /></view>
             <view class="tree-tx"><b>实名认证</b><span>{{realNameVerified ? '已完成实名认证' : '未实名，点击去认证'}}</span></view>

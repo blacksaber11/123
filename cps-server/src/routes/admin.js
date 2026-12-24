@@ -12,6 +12,7 @@ const promotersSvc = require('../services/promoters');
 const ordersSvc = require('../services/orders');
 const financeSvc = require('../services/finance');
 const withdrawSvc = require('../services/withdraw');
+const profitSharingSvc = require('../services/profitSharing');
 const orderRecovery = require('../services/orderRecovery');
 const rolesSvc = require('../services/roles');
 const accountsSvc = require('../services/accounts');
@@ -118,6 +119,9 @@ function registerAdminRoutes(router) {
   /* ---------- 分润 / 等级配置 ---------- */
   router.get('/api/admin/configs/commission', { auth: 'admin', perm: 'config:read' }, async (h) => ({ config: await configSvc.getCommissionConfig(h.ctx.store) }));
   router.put('/api/admin/configs/commission', { auth: 'admin', perm: 'config:write', signed: true }, async (h) => configSvc.publishCommissionConfig(h.ctx, actorOf(h), h.body, h.meta));
+  /* ---------- 分账系统配置（后台配置实时同步到小程序端） ---------- */
+  router.get('/api/admin/profit-sharing/config', { auth: 'admin', perm: 'config:read' }, async (h) => profitSharingSvc.adminGetConfig(h.ctx));
+  router.put('/api/admin/profit-sharing/config', { auth: 'admin', perm: 'config:write', signed: true }, async (h) => profitSharingSvc.updateProfitSharingConfig(h.ctx, actorOf(h), h.body, h.meta));
   router.get('/api/admin/configs/promoter-levels', { auth: 'admin', perm: 'config:read' }, async (h) => ({ levels: await configSvc.getPromoterLevels(h.ctx.store) }));
   router.put('/api/admin/configs/promoter-levels', { auth: 'admin', perm: 'config:write', signed: true }, async (h) => configSvc.publishPromoterLevels(h.ctx, actorOf(h), h.body, h.meta));
   router.get('/api/admin/configs/versions', { auth: 'admin', perm: 'config:read' }, async (h) => {

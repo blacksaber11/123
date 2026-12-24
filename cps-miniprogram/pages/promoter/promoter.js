@@ -218,6 +218,10 @@ Page({
       success() { wx.showToast({ title: '平台招商微信已复制', icon: 'success' }); }
     });
   },
+  goProfit() {
+    if (!API.token) { this.goLogin(); return; }
+    navTo('/pages/profit/profit');
+  },
   goSub(e) {
     const type = e.currentTarget.dataset.type;
     if (!type) return;

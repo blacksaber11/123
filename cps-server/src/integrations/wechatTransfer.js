@@ -281,6 +281,6 @@ function parseNotify(ctxOrConfig, headers, rawBody) {
 
 module.exports = {
   getPayConfig, missingFields, isConfigured, describeConfig,
-  buildAuthHeaders, buildOutBillNo, normalizeState, normalizeCreateResult,
+  buildAuthHeaders, buildOutBillNo, normalizeState, normalizeCreateResult, requestV3,
   createTransfer, queryTransfer, parseNotify, decryptNotifyResource
 };

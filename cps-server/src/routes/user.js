@@ -9,6 +9,7 @@ const promoters = require('../services/promoters');
 const ordersSvc = require('../services/orders');
 const finance = require('../services/finance');
 const withdrawSvc = require('../services/withdraw');
+const profitSharingSvc = require('../services/profitSharing');
 const adminSvc = require('../services/admin');
 const activityLinks = require('../services/activityLinks');
 const claimsSvc = require('../services/claims');
@@ -348,6 +349,8 @@ function registerUserRoutes(router) {
     };
   });
   router.post('/api/promoter/links', { auth: 'user', signed: true }, async (h) => { assertNotEmployee(h); return promoters.createPromoterLink(h.ctx, h.user, h.body, h.meta); });
+  /* ---------- 分账系统（收益分账明细 / 后台配置同步 / 提现打款状态） ---------- */
+  router.get('/api/profit-sharing/overview', { auth: 'user' }, async (h) => { assertNotEmployee(h); return profitSharingSvc.userOverview(h.ctx, h.user); });
   router.get('/api/promoter/orders', { auth: 'user' }, async (h) => { assertNotEmployee(h); return ordersSvc.listPromoterShareOrders(h.ctx, h.user); });
   router.get('/api/invites', { auth: 'user' }, async (h) => {
     assertNotEmployee(h);

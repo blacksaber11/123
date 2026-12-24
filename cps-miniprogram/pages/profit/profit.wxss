@@ -1,0 +1,19 @@
+.ps-page { padding-bottom: 48rpx; }
+.ps-hero { margin-bottom: 24rpx; }
+.ps-hero-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12rpx; }
+.ps-hero-title { font-size: 28rpx; color: #6B7280; }
+.ps-amt { font-size: 64rpx; font-weight: 700; color: #111827; line-height: 1.2; }
+.ps-sub { font-size: 24rpx; color: #8A93A3; margin-top: 8rpx; }
+.ps-tags { display: flex; flex-wrap: wrap; gap: 12rpx; margin-top: 20rpx; }
+.ps-note { font-size: 24rpx; color: #8A93A3; line-height: 1.6; margin-top: 18rpx; }
+.ps-actions { display: flex; gap: 16rpx; margin-top: 24rpx; }
+.ps-actions .btn { flex: 1; }
+.ps-sec-title { font-size: 28rpx; font-weight: 600; color: #111827; margin: 28rpx 0 16rpx; }
+.ps-item { margin-bottom: 16rpx; }
+.ps-item-top { display: flex; align-items: center; justify-content: space-between; font-size: 24rpx; color: #6B7280; }
+.ps-item-role { font-weight: 600; color: #374151; }
+.ps-item-mid { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin-top: 12rpx; }
+.ps-item-title { flex: 1; font-size: 28rpx; color: #111827; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-item-amt { font-size: 32rpx; color: #E8430C; font-weight: 700; flex: none; }
+.ps-item-time { font-size: 22rpx; color: #9CA3AF; margin-top: 10rpx; }
+.ps-foot { font-size: 22rpx; color: #9CA3AF; line-height: 1.6; margin-top: 24rpx; text-align: center; }
