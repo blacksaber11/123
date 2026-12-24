@@ -446,6 +446,12 @@ function buildHomeStream(platform, seed, homeCatsRaw) {
     }
     if (!took) break;
   }
+  if (!out.length) {
+    // 兜底：首页分组暂未就绪或当前平台无可用商品时，放宽平台限制补本地生活商品，仍为空再回退通用推荐
+    const local = catalog.sortLocalList(scenePool('groupbuy', ''), { seed: s, hist });
+    if (local.length) return local;
+    return buildStream('home');
+  }
   return out;
 }
 
@@ -483,11 +489,17 @@ function cachedContextStream(opts) {
   try {
     const st = catalog.getState();
     const prof = userProfile.get();
-    profileStamp = `${(st && st.updatedAt) || 0}|${reco.history().length}|${(prof && prof.updatedAt) || 0}`;
+    profileStamp = `${(st && st.updatedAt) || 0}|${(st && st.products && st.products.length) || 0}|${(st && st.cacheScope) || ''}|${reco.history().length}|${(prof && prof.updatedAt) || 0}`;
   } catch (e) { profileStamp = ''; }
   const key = [o.mode || '', o.scene || '', o.platform || '', o.category || '', o.homeCat || '', o.homeCats || '', Number(o.seed) || 1, profileStamp].join('|');
-  if (ctxStreamCache.has(key)) return ctxStreamCache.get(key);
+  if (ctxStreamCache.has(key)) {
+    const hit = ctxStreamCache.get(key);
+    if (hit && hit.length) return hit;
+    ctxStreamCache.delete(key);
+  }
   const stream = contextStream(o);
+  // 不缓存空结果，避免目录尚未加载完成时把空推荐流缓存住导致“猜你喜欢”整块不显示
+  if (!stream || !stream.length) return stream || [];
   if (ctxStreamCache.size >= 6) {
     const first = ctxStreamCache.keys().next().value;
     ctxStreamCache.delete(first);

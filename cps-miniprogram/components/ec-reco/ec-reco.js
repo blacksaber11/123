@@ -107,8 +107,8 @@ Component({
       String(this.data.excludeIds || '').split(',').forEach(x => { const s = String(x || '').trim(); if (s) ex.add(s); });
       if (!ex.size) return list;
       const filtered = (list || []).filter(p => p && !ex.has(String(p.id)));
-      // 页面上下文推荐：过滤后为空就返回空（不回退展示已排除的同款）；其余通用推荐保持原有兜底
-      return filtered.length ? filtered : (mode ? [] : (list || []));
+      // 过滤后仍有商品优先用过滤结果；全部被排除时兜底展示推荐流，避免整块“猜你喜欢”消失
+      return filtered.length ? filtered : (list || []);
     },
     subTextOf() {
       const mode = String(this.data.mode || '');
