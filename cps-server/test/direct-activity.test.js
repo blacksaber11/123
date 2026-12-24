@@ -32,6 +32,20 @@ test('直连活动解析：美团官方活动标题匹配 + 后台显式配置�
   assert.equal(hit.actId, '638');
   const hit2 = directActivities.resolveDirectActivityTarget({ id: 'jutuike_99', platform: '聚推客', title: '【美团闪购】-屈臣氏专场' });
   assert.equal(hit2.actId, '819');
+  // 美团联盟后台 2026-12-24 实际活动物料ID 匹配（聚推客同名活动）
+  const expected = {
+    '【美团闪购】-精选商家专场': '855',
+    '【美团闪购】-神价频道页': '850',
+    '【美团闪购】-红包天天领综合会场': '273',
+    '【外卖】大牌饮品商品券会场': '569',
+    '美团私域拉新会场': '21',
+    '【美团买药】 成人会场': '732'
+  };
+  for (const [title, actId] of Object.entries(expected)) {
+    const t = directActivities.resolveDirectActivityTarget({ id: 'x', platform: '聚推客', title });
+    assert.equal(t && t.channelKey, 'meituan', title + ' 应命中美团直连');
+    assert.equal(t && t.actId, actId, title + ' 应匹配美团官方活动物料ID ' + actId);
+  }
   // 非美团活动不匹配
   assert.equal(directActivities.resolveDirectActivityTarget({ id: 'jutuike_124', platform: '聚推客', title: '淘宝闪购-爆品好价' }), null);
   // 后台显式配置优先
