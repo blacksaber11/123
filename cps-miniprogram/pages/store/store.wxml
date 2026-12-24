@@ -1,0 +1,60 @@
+<view class="page store-page">
+  <view class="container">
+    <view wx:if="{{loading}}" class="card">
+      <view class="empty"><view class="empty-title">正在加载门店套餐…</view></view>
+    </view>
+    <block wx:elif="{{store}}">
+      <view class="sp-head">
+        <view class="sp-cover">
+          <image wx:if="{{store.cover}}" class="sp-cover-img" src="{{store.cover}}" mode="aspectFill" />
+          <text wx:else>{{store.pkgs[0].emoji || '🏪'}}</text>
+        </view>
+        <view class="sp-info">
+          <view class="sp-name">{{store.name}}</view>
+          <view class="sp-meta" wx:if="{{store.metaText}}">{{store.metaText}}</view>
+          <view class="sp-sub">{{store.city ? store.city + ' · ' : ''}}{{store.addr || (store.cat && store.cat !== '其他' ? store.cat : '门店详情与营业状态以平台页面为准')}}</view>
+          <view class="sp-tags">
+            <text class="sp-bean" wx:if="{{store.beansText}}">{{store.beansText}}</text>
+            <text class="sp-count">共 {{pkgs.length}} 款套餐</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="sec-head"><b>店内套餐</b><text>点击套餐查看内容并前往购买</text></view>
+      <view class="sp-card" wx:for="{{pkgs}}" wx:key="id" data-id="{{item.id}}" bindtap="openPkg">
+        <view class="sp-pic" style="background:{{item.bg || '#F6F7F9'}}">
+          <image wx:if="{{item.imageUrl}}" class="sp-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+          <text wx:else>{{item.emoji || '🍱'}}</text>
+        </view>
+        <view class="sp-pkg-info">
+          <view class="sp-pkg-title">{{item.title}}</view>
+          <view class="sp-pkg-spec" wx:if="{{item.spec || item.validity}}">{{item.spec}}{{item.validity ? (item.spec ? ' · ' : '') + item.validity : ''}}</view>
+          <view class="sp-pkg-tags" wx:if="{{item.tags && item.tags.length}}">
+            <text class="badge" wx:for="{{item.tags}}" wx:for-item="t" wx:key="*this">{{t}}</text>
+          </view>
+          <view class="sp-beam-line" wx:if="{{item.beansText || item.shareText}}">
+            <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+            <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+          </view>
+          <view class="sp-bottom">
+            <view class="sp-price-line">
+              <text class="sp-price">¥{{item.priceText}}</text>
+              <text class="sp-orig" wx:if="{{item.hasSave}}">¥{{item.origPriceText}}</text>
+              <text class="sp-off" wx:if="{{item.discountText}}">{{item.discountText}}</text>
+            </view>
+            <button class="btn xs orange" data-id="{{item.id}}" catchtap="openPkg">查看套餐</button>
+          </view>
+        </view>
+      </view>
+      <view class="sp-note">价格、可用时段与预约规则以套餐详情及平台下单页为准；本平台仅提供优惠信息与导购服务。</view>
+    </block>
+    <view wx:else class="card">
+      <view class="empty">
+        <view class="empty-ic"><icon name="store" color="brand" size="{{46}}" /></view>
+        <view class="empty-title">未找到该门店的套餐</view>
+        <view class="empty-desc">可能门店已下架或当前筛选平台无在售套餐，返回列表看看其他门店。</view>
+        <button class="btn soft block" bindtap="backList">返回列表</button>
+      </view>
+    </view>
+  </view>
+</view>

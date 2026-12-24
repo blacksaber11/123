@@ -1,0 +1,25 @@
+.store-page { background: #F5F6F8; min-height: 100vh; }
+.sp-head { display: flex; gap: 22rpx; background: #fff; border-radius: 26rpx; padding: 26rpx 24rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .045); margin-bottom: 18rpx; }
+.sp-cover { width: 140rpx; height: 140rpx; border-radius: 22rpx; overflow: hidden; background: #FFF3EA; flex: none; display: flex; align-items: center; justify-content: center; font-size: 60rpx; }
+.sp-cover-img { width: 100%; height: 100%; display: block; }
+.sp-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sp-name { font-size: 34rpx; font-weight: 800; color: #191D26; line-height: 1.35; }
+.sp-meta { font-size: 23rpx; color: #E8430C; margin-top: 8rpx; line-height: 1.4; }
+.sp-sub { font-size: 22rpx; color: #7D8590; margin-top: 6rpx; line-height: 1.45; }
+.sp-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 12rpx; margin-top: 10rpx; }
+.sp-bean { font-size: 20rpx; font-weight: 700; color: #C96A00; background: #FFF4E5; padding: 4rpx 12rpx; border-radius: 8rpx; }
+.sp-count { font-size: 21rpx; color: #8B93A1; }
+.sp-card { display: flex; gap: 18rpx; background: #fff; border-radius: 24rpx; padding: 22rpx; margin-bottom: 16rpx; box-shadow: 0 6rpx 20rpx rgba(25, 32, 48, .04); }
+.sp-pic { width: 176rpx; height: 176rpx; border-radius: 18rpx; overflow: hidden; flex: none; display: flex; align-items: center; justify-content: center; font-size: 58rpx; }
+.sp-pic-img { width: 100%; height: 100%; display: block; }
+.sp-pkg-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sp-pkg-title { font-size: 28rpx; font-weight: 750; color: #191D26; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sp-pkg-spec { font-size: 21rpx; color: #8B93A1; margin-top: 6rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-pkg-tags { display: flex; flex-wrap: wrap; gap: 8rpx; margin-top: 8rpx; }
+.sp-beam-line { display: flex; align-items: center; gap: 10rpx; margin-top: 8rpx; flex-wrap: wrap; }
+.sp-bottom { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; margin-top: auto; padding-top: 12rpx; }
+.sp-price-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8rpx; }
+.sp-price { font-size: 34rpx; font-weight: 800; color: #E8430C; line-height: 1.2; }
+.sp-orig { font-size: 21rpx; color: #A5ADB8; text-decoration: line-through; }
+.sp-off { font-size: 20rpx; font-weight: 700; color: #E8430C; }
+.sp-note { font-size: 21rpx; color: #9AA2AD; line-height: 1.7; padding: 8rpx 8rpx 40rpx; }

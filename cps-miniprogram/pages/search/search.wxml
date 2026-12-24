@@ -18,9 +18,9 @@
         <view class="hist-tag" wx:for="{{history}}" wx:key="*this" data-kw="{{item}}" bindtap="tapHistory">{{item}}</view>
       </view>
     </view>
-    <view class="loading" wx:if="{{loading || (searched && searching && !results.length)}}">正在加载商品…</view>
+    <view class="loading" wx:if="{{loading || (searched && searching && !results.length && !stores.length)}}">正在加载商品…</view>
     <block wx:elif="{{searched}}">
-      <view class="sec-head"><b>{{platform && platform !== '全部' ? platform + ' · ' : tabLabel + ' · '}}「{{kw}}」搜索结果</b><text>{{resultTotal}} 件</text></view>
+      <view class="sec-head"><b>{{platform && platform !== '全部' ? platform + ' · ' : tabLabel + ' · '}}「{{kw}}」搜索结果</b><text wx:if="{{storeMode}}">{{storeTotal}} 家门店 · {{resultTotal}} 个套餐</text><text wx:else>{{resultTotal}} 件</text></view>
       <view class="small muted" wx:if="{{searching && results.length}}" style="padding:0 4rpx 12rpx">已先展示本地结果，正在联网加载更全的商品…</view>
       <view class="small muted" wx:if="{{fuzzyHint}}" style="padding:0 4rpx 12rpx">{{fuzzyHint}}</view>
       <!-- 筛选条件 + 排序一行 -->
@@ -35,6 +35,16 @@
           <view class="filter-pill {{sort !== '综合' ? 'on' : ''}}">排序：{{sort}} ▾</view>
         </picker>
       </view>
+      <block wx:if="{{storeMode}}">
+        <!-- 本地生活 / 外卖：先选门店，卡片内套餐横滑预览；点门店进店，点套餐进套餐详情 -->
+        <store-card wx:for="{{stores}}" wx:key="rid" store="{{item}}" scene="{{scene}}" bind:storetap="openStore" bind:pkgtap="openPkgFromStore" />
+        <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{stores.length && hasMore}}">
+          <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+          <text wx:else>上拉加载更多门店</text>
+        </view>
+        <view class="end-note" wx:elif="{{stores.length && !hasMore}}">— 已展示全部 {{storeTotal}} 家门店 / {{resultTotal}} 个套餐，下面为你推荐 —</view>
+      </block>
+      <block wx:else>
       <view class="prod-card" wx:for="{{results}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
         <view class="prod-pic" style="background:{{item.bg}}">
           <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
@@ -61,8 +71,9 @@
         <text wx:else>上拉加载更多</text>
       </view>
       <view class="end-note" wx:elif="{{results.length && !hasMore}}">— 已展示全部 {{resultTotal}} 件，下面为你推荐 —</view>
+      </block>
       <!-- 搜索结果只展示当前搜索词匹配的商品，不混入泛电商猜你喜欢 -->
-      <view wx:if="{{results.length === 0 && !searching}}" class="card">
+      <view wx:if="{{!results.length && !stores.length && !searching}}" class="card">
         <view class="empty">
           <view class="empty-ic"><icon name="search" color="brand" size="{{46}}" /></view>
           <view class="empty-title">没找到「{{kw}}」相关优惠</view>
@@ -71,7 +82,7 @@
           <button wx:if="{{activityId}}" class="btn soft block" style="margin-top:14rpx" bindtap="goActivity">查看领券活动：{{activityTitle}}</button>
         </view>
       </view>
-      <block wx:if="{{results.length === 0 && !searching && nearbyList.length}}">
+      <block wx:if="{{!results.length && !stores.length && !searching && nearbyList.length}}">
         <view class="sec-head"><b>{{nearbyTitle || (tabLabel + ' · 同类/附近推荐')}}</b><text>{{nearbySub || '当前城市及附近可下单'}}</text></view>
         <view class="prod-card" wx:for="{{nearbyList}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
           <view class="prod-pic" style="background:{{item.bg}}">
@@ -87,12 +98,21 @@
         </view>
       </block>
       <!-- 搜索结果全部展示完后：按当前分类（不跨电商/本地生活）补同类其他商品；无结果时上方已展示同类/附近推荐 -->
-      <ec-reco wx:if="{{results.length && !hasMore}}" id="reco" page-key="search" seed="{{recoSeed}}"
+      <ec-reco wx:if="{{(results.length || stores.length) && !hasMore}}" id="reco" page-key="search" seed="{{recoSeed}}"
         mode="scene" scene="{{scene}}" platform="{{platform !== '全部' ? platform : ''}}" category="全部" exclude-ids="{{recoExcludeIds}}" />
     </block>
     <block wx:else>
       <!-- 未搜索时：当前分类的精选列表，下方不留白 -->
-      <view class="sec-head"><b>{{idleTitle}}</b><text>{{idleTotal}} 件</text></view>
+      <view class="sec-head"><b>{{idleTitle}}</b><text wx:if="{{storeMode}}">{{idleStoreTotal}} 家门店 · {{idleTotal}} 个套餐</text><text wx:else>{{idleTotal}} 件</text></view>
+      <block wx:if="{{storeMode}}">
+        <store-card wx:for="{{idleStores}}" wx:key="rid" store="{{item}}" scene="{{scene}}" bind:storetap="openStore" bind:pkgtap="openPkgFromStore" />
+        <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{idleStores.length && idleStores.length < idleStoreTotal}}">
+          <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+          <text wx:else>上拉加载更多门店</text>
+        </view>
+        <view class="end-note" wx:elif="{{idleStores.length && idleStores.length >= idleStoreTotal}}">— 已展示全部 {{idleStoreTotal}} 家门店 / {{idleTotal}} 个套餐 —</view>
+      </block>
+      <block wx:else>
       <view class="prod-card" wx:for="{{idleList}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
         <view class="prod-pic" style="background:{{item.bg}}">
           <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
@@ -119,7 +139,8 @@
         <text wx:else>上拉加载更多</text>
       </view>
       <view class="end-note" wx:elif="{{idleList.length && idleList.length >= idleTotal}}">— 已展示全部 {{idleTotal}} 件 —</view>
-      <view wx:if="{{!idleList.length}}" class="card">
+      </block>
+      <view wx:if="{{!idleList.length && !idleStores.length}}" class="card">
         <view class="empty">
           <view class="empty-title">暂时没有可展示的{{tabLabel}}商品</view>
           <view class="empty-desc">可以先在上方输入关键词搜索，或切换其他分类</view>

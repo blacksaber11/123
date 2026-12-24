@@ -1,0 +1,35 @@
+<view class="sc-card">
+  <view class="sc-head" bindtap="onStore">
+    <view class="sc-cover">
+      <image wx:if="{{store.cover}}" class="sc-cover-img" src="{{store.cover}}" mode="aspectFill" lazy-load="{{true}}" />
+      <text wx:else>{{store.pkgs[0].emoji || '🏪'}}</text>
+    </view>
+    <view class="sc-info">
+      <view class="sc-name-row">
+        <text class="sc-name">{{store.name}}</text>
+        <text class="sc-enter">进店 ›</text>
+      </view>
+      <text class="sc-meta" wx:if="{{store.metaText}}">{{store.metaText}}</text>
+      <text class="sc-sub">{{store.city ? store.city + ' · ' : ''}}{{store.addr || (store.cat && store.cat !== '其他' ? store.cat : '门店详情与营业状态以平台页面为准')}}</text>
+      <view class="sc-tags" wx:if="{{store.beansText || store.pkgCount}}">
+        <text class="sc-bean" wx:if="{{store.beansText}}">{{store.beansText}}</text>
+        <text class="sc-count" wx:if="{{store.pkgCount}}">共 {{store.pkgCount}} 款套餐</text>
+      </view>
+    </view>
+  </view>
+  <scroll-view class="sc-pkgs" scroll-x="{{true}}" enable-flex="{{true}}" enhanced="{{true}}" show-scrollbar="{{false}}">
+    <view class="sc-pkg" wx:for="{{store.allPkgs}}" wx:key="id" data-id="{{item.id}}" bindtap="onPkg">
+      <view class="sc-pkg-pic" style="background:{{item.bg || '#F6F7F9'}}">
+        <image wx:if="{{item.imageUrl}}" class="sc-pkg-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+        <text wx:else class="sc-pkg-ph">{{item.emoji || '🍱'}}</text>
+      </view>
+      <view class="sc-pkg-title">{{item.title}}</view>
+      <view class="sc-pkg-price">
+        <text class="sc-price">¥{{item.priceText}}</text>
+        <text class="sc-orig" wx:if="{{item.hasSave}}">¥{{item.origPriceText}}</text>
+        <text class="sc-off" wx:if="{{item.discountText}}">{{item.discountText}}</text>
+      </view>
+      <view class="sc-pkg-bean" wx:if="{{item.beansText}}">{{item.beansText}}</view>
+    </view>
+  </scroll-view>
+</view>

@@ -194,6 +194,14 @@ function sortStores(stores, sortKey, seed) {
     });
   } else if (sortKey === 'sold') {
     arr.sort((a, b) => (Number(b.sold) || 0) - (Number(a.sold) || 0));
+  } else if (sortKey === 'price_asc') {
+    arr.sort((a, b) => (Number(a.minPrice) || 0) - (Number(b.minPrice) || 0));
+  } else if (sortKey === 'price_desc') {
+    arr.sort((a, b) => (Number(b.minPrice) || 0) - (Number(a.minPrice) || 0));
+  } else if (sortKey === 'discount') {
+    arr.sort((a, b) => (Number(a.bestDiscount) || 99) - (Number(b.bestDiscount) || 99));
+  } else if (sortKey === 'rating') {
+    arr.sort((a, b) => ratingNum(b) - ratingNum(a));
   }
   return arr;
 }
@@ -776,7 +784,7 @@ Page({
   _activePageSpec() {
     const key = this.data.key;
     if (key === 'ec') return { field: 'offers', all: this._offerAll, shownKey: '_offerShown', size: PAGE_SIZE };
-    if (key === 'waimai' || key === 'instant') return { field: 'wmStores', all: this._storeAll, shownKey: '_storeShown', size: STORE_PAGE };
+    if (key === 'waimai' || key === 'instant' || key === 'groupbuy') return { field: 'wmStores', all: this._storeAll, shownKey: '_storeShown', size: STORE_PAGE };
     if (key === 'price-tool') return { field: 'ptResults', all: this._ptAll, shownKey: '_ptShown', size: PAGE_SIZE };
     if (key !== 'movie' && !this.data.isTravel) return { field: 'products', all: this._listAll, shownKey: '_listShown', size: PAGE_SIZE };
     return null;
@@ -897,9 +905,21 @@ Page({
     wx.navigateTo({ url: '/pages/activity/activity?id=' + encodeURIComponent(id) + (go ? '&go=1' : '') });
   },
   openWmDish(e) {
-    const id = e.currentTarget.dataset.id;
+    const id = (e && e.detail && e.detail.id) || (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.id);
     if (!id) return;
     wx.navigateTo({ url: '/pages/product/product?id=' + encodeURIComponent(id) });
+  },
+  /* 门店卡片：先进入门店页查看店内全部套餐，再由套餐进入套餐详情/购买 */
+  openStore(e) {
+    const st = (e && e.detail && e.detail.store) || {};
+    if (!st.sid && !st.name) return;
+    const q = [
+      'scene=' + encodeURIComponent(this.data.key || 'groupbuy'),
+      'sid=' + encodeURIComponent(st.sid || ''),
+      'name=' + encodeURIComponent(st.name || ''),
+      'platform=' + encodeURIComponent(st.platform || this.data.platform || '')
+    ].join('&');
+    wx.navigateTo({ url: '/pages/store/store?' + q });
   },
   // 外卖门店：展开/收起该店全部套餐
   toggleStorePkgs(e) {
@@ -1199,6 +1219,58 @@ Page({
         nearbyProducts: [], nearbyTitle: '', nearbySub: '', nearbyLoading: false
       }, () => {
         if (fallbackScope) this._loadWmStoreFallback(fallbackScope);
+      });
+      return;
+    }
+    // 本地生活（团购）：与外卖一致，先按门店聚合展示，店内套餐可横滑预览；点门店进店，点套餐进套餐详情
+    if (key === 'groupbuy') {
+      const seed = this.data.recoSeed || 1;
+      const platforms = catalog.platformsForScene(key);
+      const platform = pickPlatform(key, platforms, this.data.platform) || '美团';
+      const samePlat = p => p.platform === platform;
+      const allSamePlat = catalog.searchProducts('', key).filter(samePlat);
+      let list = catalog.searchProducts(this.data.kw, key).filter(samePlat);
+      const cats = ['全部'].concat(catalog.categoriesFor(key));
+      let cat = this.data.cat || '全部';
+      if (cats.indexOf(cat) < 0) cat = '全部';
+      if (cat !== '全部') list = list.filter(p => catalog.merchantCategory(p, key) === cat);
+      const priceBand = this.data.priceBand || '全部';
+      const distBand = this.data.distBand || '不限';
+      if (priceBand !== '全部') list = list.filter(p => inPriceBand(p, priceBand));
+      if (distBand !== '不限') list = list.filter(p => inDistBand(p, distBand));
+      const sortOptions = sortOptionsFor(key);
+      let sortKey = this.data.sortKey || 'default';
+      if (!sortOptions.some(o => o.key === sortKey)) sortKey = 'default';
+      const hasKw = !!String(this.data.kw || '').trim();
+      const effectiveSort = (hasKw && sortKey === 'default') ? 'distance' : sortKey;
+      let storesAll = sortStores(catalog.wmStores(catalog.rankByValue(list, { seed }), { seed, scene: key }), effectiveSort, seed)
+        .map((s, i) => Object.assign({}, s, { rid: 'store_' + i }));
+      let wmHead = platform + ' · ' + (cat === '全部' ? '附近门店套餐' : cat);
+      if (!storesAll.length) {
+        const sameCatPool = cat !== '全部' ? allSamePlat.filter(p => catalog.merchantCategory(p, key) === cat) : [];
+        const pool = sameCatPool.length ? sameCatPool : allSamePlat;
+        const label = sameCatPool.length ? '同类推荐' : '周边推荐';
+        const fbStores = catalog.wmStores(catalog.sortLocalList(catalog.dedupeOffersExact(pool), { seed }), { seed, scene: key })
+          .map((s, i) => Object.assign({}, s, { rid: 'store_fb_' + i }));
+        if (fbStores.length) {
+          storesAll = sortStores(fbStores, 'default', seed);
+          wmHead = platform + ' · ' + label + '（当前筛选暂无商品）';
+        }
+      }
+      this._storeAll = storesAll;
+      this._storeShown = Math.min(STORE_PAGE, storesAll.length);
+      const storesAllShown = this._storeShown >= storesAll.length;
+      const hasDist = catalog.searchProducts(this.data.kw, key).some(p => Number.isFinite(Number(p.distanceKm)) && p.distanceKm != null);
+      const recoExcludeIds = [];
+      storesAll.slice(0, STORE_PAGE).forEach(s => {
+        (s.allPkgs || s.pkgs || []).forEach(p => { if (p && (p.id || p.pid)) recoExcludeIds.push(String(p.id || p.pid)); });
+      });
+      this.setData({
+        platforms, platform, cats, cat,
+        wmStores: storesAll.slice(0, STORE_PAGE), wmStoreTotal: storesAll.length, wmTotal: list.length, wmHead,
+        listAllShown: storesAllShown, recoExcludeIds: recoExcludeIds.slice(0, 60).join(','),
+        sortOptions, sortKey, showDist: hasDist, showFilter: true, products: [], productTotal: 0,
+        nearbyProducts: [], nearbyTitle: '', nearbySub: '', nearbyLoading: false
       });
       return;
     }

@@ -2470,19 +2470,25 @@ function fmtPrice(n) {
   return v.toFixed(v % 1 === 0 ? 0 : 1);
 }
 
-/** 外卖列表按门店聚合（美团门店列表样式）：门店头图、评分、月售、距离、配送信息与店内套餐 */
+/** 门店唯一标识：优先 storeId，其次 storeName，最后商品 id */
+function storeIdOf(p) {
+  return (p && (p.storeId || p.storeName || p.id)) || '';
+}
+
+/** 外卖 / 本地生活按门店聚合（美团门店列表样式）：门店头图、评分、月售、距离、配送信息与店内套餐 */
 function wmStores(list, opts) {
   const wmOpts = opts || {};
   const wmSeed = effectiveLocalSeed(wmOpts.seed);
   const map = new Map();
   (list || []).forEach(p => {
-    const sid = p.storeId || p.storeName || p.id;
+    const sid = storeIdOf(p);
     let st = map.get(sid);
     if (!st) {
       st = {
-        sid, name: p.storeName || p.platform || '外卖门店', city: p.city || '', addr: p.storeAddr || '',
+        sid, name: p.storeName || p.brand || p.spec || p.platform || '精选门店', city: p.city || '', addr: p.storeAddr || '',
         cover: '', rating: '', sold: 0, distanceKm: Infinity, distanceText: '',
-        deliveryDuration: 0, deliveryFeeCents: 0, minOrderCents: 0, pkgs: [], pref: 0
+        deliveryDuration: 0, deliveryFeeCents: 0, minOrderCents: 0, pkgs: [], pref: 0,
+        platform: p.platform || '', category: p.category || ''
       };
       map.set(sid, st);
     }
@@ -2511,27 +2517,37 @@ function wmStores(list, opts) {
     if (st.minOrderCents) meta.push('起送¥' + (st.minOrderCents / 100).toFixed(0));
     // 单店同款套餐去重，复用本地统一排序：60~120 元档优先 → 用户习惯 → 稳定打散（去掉越便宜越好）
     const pkgList = sortLocalList(dedupeOffersExact(st.pkgs), { seed: wmSeed, hist: wmOpts.hist });
-    const pkgRows = pkgList.map(p => ({
+    const pkgRows = pkgList.map(p => {
+      const priceNum = Number(p.price) || 0;
+      const origNum = Number(p.origPrice) || 0;
+      const hasSave = origNum > priceNum && origNum > 0;
+      const off = hasSave ? (priceNum / origNum * 10) : 0;
+      const discountText = hasSave && off > 0 && off < 10 ? ('低至' + (Math.round(off * 10) / 10).toFixed(1).replace(/\.0$/, '') + '折') : '';
+      return {
       p,
       tier: youthPriceTier(p),
-      price: Number(p.price) || 0,
+      price: priceNum,
+      discountScore: hasSave ? (off > 0 ? off : 10) : 99,
       row: {
         id: p.id, title: p.title, spec: p.pkgSpec || p.spec || '',
-        price: Number(p.price) || 0, origPrice: Number(p.origPrice) || 0,
+        price: priceNum, origPrice: origNum,
         priceText: fmtPrice(p.price), origPriceText: fmtPrice(p.origPrice),
-        hasSave: (Number(p.origPrice) || 0) > (Number(p.price) || 0),
+        hasSave, discountText,
         imageUrl: p.imageUrl || '', emoji: p.emoji || '🍔', bg: p.bg || '',
         sold: p.sold || '', platform: p.platform, cat: wmCategoryOf(p),
+        scene: p.scene || wmOpts.scene || '',
         estimateBeans: p.estimateBeans || 0, estimateAmount: p.estimateAmount || '',
         shareEstimateBeans: p.shareEstimateBeans || 0, shareEstimateAmount: p.shareEstimateAmount || '',
         sharePreviewBeans: p.sharePreviewBeans || 0, sharePreviewAmount: p.sharePreviewAmount || '',
         shareOpened: p.shareOpened === true,
         beansText: beanBadgeText(p), shareText: shareBadgeText(p)
       }
-    }));
+      };
+    });
     const allPkgs = pkgRows.map(x => x.row);
     const bestTier = pkgRows.length ? Math.min.apply(null, pkgRows.map(x => x.tier)) : 4;
     const minPrice = pkgRows.length ? Math.min.apply(null, pkgRows.map(x => x.price)) : 0;
+    const bestDiscount = pkgRows.length ? Math.min.apply(null, pkgRows.map(x => x.discountScore)) : 99;
     // 单店默认展示 4 个套餐避免占半页，其余可点击展开查看全部（保证进店能找到所有可售券）
     const pkgs = allPkgs.slice(0, 4);
     const moreCount = Math.max(0, allPkgs.length - pkgs.length);
@@ -2542,13 +2558,17 @@ function wmStores(list, opts) {
       sold: st.sold, deliveryDuration: st.deliveryDuration, deliveryFeeCents: st.deliveryFeeCents, minOrderCents: st.minOrderCents,
       pkgs, allPkgs, expanded: false, pkgCount: allPkgs.length, moreCount,
       moreText: moreCount > 0 ? ('共 ' + allPkgs.length + ' 款套餐 · 点击展开全部') : '',
-      bestTier, minPrice, bestBeans: topBeans, beansText: topBeans > 0 ? ('最高返 ' + topBeans + ' 金豆') : '', cat: wmCategoryOf(st.pkgs[0]), pref: st.pref,
+      bestTier, minPrice, bestDiscount, bestBeans: topBeans, beansText: topBeans > 0 ? ('最高返 ' + topBeans + ' 金豆') : '',
+      cat: wmCategoryOf(st.pkgs[0]), pref: st.pref,
+      platform: st.platform || (st.pkgs[0] && st.pkgs[0].platform) || '',
+      scene: wmOpts.scene || (st.pkgs[0] && st.pkgs[0].scene) || 'waimai',
       // 预留给 sortLocalStores 的本地排序字段（scene / 代表套餐标题）
-      _scene: st.pkgs[0] && st.pkgs[0].scene ? st.pkgs[0].scene : 'waimai',
+      _scene: st.pkgs[0] && st.pkgs[0].scene ? st.pkgs[0].scene : (wmOpts.scene || 'waimai'),
       _title: st.pkgs[0] ? st.pkgs[0].title : ''
     };
   });
-  // 门店默认顺序复用本地统一排序：3km 内优先 → 60~120 元档套餐优先 → 用户习惯 → 同档稳定打散
+  // 搜索场景保持商品命中顺序，不按门店综合排序打乱；列表场景复用本地统一排序
+  if (wmOpts.noSort) return storeRows;
   return sortLocalStores(storeRows.map(s => Object.assign({}, s, {
     _scene: s._scene || 'waimai',
     minPrice: s.minPrice
@@ -2564,7 +2584,7 @@ module.exports = {
   platformEntry, activityHasLink, travelEntries,
   groupbuyTag, groupbuyCls, merchantCategory, categoriesFor,
   waimaiPlatformKey, waimaiShortName, isWaimaiIntegrated, sameWaimaiPackage,
-  WM_CATS, wmCategoryOf, wmCategories, wmStores, humanizeText,
+  WM_CATS, wmCategoryOf, wmCategories, wmStores, storeIdOf, humanizeText,
   commissionScore, beansScore, beansNum, beansYuan, rankByBeans, rankByValue, sortByDistance, priceAcceptance, priceBandFor, PSY_BANDS, youthPriceTier, interestScore, distanceTierFor, diversifyByStore, pickHigherCommission, platformsFromProducts, platformsForScene, merchantCategory,
   sortLocalList, sortLocalStores, setLocalSortSeed, effectiveLocalSeed, habitScoreOf, localPriceTier, LOCAL_NEAR_KM,
   homeCategories, inHomeCategory, homeFeed, homeBrands, homePlatforms, HOME_PLATFORMS, bigBrandOf, brandTier, BRAND_TIER, LOCAL_LIFE_SCENES,

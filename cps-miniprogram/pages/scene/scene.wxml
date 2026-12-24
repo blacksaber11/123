@@ -261,6 +261,11 @@
         <b>{{wmHead}}{{kw ? ' · 「' + kw + '」' : ''}}</b>
         <text>{{wmStoreTotal}} 家门店 · {{wmTotal}} 个商品</text>
       </view>
+      <block wx:if="{{key === 'waimai'}}">
+        <!-- 外卖：先展示门店，卡片内套餐可横滑预览；点门店进店，点套餐进套餐详情 -->
+        <store-card wx:for="{{wmStores}}" wx:key="rid" store="{{item}}" scene="{{key}}" bind:storetap="openStore" bind:pkgtap="openWmDish" />
+      </block>
+      <block wx:else>
       <view class="wm-store" wx:for="{{wmStores}}" wx:key="rid">
         <view class="wm-sh" data-id="{{item.pkgs[0].id}}" bindtap="openWmDish">
           <view class="wm-cover">
@@ -295,6 +300,7 @@
         </view>
         <view class="wm-more" wx:if="{{item.moreText}}" data-idx="{{index}}" bindtap="toggleStorePkgs">{{item.moreText}}</view>
       </view>
+      </block>
       <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{wmStores.length && wmStores.length < wmStoreTotal}}">
         <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
         <text wx:else>上拉加载更多门店</text>
@@ -348,6 +354,59 @@
           <view class="empty-title">当前暂无电影购票活动</view>
           <view class="empty-desc">下拉刷新或换个城市试试</view>
           <button class="btn soft block" bindtap="clearFilters">重置筛选</button>
+        </view>
+      </view>
+    </block>
+
+    <!-- 本地生活（团购）：门店优先列表，卡片内套餐可横滑预览；点门店进入门店页，点套餐进入套餐详情 -->
+    <block wx:elif="{{key === 'groupbuy'}}">
+      <view class="search-line search-top">
+        <input class="input" placeholder="{{placeholder}}" value="{{kw}}" bindinput="onSearchInput" bindconfirm="onSearch" confirm-type="search" />
+        <button class="btn sm orange" bindtap="onSearch">搜索</button>
+      </view>
+      <view class="tip orange" style="margin-bottom:14rpx">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>本地生活团购：先选门店，再选店内套餐；页面价格以实际下单为准；若已有优惠券，价格会更低；金豆按实际付款金额计算。</text>
+      </view>
+      <view class="small muted" style="padding:0 4rpx 12rpx">按平台分开展示 · 选择平台后按商家类别浏览，不做跨平台混排</view>
+      <view class="pill-tabs" wx:if="{{platforms.length}}">
+        <view class="pill {{platform === item ? 'on' : ''}}" wx:for="{{platforms}}" wx:key="*this" data-value="{{item}}" bindtap="setPlatform">{{item}}</view>
+      </view>
+      <view class="pill-tabs pill-wrap" wx:if="{{cats.length > 1}}">
+        <view class="pill {{cat === item ? 'on' : ''}}" wx:for="{{cats}}" wx:key="*this" data-value="{{item}}" bindtap="setCat">{{item}}</view>
+      </view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showFilter && sortOptions.length > 1}}">
+        <view class="filter-pill {{sortKey === item.key ? 'on' : ''}}" wx:for="{{sortOptions}}" wx:key="key" data-value="{{item.key}}" bindtap="setSortKey">{{item.label}}</view>
+      </scroll-view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showFilter}}">
+        <view class="filter-pill {{priceBand === item.key ? 'on' : ''}}" wx:for="{{priceBands}}" wx:key="key" data-value="{{item.key}}" bindtap="setPriceBand">{{item.label}}</view>
+      </scroll-view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showDist}}">
+        <view class="filter-pill {{distBand === item.key ? 'on' : ''}}" wx:for="{{distBands}}" wx:key="key" data-value="{{item.key}}" bindtap="setDistBand">{{item.label}}</view>
+      </scroll-view>
+      <view class="sec-head" wx:if="{{wmStores.length}}">
+        <b>{{wmHead}}{{kw ? ' · 「' + kw + '」' : ''}}</b>
+        <text>{{wmStoreTotal}} 家门店 · {{wmTotal}} 个套餐</text>
+      </view>
+      <store-card wx:for="{{wmStores}}" wx:key="rid" store="{{item}}" scene="{{key}}" bind:storetap="openStore" bind:pkgtap="openWmDish" />
+      <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{wmStores.length && wmStores.length < wmStoreTotal}}">
+        <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+        <text wx:else>上拉加载更多门店</text>
+      </view>
+      <view wx:if="{{!wmStores.length && loading}}" class="card">
+        <view class="empty">
+          <view class="empty-title">{{loadingText || '正在加载当前城市优惠…'}}</view>
+          <view class="empty-desc">已按当前定位匹配附近门店与套餐</view>
+        </view>
+      </view>
+      <view wx:if="{{!wmStores.length && !loading}}" class="card">
+        <view class="empty">
+          <view class="empty-ic"><icon name="search" color="brand" size="{{46}}" /></view>
+          <view class="empty-title">当前分类暂无本地生活门店</view>
+          <view class="empty-desc">换个分类、关键词或城市试试</view>
+          <button wx:if="{{cat && cat !== '全部'}}" class="btn soft block" bindtap="resetCat">查看全部本地生活门店</button>
+          <button class="btn soft block" bindtap="clearFilters">重置筛选</button>
+          <button class="btn block" style="margin-top:14rpx" bindtap="reloadScene">重新加载</button>
         </view>
       </view>
     </block>

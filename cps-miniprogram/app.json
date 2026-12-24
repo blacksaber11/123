@@ -2,6 +2,7 @@
   "pages": [
     "pages/index/index",
     "pages/scene/scene",
+    "pages/store/store",
     "pages/search/search",
     "pages/product/product",
     "pages/orders/orders",
