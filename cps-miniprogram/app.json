@@ -37,12 +37,6 @@
   "usingComponents": {
     "icon": "/components/icon/icon"
   },
-  "permission": {
-    "scope.userLocation": {
-      "desc": "用于定位到你所在街道，展示附近的到店团购、外卖与酒店门票优惠"
-    }
-  },
-  "requiredPrivateInfos": ["getLocation"],
   "lazyCodeLoading": "requiredComponents",
   "style": "v2",
   "sitemapLocation": "sitemap.json"

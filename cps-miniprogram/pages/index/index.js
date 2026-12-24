@@ -112,7 +112,7 @@ Page({
     const c = location.current();
     this.setData({ city: c.shortLabel || c.label || c.city, cityName: c.city || '', cityPrecise: !!c.precise });
   },
-  /* 首次进入或缓存过期时调起定位：wx.getLocation → 服务端逆地理到街道（失败按全国城市坐标就近匹配）→ 重新加载附近商品 */
+  /* 首次进入或缓存过期时调起定位：定位接口 → 服务端逆地理到街道（失败按全国城市坐标就近匹配）→ 重新加载附近商品 */
   async ensureLocated() {
     if (this._locating) return;
     const c = location.cached();

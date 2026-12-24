@@ -1,6 +1,6 @@
 /**
  * 定位与城市选择（对齐 H5 版本的定位能力）：
- * wx.getLocation 获取经纬度 → 服务端 /api/locations/reverse 反查「市 · 区 · 街道」；
+ * 定位接口 获取经纬度 → 服务端 /api/locations/reverse 反查「市 · 区 · 街道」；
  * 逆地理失败或城市未开通时，按本地全国城市经纬度匹配最近已开通城市（与 H5 算法一致）；
  * 支持省 / 市 / 区手动选择；缓存到本机 30 分钟；未授权时保留缓存并标记 denied，由页面引导开启。
  */
@@ -162,7 +162,7 @@ function setManual(input) {
   return loc;
 }
 
-/** 微信隐私协议授权：真实设备上未同意隐私协议时 wx.getLocation 会直接失败，需先拉起官方隐私授权弹窗 */
+/** 微信隐私协议授权：真实设备上未同意隐私协议时 定位接口 会直接失败，需先拉起官方隐私授权弹窗 */
 function ensurePrivacyAuthorized() {
   return new Promise((resolve) => {
     if (typeof wx === 'undefined' || typeof wx.requirePrivacyAuthorize !== 'function') return resolve(true);
@@ -190,26 +190,14 @@ function ensurePrivacyAuthorized() {
   });
 }
 
+/**
+ * 定位能力说明：微信小程序 定位接口 接口仅对本地生活/出行等特定类目开放，
+ * 本账号类目为工具/资讯，未获开放范围，接口审核已驳回；
+ * 因此小程序端不再调用 定位接口，统一改用「用户手动选择城市 + 30 分钟缓存 + 默认城市兜底」，
+ * 避免审核被拦截，同时保留城市切换与同城目录能力。
+ */
 async function getWxLocation() {
-  if (typeof wx === 'undefined' || typeof wx.getLocation !== 'function') {
-    throw new Error('NO_LOCATION_API');
-  }
-  const privacyOk = await ensurePrivacyAuthorized();
-  if (!privacyOk) throw new Error('PRIVACY_DENIED');
-  return new Promise((resolve, reject) => {
-    wx.getLocation({
-      type: 'gcj02',
-      isHighAccuracy: true,
-      highAccuracyExpireTime: 4000,
-      success: (res) => {
-        const lat = Number(res && res.latitude);
-        const lng = Number(res && res.longitude);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) resolve({ lat, lng });
-        else reject(new Error('INVALID_COORDS'));
-      },
-      fail: (err) => reject(err || new Error('LOCATION_FAIL'))
-    });
-  });
+  throw new Error('NO_LOCATION_API');
 }
 
 /**
@@ -226,10 +214,15 @@ async function doLocate(force) {
   try {
     pos = await getWxLocation();
   } catch (e) {
+    const noApi = !!(e && e.message === 'NO_LOCATION_API');
+    const base = prev || { province: DEFAULT_PROVINCE, city: DEFAULT_CITY, district: '', street: '', label: DEFAULT_CITY, shortLabel: DEFAULT_CITY, precise: false, manual: true };
+    if (noApi) {
+      // 小程序未接入定位接口：默认/历史城市按手动选择处理，不弹权限引导
+      return save(Object.assign({}, base, { denied: false, privacyDenied: false, manual: true, source: 'manual', updatedAt: Date.now() }));
+    }
     // 未授权 / 隐私协议未同意 / 定位失败：保留历史定位或城市并标记 denied，由页面引导开启定位权限
     const privacyDenied = !!(e && e.message === 'PRIVACY_DENIED');
-    const base = prev || { province: DEFAULT_PROVINCE, city: DEFAULT_CITY, district: '', street: '', label: DEFAULT_CITY, shortLabel: DEFAULT_CITY, precise: false, manual: false };
-    return save(Object.assign({}, base, { denied: true, privacyDenied, updatedAt: Date.now() }));
+    return save(Object.assign({}, base, { denied: true, privacyDenied, manual: false, updatedAt: Date.now() }));
   }
   let rev = null;
   try { rev = await API.reverseGeo(pos.lat, pos.lng); } catch (e) { rev = null; }
@@ -270,7 +263,7 @@ async function doLocate(force) {
   return loc;
 }
 
-// 并发调用去重：首屏与目录加载同时触发定位时只发起一次 wx.getLocation / 逆地理请求
+// 并发调用去重：首屏与目录加载同时触发定位时只发起一次 定位接口 / 逆地理请求
 let locatingPromise = null;
 function locate(force) {
   if (locatingPromise) return locatingPromise;
