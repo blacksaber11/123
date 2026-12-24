@@ -20,7 +20,7 @@ const DEFAULT_RADIUS_KM = 5;
 const MAX_RADIUS_KM = 20;
 const DISTANCE_BUFFER_KM = 1.2;
 // 附近目录版本：升级后已有网格会按扩充后的关键词重新拉取
-const NEARBY_VERSION = 2;
+const NEARBY_VERSION = 4;
 const SEARCH_PAGE_SIZE = 40;
 const SEARCH_MAX_PAGES = 2;
 
@@ -150,6 +150,16 @@ function buildFeeds(radiusKm, businessAreaId) {
       maxPages: 4,
       allowedScenes: ['instant']
     },
+    // 酒店附近：美团到店搜索「酒店 / 民宿」，带经纬度请求返回门店距离（米），用于酒店按距离推荐
+    ...[['酒店', 44], ['民宿', 12]].map(([kw, size]) => ({
+      name: `酒店附近-${kw}`,
+      platform: 2,
+      searchText: kw,
+      sortField: 6,
+      pageSize: size,
+      maxPages: 2,
+      allowedScenes: ['hotel']
+    })),
     ...NEARBY_KEYWORDS.map(kw => ({
       name: `附近搜索-${kw}`,
       platform: 2,

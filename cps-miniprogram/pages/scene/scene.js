@@ -1247,8 +1247,10 @@ Page({
     // 搜索时保留关键词相关顺序，并将有距离信息的本地商品靠前。
     if (sortKey === 'default') {
       const base = catalog.dedupeOffersExact(list);
-      const ranked = hasKw ? catalog.sortByDistance(base) : catalog.sortLocalList(base, { seed });
-      list = catalog.diversifyByStore(ranked);
+      // 酒店/门票按距离优先（有定位坐标时服务端会返回 distanceKm）；无距离数据时按原顺序
+      const byDistFirst = key === 'hotel' || key === 'ticket';
+      const ranked = (hasKw || byDistFirst) ? catalog.sortByDistance(base) : catalog.sortLocalList(base, { seed });
+      list = (byDistFirst && !hasKw) ? ranked : catalog.diversifyByStore(ranked);
     } else if (interactive) list = catalog.diversifyByStore(catalog.dedupeOffersExact(sortProductList(list, sortKey)));
     else list = catalog.dedupeOffersExact(list);
     const showDist = interactive && list.some(p => Number.isFinite(Number(p.distanceKm)) && p.distanceKm != null);

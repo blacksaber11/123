@@ -38,6 +38,12 @@
     "icon": "/components/icon/icon"
   },
   "lazyCodeLoading": "requiredComponents",
+  "permission": {
+    "scope.userLocation": {
+      "desc": "用于按你所在街道展示附近外卖、团购、酒店、门票等本地优惠"
+    }
+  },
+  "requiredPrivateInfos": ["getLocation"],
   "style": "v2",
   "sitemapLocation": "sitemap.json"
 }

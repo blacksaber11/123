@@ -398,7 +398,12 @@ function buildSceneStream(scene, platform, category, seed) {
     push(ranked);
     return out;
   }
-  const base = catalog.diversifyByStore(catalog.sortLocalList(scenePool(scene, platform), { seed: s, hist }));
+  const pool = scenePool(scene, platform);
+  const hasDist = (scene === 'hotel' || scene === 'ticket') && pool.some(p => p && p.distanceKm !== null && p.distanceKm !== undefined && Number.isFinite(Number(p.distanceKm)));
+  // 酒店/门票有距离数据时优先按距离由近到远推荐，保证推荐结果贴近用户当前定位
+  const base = hasDist
+    ? catalog.sortByDistance(pool)
+    : catalog.diversifyByStore(catalog.sortLocalList(pool, { seed: s, hist }));
   const cat = String(category || '').trim();
   if (cat && cat !== '全部') push(base.filter(p => localCategoryOf(p, scene) === cat));
   push(base);

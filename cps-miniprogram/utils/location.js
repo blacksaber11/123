@@ -197,7 +197,46 @@ function ensurePrivacyAuthorized() {
  * 按定位城市加载同城商品，30 分钟缓存，定位失败时回退默认城市。
  */
 async function getWxLocation() {
-  throw new Error('NO_LOCATION_API');
+  if (typeof wx === 'undefined' || typeof wx.getLocation !== 'function') {
+    throw new Error('NO_LOCATION_API');
+  }
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('NO_LOCATION_API'));
+    }, 8000);
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(val);
+    };
+    try {
+      wx.getLocation({
+        type: 'gcj02',
+        isHighAccuracy: true,
+        highAccuracyExpireTime: 4000,
+        success: (r) => {
+          const lat = Number(r && r.latitude);
+          const lng = Number(r && r.longitude);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return finish(reject, new Error('NO_LOCATION_API'));
+          finish(resolve, { lat, lng });
+        },
+        fail: (e) => {
+          const msg = String((e && e.errMsg) || (e && e.message) || '');
+          // 接口未获批 / 未声明时回退 IP 城市定位；用户拒绝授权或隐私未同意时同样回退 IP 城市
+          if (/privacy|auth deny|auth denied|authorize|permission|deny|denied|cancel/i.test(msg)) {
+            return finish(reject, new Error('PRIVACY_DENIED'));
+          }
+          finish(reject, new Error('NO_LOCATION_API'));
+        }
+      });
+    } catch (err) {
+      finish(reject, new Error('NO_LOCATION_API'));
+    }
+  });
 }
 
 /** IP 定位返回的城市名与本地城市字典匹配（IP 库常返回「杭州」，字典为「杭州市」；未命中按省回退已开通城市） */
@@ -278,12 +317,14 @@ async function doLocate(force) {
     const noApi = !!(e && e.message === 'NO_LOCATION_API');
     const base = prev || { province: DEFAULT_PROVINCE, city: DEFAULT_CITY, district: '', street: '', label: DEFAULT_CITY, shortLabel: DEFAULT_CITY, precise: false, manual: true };
     if (noApi) {
-      // 未接入微信精确位置接口：改用服务端 IP 城市定位，按城市加载商品；失败才回退手动/默认城市
+      // 微信精确位置接口未获批/调用失败：改用服务端 IP 城市定位，按城市加载商品；失败才回退手动/默认城市
       const ipLoc = await locateByIp();
       if (ipLoc) return ipLoc;
       return save(Object.assign({}, base, { denied: false, privacyDenied: false, manual: true, source: 'fallback', updatedAt: Date.now() }));
     }
-    // 未授权 / 隐私协议未同意 / 定位失败：保留历史定位或城市并标记 denied，由页面引导开启定位权限
+    // 用户未授权 / 隐私未同意：优先回退 IP 城市定位，仍失败时保留历史定位或城市并标记 denied
+    const ipLoc = await locateByIp();
+    if (ipLoc) return ipLoc;
     const privacyDenied = !!(e && e.message === 'PRIVACY_DENIED');
     return save(Object.assign({}, base, { denied: true, privacyDenied, manual: false, updatedAt: Date.now() }));
   }
