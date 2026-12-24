@@ -35,3 +35,11 @@
 .act-foot { text-align: center; padding: 18rpx 0 8rpx; }
 .act-foot-link { font-size: 25rpx; color: #FF6A1F; font-weight: 600; }
 .act-notice { margin-top: 12rpx; }
+
+/* 大牌点单比价确认弹层（页内按钮，保证点击事件内可直接调起目标小程序） */
+.bs-mask { position: fixed; left: 0; right: 0; top: 0; bottom: 0; z-index: 999; background: rgba(15, 20, 30, .48); display: flex; align-items: center; justify-content: center; padding: 48rpx; box-sizing: border-box; }
+.bs-card { width: 100%; max-width: 620rpx; background: #fff; border-radius: 28rpx; padding: 36rpx 32rpx 30rpx; box-shadow: 0 20rpx 60rpx rgba(15, 20, 30, .18); }
+.bs-title { font-size: 32rpx; font-weight: 800; color: #1F2329; text-align: center; }
+.bs-desc { margin-top: 18rpx; font-size: 25rpx; line-height: 1.75; color: #6B7280; }
+.bs-actions { display: flex; gap: 20rpx; margin-top: 30rpx; }
+.bs-btn { flex: 1; height: 84rpx !important; line-height: 84rpx !important; border-radius: 22rpx !important; font-size: 28rpx !important; font-weight: 700 !important; padding: 0 !important; margin: 0 !important; }

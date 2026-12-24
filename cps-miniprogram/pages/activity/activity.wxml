@@ -47,15 +47,15 @@
       <block wx:elif="{{linkable}}">
         <!-- 唯一主按钮：领券后自动前往对应平台；返回本页可再次点击重新前往 -->
         <view class="act-action">
-          <button class="btn orange block act-main-btn" bindtap="generateLink" loading="{{loadingLink}}" disabled="{{loadingLink}}">{{act.isBrandOrder ? (result ? '重新去点单' : '去点单') : (result ? '重新领取优惠' : '立即领券下单')}}</button>
-          <view class="act-hint" wx:if="{{act.isBrandOrder}}">大牌在线点单不返金豆 · 点单前建议先去品牌小程序比价</view>
+          <button class="btn orange block act-main-btn" bindtap="generateLink" loading="{{loadingLink}}" disabled="{{loadingLink}}">{{act.isBrandOrder ? (result ? (result.mini ? '打开' + result.platform + '小程序' : '重新去点单') : '去点单') : (result ? '重新领取优惠' : '立即领券下单')}}</button>
+          <view class="act-hint" wx:if="{{act.isBrandOrder}}">{{result && result.mini ? '入口已生成，点击按钮即可打开' + result.platform + '小程序点单' : '大牌在线点单不返金豆 · 点单前建议先去品牌小程序比价'}}</view>
           <view class="act-hint" wx:else>{{result ? '点击即可重新打开对应平台领取优惠' : '点击领取后自动前往对应平台 · 下单后订单自动同步'}}</view>
         </view>
 
         <view class="act-result" wx:if="{{result}}">
           <view class="ar-head">
             <view class="ar-dot"></view>
-            <text class="ar-title">{{result.mini ? '已为你打开' + result.platform : '活动入口已生成'}}</text>
+            <text class="ar-title">{{result.mini ? '入口已生成 · ' + result.platform : '活动入口已生成'}}</text>
           </view>
           <view class="ar-note">{{result.note}}</view>
           <block wx:if="{{result.copyCode}}">
@@ -69,7 +69,7 @@
           <view class="use-steps">
             <view class="us-title">{{act.noRebate ? '怎么用' : '怎么用 · 怎么返金豆'}}</view>
             <block wx:if="{{result.mini}}">
-              <view class="us-row"><text class="us-no">1</text><text>点击「{{act.isBrandOrder ? '去点单' : '立即领券下单'}}」，自动跳转{{result.platform}}小程序</text></view>
+              <view class="us-row"><text class="us-no">1</text><text>点击上方按钮，跳转{{result.platform}}小程序</text></view>
               <view class="us-row"><text class="us-no">2</text><text>在{{result.platform}}内领取优惠并完成下单</text></view>
               <view class="us-row"><text class="us-no">3</text><text>{{act.noRebate ? '订单完成后自动同步到本平台，可在「订单」查看' : '订单完成后自动同步到本平台，返金豆可在「订单」查看'}}</text></view>
             </block>
@@ -102,4 +102,15 @@
       </view>
     </view>
   </block>
+  <!-- 大牌点单比价确认：使用页内按钮（真实点击事件）确保可直接调起目标小程序 -->
+  <view class="bs-mask" wx:if="{{showBrandSheet}}">
+    <view class="bs-card">
+      <view class="bs-title">建议先去品牌小程序比价</view>
+      <view class="bs-desc">大牌在线点单不返金豆；价格可能比品牌自己的小程序/App 更贵，建议先去品牌小程序看一下价格，比较后再决定是否在这里下单。</view>
+      <view class="bs-actions">
+        <button class="btn ghost bs-btn" bindtap="closeBrandSheet">先去比价</button>
+        <button class="btn orange bs-btn" bindtap="confirmBrandOrder">继续去点单</button>
+      </view>
+    </view>
+  </view>
 </view>

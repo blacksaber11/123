@@ -44,7 +44,8 @@ Page({
     brandOrderNote: '',
     localLifeNote: '',
     noRebate: false,
-    noRebateNote: ''
+    noRebateNote: '',
+    showBrandSheet: false
   },
   onLoad(query) {
     this._id = String((query && query.id) || '');
@@ -107,75 +108,96 @@ Page({
       this._autoGo = false;
       setTimeout(() => { if (!this.data.loadingLink) this.generateLink(); }, 260);
     }
+    // 大牌点单：进入活动页即预取转链，用户点击“去点单”时可直接同步调起目标小程序（wx.navigateToMiniProgram 必须由用户点击触发）
+    if (brandOrder && catalog.activityHasLink(a)) this.prefetchLink();
+  },
+  buildResult(res) {
+    const copyCode = String(res.copyCode || res.tpwd || res.exclusiveCode || '').trim();
+    const url = res.url || res.h5 || res.longUrl || res.entryUrl || '';
+    const miniRaw = res.miniProgram || {};
+    const appId = String(res.targetAppId || miniRaw.appId || '').trim();
+    const miniPath = String(res.miniPath || miniRaw.path || '').trim();
+    const ct = res.clickToken || res.sid || this._ct || '';
+    const title = res.title || (this.data.act && this.data.act.title) || '优惠活动';
+    const platform = friendlyPlatform(res.platform, title);
+    const copyLabel = res.copyLabel || (platform.indexOf('淘宝') >= 0 ? '复制淘口令' : (url && !copyCode ? '复制活动链接' : '复制口令'));
+    const isMini = config.isAllowedTargetAppId(appId) && config.isSafeMiniPath(miniPath);
+    const linkMode = res.linkMode || (isMini ? 'mini_program' : (copyCode ? 'copy_code' : (url ? 'h5' : '')));
+    const note = res.note || (isMini
+      ? `已为你打开${platform}，在${platform}内领取优惠并完成下单，订单会自动同步到本平台。`
+      : (copyCode
+        ? '已生成专属口令，复制后打开对应平台 App 会自动打开活动。'
+        : '已生成专属活动入口，点击打开活动页即可在微信内领取优惠。'));
+    // 抖音手工口令无订单归因，不承诺自动同步
+    const isDouyin = platform.indexOf('抖音') >= 0 || String(res.source || '') === 'activity_douyin_code';
+    // 外部权益商城 H5（如会员权益）同样直接在小程序内网页容器打开，不再要求用户先复制链接
+    const thirdPartyH5 = !!url && !copyCode && !/qining\.xin/i.test(url);
+    const finalNote = thirdPartyH5
+      ? '已为你打开权益页面，可直接在页面内选择会员购买；订单会自动同步到本平台。'
+      : (note + (isDouyin ? '' : ' 下单后订单会自动同步到本平台。'));
+    const result = {
+      url,
+      sid: res.sid || res.clickToken || '',
+      shareText: res.shareText || '',
+      title,
+      platform,
+      clickToken: res.clickToken || res.sid || '',
+      copyCode,
+      copyLabel,
+      linkMode,
+      mini: isMini ? { appId, path: miniPath } : null,
+      note: finalNote
+    };
+    return { result, ct, isMini };
+  },
+  prefetchLink() {
+    if (this._prefetching || this._prefetchResult) return;
+    this._prefetching = true;
+    Promise.resolve()
+      .then(() => API.activityLink(this._id, this._ct ? { clickToken: this._ct } : {}))
+      .then((res) => {
+        if (res && !this._prefetchResult) this._prefetchResult = this.buildResult(res || {});
+      })
+      .catch(() => { /* 预取失败留给点击时重试并提示 */ })
+      .then(() => { this._prefetching = false; });
+  },
+  closeBrandSheet() { this.setData({ showBrandSheet: false }); },
+  confirmBrandOrder() {
+    this._brandPriceAgreed = true;
+    this.setData({ showBrandSheet: false });
+    this.generateLink();
   },
   async generateLink() {
     if (this.data.loadingLink) return;
     if (this.data.act && this.data.act.isBrandOrder && !this._brandPriceAgreed) {
-      wx.showModal({
-        title: '建议先去品牌小程序比价',
-        content: '大牌在线点单不返金豆；价格可能比品牌自己的小程序/App 更贵，建议先去品牌小程序看一下价格，比较后再决定是否在这里下单。',
-        confirmText: '继续去点单',
-        cancelText: '先去比价',
-        success: (res) => {
-          if (res.confirm) {
-            this._brandPriceAgreed = true;
-            this.generateLink();
-          }
-        }
-      });
+      this.setData({ showBrandSheet: true });
       return;
     }
-    this._brandPriceAgreed = false;
+    // 已预取到目标小程序入口：保持同步调用，确保 wx.navigateToMiniProgram 处于用户点击事件中
+    const pre = this._prefetchResult;
+    if (pre && pre.isMini && pre.result) {
+      this.setData({ result: pre.result, shareCt: pre.ct || '', offlineMsg: '' });
+      this.openMini();
+      return;
+    }
     this.setData({ loadingLink: true, offlineMsg: '' });
     try {
       await API.ensureLogin();
       const res = await API.activityLink(this._id, this._ct ? { clickToken: this._ct } : {}) || {};
-      const copyCode = String(res.copyCode || res.tpwd || res.exclusiveCode || '').trim();
-      const url = res.url || res.h5 || res.longUrl || res.entryUrl || '';
-      const miniRaw = res.miniProgram || {};
-      const appId = String(res.targetAppId || miniRaw.appId || '').trim();
-      const miniPath = String(res.miniPath || miniRaw.path || '').trim();
-      const ct = res.clickToken || res.sid || this._ct || '';
-      const title = res.title || (this.data.act && this.data.act.title) || '优惠活动';
-      const platform = friendlyPlatform(res.platform, title);
-      const copyLabel = res.copyLabel || (platform.indexOf('淘宝') >= 0 ? '复制淘口令' : (url && !copyCode ? '复制活动链接' : '复制口令'));
-      const isMini = config.isAllowedTargetAppId(appId) && config.isSafeMiniPath(miniPath);
-      const linkMode = res.linkMode || (isMini ? 'mini_program' : (copyCode ? 'copy_code' : (url ? 'h5' : '')));
-      const note = res.note || (isMini
-        ? `已为你打开${platform}，在${platform}内领取优惠并完成下单，订单会自动同步到本平台。`
-        : (copyCode
-          ? '已生成专属口令，复制后打开对应平台 App 会自动打开活动。'
-          : '已生成专属活动入口，点击打开活动页即可在微信内领取优惠。'));
-      // 抖音手工口令无订单归因，不承诺自动同步
-      const isDouyin = platform.indexOf('抖音') >= 0 || String(res.source || '') === 'activity_douyin_code';
-      // 外部权益商城 H5（如会员权益）同样直接在小程序内网页容器打开，不再要求用户先复制链接
-      const thirdPartyH5 = !!url && !copyCode && !/qining\.xin/i.test(url);
-      const finalNote = thirdPartyH5
-        ? '已为你打开权益页面，可直接在页面内选择会员购买；订单会自动同步到本平台。'
-        : (note + (isDouyin ? '' : ' 下单后订单会自动同步到本平台。'));
-      const result = {
-        url,
-        sid: res.sid || res.clickToken || '',
-        shareText: res.shareText || '',
-        title,
-        platform,
-        clickToken: res.clickToken || res.sid || '',
-        copyCode,
-        copyLabel,
-        linkMode,
-        mini: isMini ? { appId, path: miniPath } : null,
-        note: finalNote
-      };
+      const built = this.buildResult(res);
+      this._prefetchResult = built;
+      const { result, ct, isMini } = built;
       this.setData({ result, shareCt: ct });
       if (isMini) {
-        this.openMini();
+        // 异步回调内不能直接调起 wx.navigateToMiniProgram（会被微信拦截），提示用户再点一次按钮同步打开
+        wx.showToast({ title: '入口已生成，请点击按钮打开', icon: 'none' });
         return;
       }
-      if (copyCode) {
+      if (result.copyCode) {
         this.copyCode();
         return;
       }
-      if (url) {
+      if (result.url) {
         this.openWebLink();
         return;
       }
