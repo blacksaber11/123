@@ -177,7 +177,7 @@ function selfRateBps(user, cfg, nowMs) {
  * - 登录用户的美团系商品：平台到手价（现金价 − 预计返现）必须低于美团会员/神券基准价。
  */
 function isRawRecommendable(p, ch, { user, config, policy, nowMs }) {
-  if (!p || !policy || policy.meituanPriceGuardEnabled === false) return true;
+  if (!p || !policy || policy.meituanPriceGuardEnabled !== true) return true;
   if (!user || user.role === 'employee' || user.isEmployee === true) return true;
   if (p.status !== 'active' || p.synthetic) return true;
   if (!priceGuard.isMeituanComparable(p, '')) return true;
@@ -678,7 +678,21 @@ async function listProductsPublic(ctx, user, query = {}) {
       });
       return { total: localRes.total + natRes.total, items: merged };
     };
-    const citySpec = (extraWhere) => baseSpec({ city: cityName, catalogScope: 'city', ...extraWhere });
+    const citySpec = (extraWhere, limitOverride) => {
+      const spec = baseSpec({ city: cityName, catalogScope: 'city', ...extraWhere });
+      if (limitOverride) spec.limit = limitOverride;
+      return spec;
+    };
+    // 不分场景浏览时按本地场景分别取样：避免单次 city 全场景 LIMIT 被团购（索引顺序在前）占满，景点/民宿/外卖被挤掉
+    const fetchAllCityScenes = async () => {
+      const perScene = Math.max(120, Math.min(800, Math.ceil(candidateLimit / 2)));
+      const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc =>
+        ctx.store.query('products', citySpec({ scene: sc }, perScene)).then(r => (r && r.items) || []).catch(() => [])
+      ));
+      const items = [];
+      for (const l of lists) for (const p of l) items.push(p);
+      return items;
+    };
     // 同城 + 附近合并去重：附近网格商品优先（距离更近），同城目录补齐其余本地商品，避免重复且不漏本地套餐
     const dedupLocal = (lists) => {
       const seen = new Set();
@@ -711,13 +725,16 @@ async function listProductsPublic(ctx, user, query = {}) {
     } else {
       // 未指定场景：附近网格 + 当前城市全部本地品类（外卖/到店/酒店/门票/闪购）合并去重，全国场景单独取，统一排序分页
       const localPromise = (async () => {
-        if (!nearby) return ctx.store.query('products', citySpec({}));
-        // 附近网格 + 同城目录各一次查询（不再按 5 个本地场景拆 6 路并发）
-        const [nRes, cRes] = await Promise.all([
+        if (!nearby) {
+          const items = await fetchAllCityScenes();
+          return { items, total: items.length };
+        }
+        // 附近网格 + 同城按场景取样并行
+        const [nRes, cItems] = await Promise.all([
           ctx.store.query('products', nearbySpec({})),
-          ctx.store.query('products', citySpec({}))
+          fetchAllCityScenes()
         ]);
-        const items = dedupLocal([nRes, cRes]);
+        const items = dedupLocal([nRes, { items: cItems }]);
         return { items, total: items.length };
       })();
       const [localRes, natRes] = await Promise.all([
@@ -947,7 +964,9 @@ async function listProductsPublic(ctx, user, query = {}) {
 
 // 小程序目录同步轻量模式（light=1）：只返回列表卡片需要的字段，并按场景/平台限额采样，
 // 避免把全量商品（数千条、十几 MB）在冷启动时整包下发导致打开缓慢。
-const SYNC_LIGHT_QUOTA = { ec: 480, groupbuy: 360, waimai: 300, instant: 160, hotel: 140, ticket: 120, movie: 80, ride: 80, express: 60, software: 60, travel: 80 };
+const SYNC_LIGHT_QUOTA = { ec: 480, groupbuy: 400, waimai: 320, instant: 180, hotel: 220, ticket: 200, movie: 80, ride: 80, express: 60, software: 60, travel: 80 };
+// 本地各场景取样上限：必须按场景分别查询，避免 (status,city,scope,scene,sortWeight) 索引首段被团购占满
+const SYNC_LOCAL_SCENE_LIMITS = { groupbuy: 700, waimai: 520, hotel: 460, ticket: 460, instant: 380 };
 // 淘宝联盟直连精选：按消费词分散采样（内部选品用途，不对用户开放淘宝关键词搜索），保证首页/电商精选有真实可转链的直连商品
 // 大体积目录快照独立小缓存：限制条目数，避免多城市/多渠道快照把进程内存撑爆
 const syncRawCache = new TtlCache({ maxEntries: 16 });
@@ -1031,15 +1050,18 @@ async function getLightBrandShowcase(ctx, sellable, cityName) {
   if (!cityName) return [];
   let all = [];
   try {
-    const spec = {
-      where: { status: 'active', city: cityName },
-      in: { scene: Array.from(SYNC_LIGHT_LOCAL_SCENES) },
-      orderBy: 'sortWeight', orderDir: 'desc', limit: 800, offset: 0, skipCount: true,
-      forceIndex: 'idx_products_status_city_sort', noIdOrder: true
-    };
-    if (sellable && sellable.length) spec.in.channelKey = sellable;
-    const res = await ctx.store.query('products', spec);
-    all = (res && res.items) || [];
+    // 按场景分别取样：单次 city 全场景 LIMIT 会被团购占满，外卖/闪购品牌几乎取不到
+    const perScene = [['waimai', 600], ['groupbuy', 700], ['instant', 460]];
+    const lists = await Promise.all(perScene.map(([sc, lim]) => {
+      const spec = {
+        where: { status: 'active', city: cityName, scene: sc },
+        orderBy: 'sortWeight', orderDir: 'desc', limit: lim, offset: 0, skipCount: true,
+        forceIndex: 'idx_products_status_city_scope_scene_sort', noIdOrder: true
+      };
+      if (sellable && sellable.length) spec.in = { channelKey: sellable };
+      return ctx.store.query('products', spec).then(r => (r && r.items) || []).catch(() => []);
+    }));
+    for (const l of lists) for (const p of l) all.push(p);
   } catch (e) { all = []; }
   const byBrand = new Map();
   for (const p of all) {
@@ -1214,12 +1236,25 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     syncRawCache.getOrSet(rawKey, 120000, async () => {
       const localPromise = (async () => {
         if (!cityName) return [];
-        if (!nearby) return ((await ctx.store.query('products', citySpec({}))) || {}).items || [];
-        // 同城一次查询覆盖全部本地场景（限量），与附近网格并行
-        const [nRes, cRes] = await Promise.all([
+        // 同城本地商品按场景分别取样：单次 city 全场景 LIMIT 会被团购（索引顺序在前）占满，
+        // 导致酒店/景点/外卖/闪购在同步目录里数量骤减
+        const fetchCityScenes = async () => {
+          const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc =>
+            ctx.store.query('products', baseSpec(
+              { city: cityName, catalogScope: 'city', scene: sc }, undefined, SYNC_LOCAL_SCENE_LIMITS[sc] || 400
+            )).then(r => (r && r.items) || []).catch(() => [])
+          ));
+          const out = [];
+          for (const l of lists) for (const p of l) out.push(p);
+          return out;
+        };
+        if (!nearby) return fetchCityScenes();
+        // 同城按场景取样 + 附近网格并行
+        const [nRes, cItems] = await Promise.all([
           ctx.store.query('products', nearbySpec({})),
-          ctx.store.query('products', citySpec({}))
+          fetchCityScenes()
         ]);
+        const cRes = { items: cItems };
         const seen = new Set();
         const items = [];
         for (const r of [nRes, cRes]) {

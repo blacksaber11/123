@@ -45,7 +45,8 @@ function evaluatePriceGuard({ product, platformLabel, priceCents, rebateCents, p
   const price = Math.max(0, Math.round(Number(priceCents) || 0));
   const rebate = Math.max(0, Math.round(Number(rebateCents) || 0));
   const finalPriceCents = Math.max(0, price - rebate);
-  const enabled = !policy || policy.meituanPriceGuardEnabled !== false;
+  // 默认不隐藏（需后台策略显式开启），避免推荐位过滤把大量正常商品隐藏导致目录/列表残缺
+  const enabled = !!(policy && policy.meituanPriceGuardEnabled === true);
   const base = {
     finalPriceCents,
     meituanPublicRefCents: price,
