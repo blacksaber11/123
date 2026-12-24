@@ -21,7 +21,7 @@ const NATIONAL_SCENES = ['ec', 'express', 'software', 'ride', 'travel', 'movie']
 const NATIONAL_SCENE_SET = new Set(NATIONAL_SCENES);
 const LOCAL_SCENE_SET = new Set(LOCAL_SCENES);
 // 小程序本地缓存目录版本：商品视图结构/口径变化时递增，客户端会重新全量同步
-const SYNC_CATALOG_VERSION = 7;
+const SYNC_CATALOG_VERSION = 8;
 
 function backgroundTask(promise) {
   try { Promise.resolve(promise).catch(() => {}); } catch (e) { /* 后台同步异常不影响本次响应 */ }
