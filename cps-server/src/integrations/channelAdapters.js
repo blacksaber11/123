@@ -1140,11 +1140,14 @@ const ADAPTERS = {
     },
     // 京东推广链接（商品/活动通用）：materialId 支持商品链接与官方活动链接（activity.query 返回的 urlM）
     async generatePromotionLink({ config, materialId, clickToken, promoterId, endpoint, fetchImpl, timeoutMs }) {
+      const token = clip(clickToken || promoterId || config.subUnionId || '', 64);
       const promotionCodeReq = {
         materialId,
-        // 优先写入本次点击归因码，订单回调 subUnionId 时可按 clickToken 精确归因
-        subUnionId: clip(clickToken || promoterId || config.subUnionId || '', 64)
+        // 优先写入本次点击归因码，订单回传 subUnionId / ext1 时可按 clickToken 精确归因
+        subUnionId: token
       };
+      // 网站(common)/APP 推广场景订单接口不一定回传 subUnionId，同步把点击码写入 ext1（订单查询接口已兼容 ext1 归因）
+      if (token) promotionCodeReq.ext1 = clip(token, 64);
       const useCommon = !!(config.siteId);
       if (config.positionId) promotionCodeReq.positionId = Number(config.positionId) || config.positionId;
       if (useCommon) promotionCodeReq.siteId = config.siteId;

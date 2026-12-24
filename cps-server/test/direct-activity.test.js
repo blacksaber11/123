@@ -188,6 +188,27 @@ test('淘宝/京东官方活动转链适配器：参数校验与权限错误提�
   assert.equal(actCall.adzone_id, '3');
   assert.ok(actCall.union_id && actCall.union_id.length <= 12, 'union_id 需为 ≤12 位自定义渠道码');
 
+  // 京东：配置 siteId（网站媒体）时走 promotion.common.get，并同时写入 subUnionId/ext1 归因
+  let jdCommonReq = null;
+  const jdSiteFetch = async (url, init) => {
+    jdCommonReq = JSON.parse(new URLSearchParams(init.body).get('360buy_param_json'));
+    return mockRes({
+      jd_union_open_promotion_common_get_responce: {
+        code: '0',
+        getResult: JSON.stringify({ code: 200, data: [{ clickURL: 'https://u.jd.com/abc', shortURL: 'https://u.jd.com/abc' }] })
+      }
+    });
+  };
+  const jdSite = await adapters.generateChannelActivityLink('jd', {
+    config: { appKey: 'k', appSecret: 's', unionId: '100', positionId: '1', siteId: '999888' },
+    materialId: 'https://pro.m.jd.com/mall/active/xx/index.html', clickToken: 'jdclick001', fetchImpl: jdSiteFetch
+  });
+  assert.equal(jdSite.linkMode, 'h5');
+  assert.equal(jdSite.url, 'https://u.jd.com/abc');
+  assert.equal(jdCommonReq.promotionCodeReq.siteId, '999888');
+  assert.equal(jdCommonReq.promotionCodeReq.subUnionId, 'jdclick001');
+  assert.equal(jdCommonReq.promotionCodeReq.ext1, 'jdclick001');
+
   // 京东：bysubunionid 无权限时给出申请指引
   const jdFetch = async () => mockRes({ jd_union_open_promotion_bysubunionid_get_responce: { code: '0', getResult: JSON.stringify({ code: 403, message: '无访问权限' }) } });
   await assert.rejects(
