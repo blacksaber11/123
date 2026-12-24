@@ -1,8 +1,8 @@
 /**
- * 定位与城市选择（对齐 H5 版本的定位能力）：
- * 定位接口 获取经纬度 → 服务端 /api/locations/reverse 反查「市 · 区 · 街道」；
- * 逆地理失败或城市未开通时，按本地全国城市经纬度匹配最近已开通城市（与 H5 算法一致）；
- * 支持省 / 市 / 区手动选择；缓存到本机 30 分钟；未授权时保留缓存并标记 denied，由页面引导开启。
+ * 定位与城市选择：
+ * - 合规方案：服务端 IP 城市定位（/api/locations/ip）拿到省/市 → 匹配本地城市字典加载同城商品；
+ * - 保留完整逆地理链路（/api/locations/reverse）以兼容已授权精确位置的历史缓存；
+ * - 支持省 / 市 / 区手动选择；缓存到本机 30 分钟；定位失败时回退默认城市。
  */
 const API = require('./api');
 const REGIONS = require('../data/regions');
@@ -191,13 +191,73 @@ function ensurePrivacyAuthorized() {
 }
 
 /**
- * 定位能力说明：微信小程序 定位接口 接口仅对本地生活/出行等特定类目开放，
- * 本账号类目为工具/资讯，未获开放范围，接口审核已驳回；
- * 因此小程序端不再调用 定位接口，统一改用「用户手动选择城市 + 30 分钟缓存 + 默认城市兜底」，
- * 避免审核被拦截，同时保留城市切换与同城目录能力。
+ * 定位能力说明：微信小程序精确位置接口仅对本地生活/出行等特定类目开放，
+ * 本账号类目为工具/资讯，未获开放范围（接口审核已驳回）；
+ * 因此小程序端不调用微信精确位置接口，改为「服务端 IP 城市定位（省/市）+ 用户手动选择城市」，
+ * 按定位城市加载同城商品，30 分钟缓存，定位失败时回退默认城市。
  */
 async function getWxLocation() {
   throw new Error('NO_LOCATION_API');
+}
+
+/** IP 定位返回的城市名与本地城市字典匹配（IP 库常返回「杭州」，字典为「杭州市」；未命中按省回退已开通城市） */
+function matchIpCity(rawProvince, rawCity) {
+  const rc = String(rawCity || '').trim().replace(/市$/, '');
+  if (!rc) return '';
+  const variants = [rc + '市', rc];
+  for (const v of variants) {
+    const meta = cityMeta(v);
+    if (meta) return v;
+  }
+  const rp = String(rawProvince || '').trim();
+  if (!rp) return '';
+  const provVariants = [rp, rp + '省', rp + '市', rp + '自治区', rp + '壮族自治区', rp + '回族自治区', rp + '维吾尔自治区'];
+  const reg = REGIONS.find(r => provVariants.includes(r.province) || String(r.province || '').indexOf(rp) === 0);
+  if (!reg) return '';
+  const near = (reg.cities || []).find(c => c.supported) || (reg.cities || [])[0];
+  return near ? near.city : '';
+}
+
+/**
+ * 合规 IP 城市定位：调用服务端 /api/locations/ip 拿到省/市，
+ * 匹配本地城市字典（未开通城市落到最近已开通城市 / 同省已开通城市），
+ * 不写入经纬度（避免把城市中心坐标当作附近 5km 精确位置），source='ip'、precise=false。
+ */
+async function locateByIp() {
+  let info = null;
+  try { info = await API.ipLocate(); } catch (e) { info = null; }
+  if (!info || !info.located || !info.city) return null;
+  const rawCity = String(info.city || '').trim();
+  const rawProvince = String(info.province || '').trim();
+  let city = matchIpCity(rawProvince, rawCity);
+  if (!city) return null;
+  let meta = cityMeta(city);
+  if (meta && !meta.supported) {
+    const near = (Number.isFinite(meta.lat) && Number.isFinite(meta.lng) ? nearestSupportedCity(meta.lat, meta.lng) : null)
+      || pickSupportedInProvince(meta.province);
+    if (near) {
+      city = near.city;
+      meta = cityMeta(city);
+    }
+  }
+  if (!city || !meta) return null;
+  const loc = save({
+    province: meta.province || rawProvince,
+    city,
+    actualCity: rawCity,
+    district: '',
+    street: '',
+    label: city,
+    shortLabel: city,
+    precise: false,
+    source: 'ip',
+    denied: false,
+    privacyDenied: false,
+    manual: false,
+    updatedAt: Date.now()
+  });
+  API.reportLocation(city, {}).catch(() => {});
+  return loc;
 }
 
 /**
@@ -208,6 +268,7 @@ async function doLocate(force) {
   const prev = cached();
   if (!force && prev) {
     if (prev.manual && !prev.denied) return prev;
+    if (prev.source === 'ip' && !prev.denied && (Date.now() - (prev.updatedAt || 0) < FRESH_MS)) return prev;
     if (prev.lat !== undefined && prev.lat !== null && prev.lng !== undefined && prev.lng !== null && (Date.now() - (prev.updatedAt || 0) < FRESH_MS)) return prev;
   }
   let pos = null;
@@ -217,8 +278,10 @@ async function doLocate(force) {
     const noApi = !!(e && e.message === 'NO_LOCATION_API');
     const base = prev || { province: DEFAULT_PROVINCE, city: DEFAULT_CITY, district: '', street: '', label: DEFAULT_CITY, shortLabel: DEFAULT_CITY, precise: false, manual: true };
     if (noApi) {
-      // 小程序未接入定位接口：默认/历史城市按手动选择处理，不弹权限引导
-      return save(Object.assign({}, base, { denied: false, privacyDenied: false, manual: true, source: 'manual', updatedAt: Date.now() }));
+      // 未接入微信精确位置接口：改用服务端 IP 城市定位，按城市加载商品；失败才回退手动/默认城市
+      const ipLoc = await locateByIp();
+      if (ipLoc) return ipLoc;
+      return save(Object.assign({}, base, { denied: false, privacyDenied: false, manual: true, source: 'fallback', updatedAt: Date.now() }));
     }
     // 未授权 / 隐私协议未同意 / 定位失败：保留历史定位或城市并标记 denied，由页面引导开启定位权限
     const privacyDenied = !!(e && e.message === 'PRIVACY_DENIED');
@@ -284,5 +347,6 @@ module.exports = {
   pickSupportedInProvince,
   setManual,
   locate,
+  matchIpCity,
   getWxLocation
 };

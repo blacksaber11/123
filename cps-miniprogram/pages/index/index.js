@@ -117,7 +117,7 @@ Page({
     if (this._locating) return;
     const c = location.cached();
     const freshOk = c && c.updatedAt && (Date.now() - c.updatedAt < 30 * 60 * 1000)
-      && (c.manual || (c.lat !== undefined && c.lat !== null && !c.denied));
+      && (c.manual || c.source === 'ip' || (c.lat !== undefined && c.lat !== null && !c.denied));
     if (freshOk) return;
     if (c && c.denied && Date.now() - c.updatedAt < 30 * 60 * 1000) {
       if (!this._deniedTip) {

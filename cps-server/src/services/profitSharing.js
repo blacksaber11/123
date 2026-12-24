@@ -16,6 +16,7 @@ const wechatTransfer = require('../integrations/wechatTransfer');
 const wechatProfitSharing = require('../integrations/wechatProfitSharing');
 
 const PARAM_KEY = 'profit_sharing';
+const RECEIVER_TABLE = 'profit_sharing_receivers';
 const MODES = ['manual', 'auto'];
 const RECEIVER_ROLES = ['promoter', 'leader', 'partner', 'user'];
 const ROLE_LABELS = {
@@ -93,12 +94,131 @@ async function getProfitSharingConfig(storeOrTx) {
   return normalizeConfig(value);
 }
 
-/** 后台查看：配置 + 微信支付分账/商家转账通道状态（脱敏） */
+function maskOpenid(openid) {
+  const s = String(openid || '');
+  if (s.length <= 8) return s ? '***' : '';
+  return `${s.slice(0, 4)}****${s.slice(-4)}`;
+}
+
+async function saveReceiverRecord(ctx, record) {
+  const store = ctx.store;
+  const id = record.userId;
+  const existing = await store.get(RECEIVER_TABLE, id);
+  const now = Date.now();
+  if (existing) {
+    const updated = await store.update(RECEIVER_TABLE, id, { ...record, updatedAt: now }, { expectedVersion: existing._v });
+    return updated;
+  }
+  return store.insert(RECEIVER_TABLE, id, { ...record, createdAt: now, updatedAt: now });
+}
+
+/**
+ * 推客开通后自动添加为微信支付分账接收方（PERSONAL_OPENID），并记录同步结果；
+ * 仅在分账系统开启且微信支付凭证齐全时调用，失败只记录不阻塞开通流程。
+ */
+async function syncPromoterReceiverOnOpen(ctx, userId, reason = 'promoter_open') {
+  const skip = async (code, user) => {
+    const rec = await saveReceiverRecord(ctx, {
+      userId, receiverType: 'PERSONAL_OPENID', openidMask: user ? maskOpenid(user.openid) : '',
+      status: 'skipped', reason: code, lastError: ''
+    });
+    return { ok: false, skipped: true, reason: code, record: rec };
+  };
+  const config = await getProfitSharingConfig(ctx.store);
+  if (!config.enabled) return skip('profit_sharing_disabled');
+  const user = await ctx.store.get('users', userId);
+  if (!user) return skip('user_not_found');
+  if (!user.opened) return skip('promoter_not_opened', user);
+  if (user.riskStatus === 'banned' || user.riskStatus === 'frozen') return skip('user_restricted', user);
+  if (!user.openid) return skip('missing_openid', user);
+  if (!wechatProfitSharing.isConfigured(ctx.config)) return skip('wechat_pay_not_configured', user);
+  try {
+    await wechatProfitSharing.addReceiver(ctx.config, { type: 'PERSONAL_OPENID', account: user.openid }, { timeoutMs: 6000 });
+    const rec = await saveReceiverRecord(ctx, {
+      userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(user.openid),
+      status: 'added', reason, lastError: '', addedAt: Date.now()
+    });
+    return { ok: true, record: rec };
+  } catch (e) {
+    const code = String((e && e.wechatCode) || '');
+    const msg = String((e && (e.wechatMessage || e.message)) || e).slice(0, 160);
+    // 微信侧已存在该接收方时视为成功
+    if (/RECEIVER_EXIST|ALREADY_EXIST|已存在/i.test(code + ' ' + msg)) {
+      const rec = await saveReceiverRecord(ctx, {
+        userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(user.openid),
+        status: 'added', reason, lastError: '', addedAt: Date.now()
+      });
+      return { ok: true, record: rec, existing: true };
+    }
+    const rec = await saveReceiverRecord(ctx, {
+      userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(user.openid),
+      status: 'failed', reason, lastError: msg
+    });
+    return { ok: false, record: rec, error: msg };
+  }
+}
+
+/** 账号封禁时自动移出微信支付分账接收方；失败只记录，不影响封禁动作 */
+async function removePromoterReceiverOnBan(ctx, userId, reason = 'promoter_banned') {
+  const existing = await ctx.store.get(RECEIVER_TABLE, userId);
+  const user = await ctx.store.get('users', userId);
+  const openid = (user && user.openid) || '';
+  if (!openid) {
+    if (existing) {
+      return saveReceiverRecord(ctx, {
+        userId, receiverType: existing.receiverType || 'PERSONAL_OPENID', openidMask: existing.openidMask || '',
+        status: 'removed', reason, lastError: '', removedAt: Date.now()
+      });
+    }
+    return { ok: true, skipped: true, reason: 'missing_openid' };
+  }
+  if (!wechatProfitSharing.isConfigured(ctx.config)) {
+    const rec = await saveReceiverRecord(ctx, {
+      userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(openid),
+      status: existing && existing.status === 'added' ? 'removal_pending' : 'skipped', reason,
+      lastError: 'wechat_pay_not_configured'
+    });
+    return { ok: false, skipped: true, reason: 'wechat_pay_not_configured', record: rec };
+  }
+  try {
+    await wechatProfitSharing.removeReceiver(ctx.config, { type: 'PERSONAL_OPENID', account: openid }, { timeoutMs: 6000 });
+  } catch (e) {
+    const code = String((e && e.wechatCode) || '');
+    const msg = String((e && (e.wechatMessage || e.message)) || e).slice(0, 160);
+    const notExists = /NOT_EXIST|NOT_FOUND|不存在/i.test(code + ' ' + msg);
+    if (!notExists) {
+      const rec = await saveReceiverRecord(ctx, {
+        userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(openid),
+        status: 'removal_failed', reason, lastError: msg, removedAt: null
+      });
+      return { ok: false, record: rec, error: msg };
+    }
+  }
+  const rec = await saveReceiverRecord(ctx, {
+    userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(openid),
+    status: 'removed', reason, lastError: '', removedAt: Date.now()
+  });
+  return { ok: true, record: rec };
+}
+
+/** 后台查看：配置 + 微信支付分账/商家转账通道状态 + 自动同步的接收方记录（脱敏） */
 async function adminGetConfig(ctx) {
   const config = await getProfitSharingConfig(ctx.store);
   const rules = await getWithdrawRules(ctx.store);
+  let autoReceivers = [];
+  try {
+    const list = await ctx.store.list(RECEIVER_TABLE);
+    autoReceivers = list
+      .slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 200)
+      .map(r => ({
+        userId: r.userId, receiverType: r.receiverType, openidMask: r.openidMask || maskOpenid(r.openidMask),
+        status: r.status, reason: r.reason || '', lastError: r.lastError || '',
+        addedAt: r.addedAt || null, removedAt: r.removedAt || null, updatedAt: r.updatedAt || null
+      }));
+  } catch (e) { autoReceivers = []; }
   return {
     config,
+    autoReceivers,
     channels: {
       profitSharing: wechatProfitSharing.describeConfig(ctx.config),
       autoPayout: wechatTransfer.describeConfig(ctx.config),
@@ -242,7 +362,8 @@ async function userOverview(ctx, user) {
 }
 
 module.exports = {
-  PARAM_KEY, DEFAULT_CONFIG, ROLE_LABELS,
+  PARAM_KEY, RECEIVER_TABLE, DEFAULT_CONFIG, ROLE_LABELS,
   getProfitSharingConfig, normalizeConfig, normalizeReceivers,
-  adminGetConfig, updateProfitSharingConfig, userOverview
+  adminGetConfig, updateProfitSharingConfig, userOverview,
+  syncPromoterReceiverOnOpen, removePromoterReceiverOnBan
 };

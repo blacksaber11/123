@@ -250,7 +250,7 @@ async function openPromoter(ctx, user, input, meta = {}) {
   const { store } = ctx;
   if (input.agreed !== true) throw badRequest('请先同意《推客协议》');
   if (input.feePaid) throw badRequest('推客开通为 0 元，不得付费购买推广资格');
-  return store.transaction(async (tx) => {
+  const result = await store.transaction(async (tx) => {
     const fresh = await tx.get('users', user.id);
     if (fresh.riskStatus === 'frozen' || fresh.riskStatus === 'banned') throw forbidden('账号存在风控限制，暂无法开通');
     if (!fresh.realNameVerified) throw badRequest('请先完成实名认证');
@@ -263,6 +263,11 @@ async function openPromoter(ctx, user, input, meta = {}) {
     await audit(tx, { action: 'open_promoter', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id, ip: meta.ip, requestId: meta.requestId });
     return { opened: true, level: updated.level };
   });
+  // 推客开通成功后自动同步为微信支付分账接收方（失败只记录，不影响开通）
+  if (result && result.opened && !result.alreadyOpened) {
+    try { await require('./profitSharing').syncPromoterReceiverOnOpen(ctx, user.id, 'promoter_open'); } catch (e) { /* 后台记录同步失败原因 */ }
+  }
+  return result;
 }
 
 async function createPromoterLink(ctx, user, input, meta = {}) {

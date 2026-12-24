@@ -155,6 +155,14 @@ function registerUserRoutes(router) {
     return { ok: true, coords, city: city || null };
   });
   // 街道级逆地理编码：返回 市 · 区 · 街道/最近道路，用于首页定位标签与同城筛选
+  /* 合规 IP 城市定位：不调用微信精确位置接口，按请求 IP 返回城市用于同城商品与附近展示 */
+  router.get('/api/locations/ip', { auth: 'user_optional' }, async (h) => {
+    const ipLocate = require('../services/ipLocate');
+    const ip = (h.meta && h.meta.ip) || (h.req && h.req.headers && (h.req.headers['x-real-ip'] || h.req.headers['x-forwarded-for'])) || '';
+    const res = await ipLocate.locateByIp(ip, { fetchImpl: h.ctx.fetchImpl });
+    if (res && res.ok) return { located: true, province: res.province || '', city: res.city || '', source: 'ip' };
+    return { located: false, reason: (res && res.reason) || 'UNKNOWN' };
+  });
   router.get('/api/locations/reverse', { auth: 'user_optional' }, async (h) => {
     const coords = nearbyCatalog.normalizeCoords(h.query.lat, h.query.lng);
     if (!coords) throw badRequest('经纬度不合法');

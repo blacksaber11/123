@@ -637,6 +637,10 @@ API.reportLocation = async function (city, extra) {
 API.reverseGeo = function (lat, lng) {
   return API.request('GET', '/api/locations/reverse?lat=' + encodeURIComponent(String(lat)) + '&lng=' + encodeURIComponent(String(lng)));
 };
+/** 合规 IP 城市定位：服务端按请求 IP 返回省/市（不调用微信精确位置接口） */
+API.ipLocate = function () {
+  return API.request('GET', '/api/locations/ip');
+};
 
 /* ============ 四级角色与代理商体系 ============ */
 API.isEmployee = function () {

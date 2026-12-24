@@ -437,7 +437,7 @@ async function adminSetUserRisk(ctx, actor, userId, input, meta = {}) {
   if (!['freeze', 'unfreeze', 'ban', 'unban'].includes(action)) throw badRequest('操作不合法');
   const reason = String(input.reason || '').trim();
   if (!reason) throw badRequest('必须填写原因');
-  return ctx.store.transaction(async (tx) => {
+  const result = await ctx.store.transaction(async (tx) => {
     const u = await tx.get('users', userId);
     if (!u) throw notFound('用户不存在');
     const statusMap = { freeze: 'frozen', unfreeze: 'normal', ban: 'banned', unban: 'normal' };
@@ -449,6 +449,13 @@ async function adminSetUserRisk(ctx, actor, userId, input, meta = {}) {
     await audit(tx, { action: `user_${action}`, module: 'risk', actor, target: userId, detail: { reason }, ip: meta.ip, requestId: meta.requestId });
     return { ok: true, riskStatus: updated.riskStatus };
   });
+  // 账号封禁时自动移出微信支付分账接收方；解封且已开通推客时自动重新加入（失败只记录，不影响风控操作）
+  if (action === 'ban') {
+    try { await require('./profitSharing').removePromoterReceiverOnBan(ctx, userId, 'promoter_banned'); } catch (e) { /* 记录后台同步失败 */ }
+  } else if (action === 'unban') {
+    try { await require('./profitSharing').syncPromoterReceiverOnOpen(ctx, userId, 'promoter_unban'); } catch (e) { /* 记录后台同步失败 */ }
+  }
+  return result;
 }
 
 /* ================= 工单与申诉 ================= */

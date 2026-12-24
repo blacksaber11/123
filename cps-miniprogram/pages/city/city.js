@@ -156,40 +156,16 @@ Page({
     this.setData({ locating: true });
     wx.showLoading({ title: '正在定位…', mask: true });
     try {
-      let loc = await location.locate(true).catch(() => null);
-      if (loc && loc.denied) {
-        const auth = await new Promise(resolve => {
-          wx.showModal({
-            title: '需要位置权限',
-            content: loc.privacyDenied
-              ? '请先在隐私保护指引中同意使用位置信息，并允许获取位置，才能定位到你所在的区/街道'
-              : '开启位置权限后，才能自动匹配你所在街道的外卖、到店套餐、酒店与门票',
-            confirmText: '去开启', cancelText: '暂不',
-            success: (r) => resolve(!!r.confirm),
-            fail: () => resolve(false)
-          });
-        });
-        if (auth) {
-          await new Promise(resolve => {
-            wx.openSetting({
-              success: (s) => resolve(!!(s && s.authSetting && s.authSetting['scope.userLocation'])),
-              fail: () => resolve(false)
-            });
-          });
-          loc = await location.locate(true).catch(() => null);
-        }
-      }
-      if (!loc || loc.denied) {
-        wx.showToast({ title: '未开启定位权限，可搜索或选择城市', icon: 'none' });
+      const loc = await location.locate(true).catch(() => null);
+      if (!loc || !loc.city || loc.denied || loc.source === 'fallback') {
+        wx.showToast({ title: '未能自动定位，请手动选择城市', icon: 'none' });
         return;
       }
-      if (loc.city) {
-        const where = loc.street || loc.district || loc.city;
-        wx.showToast({ title: loc.precise ? ('已定位到' + where) : ('已定位到' + loc.city), icon: 'none' });
-        this.finish(loc);
-      }
+      const where = loc.street || loc.district || loc.city;
+      wx.showToast({ title: loc.precise ? ('已定位到' + where) : ('已定位到' + loc.city), icon: 'none' });
+      this.finish(loc);
     } catch (e) {
-      wx.showToast({ title: '定位失败，请检查定位权限', icon: 'none' });
+      wx.showToast({ title: '定位失败，请稍后重试或手动选择城市', icon: 'none' });
     } finally {
       wx.hideLoading();
       this.setData({ locating: false });
