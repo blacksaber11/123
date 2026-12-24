@@ -370,6 +370,7 @@ button::after { border: none; }
 .mine-hero::after { content: ""; position: absolute; right: -94rpx; top: -130rpx; width: 338rpx; height: 338rpx; border-radius: 50%; background: rgba(255, 255, 255, .12); }
 .mine-top { display: flex; align-items: center; gap: 21rpx; position: relative; z-index: 1; }
 .mine-av, .mine-av-ic { width: 90rpx; height: 90rpx; border-radius: 50%; background: rgba(255, 255, 255, .22); border: 1rpx solid rgba(255, 255, 255, .35); display: flex; align-items: center; justify-content: center; flex: none; font-size: 36rpx; font-weight: 800; color: #fff; }
+.mine-av-img { display: block; background: rgba(255, 255, 255, .35); object-fit: cover; }
 .mine-id { flex: 1; min-width: 0; }
 .mine-id b { display: block; font-size: 30rpx; font-weight: 750; letter-spacing: .4rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mine-id span { display: flex; align-items: center; gap: 6rpx; font-size: 21rpx; color: rgba(255, 255, 255, .75); margin-top: 6rpx; }

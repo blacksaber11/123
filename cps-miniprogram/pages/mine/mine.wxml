@@ -3,7 +3,8 @@
     <view class="mine-hero">
       <block wx:if="{{loggedIn}}">
         <view class="mine-top">
-          <view class="mine-av"><icon name="{{isLeader ? 'crown' : 'user'}}" color="white" size="{{40}}" /></view>
+          <image wx:if="{{avatarUrl}}" class="mine-av mine-av-img" src="{{avatarUrl}}" mode="aspectFill" />
+          <view wx:else class="mine-av"><icon name="{{isLeader ? 'crown' : 'user'}}" color="white" size="{{40}}" /></view>
           <view class="mine-id">
             <view class="mine-name-row">
               <b>{{displayName}}</b>
