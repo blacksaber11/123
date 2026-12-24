@@ -2,10 +2,12 @@
 
 /**
  * 渠道优先级与同款选源（全局唯一口径）：
- * 1) 直连优先：只要同一商品存在已接通直连渠道的在架商品，就不展示/不使用聚推客聚合的同款商品；
- * 2) 同层佣金优先：同一层级内选择净佣金（netCCents，真实返点佣金口径）更高的渠道；
- * 3) 渠道隔离：只在同一平台、同一场景、同一门店（如有）内做同款判断，不跨平台比价/不串渠道；
- * 4) 定时巡检：auditChannelPriority 抽样核对直连优先与最高佣金选源，异常写告警与任务记录。
+ * 1) 用户到手价最低优先：同一商品优先选用户下单总体花费最少的渠道（priceCents 更低），保证用户花最少的钱拿到同样的东西；
+ * 2) 同价下可用优惠券更高优先（couponCents 更大）；
+ * 3) 直连优先：到手价与券一致时，已接通直连渠道优先于聚推客聚合；
+ * 4) 同层佣金优先：同一层级内选择净佣金（netCCents，真实返点佣金口径）更高的渠道（用户返现更多、平台佣金更高）；
+ * 5) 渠道隔离：只在同一平台、同一场景、同一门店（如有）内做同款判断，不跨平台比价/不串渠道；
+ * 6) 定时巡检：auditChannelPriority 抽样核对最低价/直连优先/最高佣金选源，异常写告警与任务记录。
  */
 
 function channelTypeOf(key, channels) {
@@ -79,8 +81,29 @@ function effectiveNetC(product) {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 
-/** 排序比较：负数表示 a 优先（直连优先 → 净佣金高优先 → 毛佣金高优先 → 更新时间新优先 → id 稳定排序） */
+/** 用户到手价（分）：取各渠道最终售价 priceCents；无有效价格的商品排最后 */
+function effectivePriceCents(product) {
+  const n = Number(product && product.priceCents);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : Infinity;
+}
+
+/** 用户可用优惠券（分）：同价下券更高优先；美团/京东等 couponCents 可能为门市价差，仅作同价次级比较 */
+function effectiveCouponCents(product) {
+  const n = Number(product && product.couponCents);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+/**
+ * 排序比较：负数表示 a 优先
+ * 用户到手价低优先 → 同价下优惠券高优先 → 直连优先 → 同层净佣金高优先 → 毛佣金 → 更新时间 → id 稳定排序
+ */
 function compareOffers(a, b, channels) {
+  const pa = effectivePriceCents(a);
+  const pb = effectivePriceCents(b);
+  if (pa !== pb) return pa - pb;
+  const ca = effectiveCouponCents(a);
+  const cb = effectiveCouponCents(b);
+  if (ca !== cb) return cb - ca;
   const ta = channelTier(a, channels);
   const tb = channelTier(b, channels);
   if (ta !== tb) return ta - tb;
@@ -192,9 +215,10 @@ async function findPreferredProduct(ctx, product, channels, opts = {}) {
     preferredCache.set(key, { exp: Date.now() + ttlMs, id: null });
     return product;
   }
-  const winner = pickBestOffer(same, channels);
+  // 用户到手价最低优先：把当前商品也放进同款组比较，直连同款更贵时保留当前更便宜的聚合商品
+  const winner = pickBestOffer([product, ...same], channels);
   if (preferredCache.size > 800) preferredCache.clear();
-  preferredCache.set(key, { exp: Date.now() + ttlMs, id: winner ? winner.id : null });
+  preferredCache.set(key, { exp: Date.now() + ttlMs, id: winner && winner.id !== product.id ? winner.id : null });
   return winner || product;
 }
 
@@ -232,6 +256,7 @@ async function auditChannelPriority(ctx, opts = {}) {
     groups.get(key).push(p);
   }
   let crossChannelGroups = 0;
+  let lowestPriceWins = 0;
   let directPreferredGroups = 0;
   let highestCommissionWins = 0;
   let anomalies = 0;
@@ -242,23 +267,31 @@ async function auditChannelPriority(ctx, opts = {}) {
     if (channelSet.size < 2) continue;
     crossChannelGroups += 1;
     const winner = pickBestOffer(list, channels);
-    const winnerTier = channelTier(winner, channels);
-    const hasDirectCand = list.some(p => channelTier(p, channels) === 0);
-    if (hasDirectCand && winnerTier === 1) {
+    // 口径：用户到手价最低 → 同价券更高 → 直连优先 → 同层净佣金最高
+    const minPrice = Math.min(...list.map(effectivePriceCents));
+    const priceCands = list.filter(p => effectivePriceCents(p) === minPrice);
+    const maxCoupon = Math.max(...priceCands.map(effectiveCouponCents));
+    const couponCands = priceCands.filter(p => effectiveCouponCents(p) === maxCoupon);
+    const minTier = Math.min(...couponCands.map(p => channelTier(p, channels)));
+    const tierCands = couponCands.filter(p => channelTier(p, channels) === minTier);
+    const maxNet = Math.max(...tierCands.map(effectiveNetC));
+    const ok = effectivePriceCents(winner) === minPrice
+      && effectiveCouponCents(winner) === maxCoupon
+      && channelTier(winner, channels) === minTier
+      && effectiveNetC(winner) >= maxNet;
+    if (ok) {
+      if (effectivePriceCents(winner) === minPrice) lowestPriceWins += 1;
+      if (minTier === 0 && couponCands.some(p => channelTier(p, channels) === 0)) directPreferredGroups += 1;
+      if (effectiveNetC(winner) >= maxNet) highestCommissionWins += 1;
+    } else {
       anomalies += 1;
-      if (anomalySamples.length < 5) anomalySamples.push({ key, winner: winner.id, channel: winner.channelKey });
-    } else if (hasDirectCand && winnerTier === 0) {
-      directPreferredGroups += 1;
+      if (anomalySamples.length < 5) anomalySamples.push({ key, winner: winner.id, channel: winner.channelKey, price: effectivePriceCents(winner), minPrice });
     }
-    const sameTier = list.filter(p => channelTier(p, channels) === winnerTier);
-    const maxNet = Math.max(...sameTier.map(effectiveNetC));
-    if (effectiveNetC(winner) >= maxNet) highestCommissionWins += 1;
-    else anomalies += 1;
   }
   const result = {
     generatedAt: now, scanned: samples.length, groups: groups.size,
-    crossChannelGroups, directPreferredGroups, highestCommissionWins, anomalies,
-    anomalySamples, policy: 'direct_first_then_highest_net_commission'
+    crossChannelGroups, lowestPriceWins, directPreferredGroups, highestCommissionWins, anomalies,
+    anomalySamples, policy: 'lowest_user_price_then_direct_then_highest_net_commission'
   };
   // 发现异常（例如直连同款存在但未优先）时写告警，便于后台跟进
   if (anomalies > 0) {
@@ -280,7 +313,8 @@ async function auditChannelPriority(ctx, opts = {}) {
 }
 
 module.exports = {
-  channelTier, isDirectOffer, offerKey, effectiveNetC, compareOffers, pickBestOffer,
+  channelTier, isDirectOffer, offerKey, effectiveNetC, effectivePriceCents, effectiveCouponCents,
+  compareOffers, pickBestOffer,
   selectBestOffers, auditChannelPriority, canonicalPlatform, normText,
   buildChannelMap, findPreferredProduct, clearPreferredCache
 };

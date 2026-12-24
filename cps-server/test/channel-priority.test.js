@@ -57,6 +57,32 @@ test('渠道优先级：直连优先、同层净佣金最高、平台/门店隔�
   assert.equal(out.length, 2, 'includeCity 时不同城市副本不合并');
 });
 
+test('同款选源：用户到手价最低优先（同价再比券/直连/净佣金）', () => {
+  const channels = {
+    jd: { key: 'jd', type: 'direct', status: 'connected' },
+    jutuike: { key: 'jutuike', type: 'aggregator', status: 'connected' }
+  };
+  const base = { channelType: 'direct', platform: '京东', scene: 'ec', title: '同款到手价测试耳机', origPriceCents: 12000, netCCents: 500, cGrossCents: 500 };
+  const direct = { ...base, id: 'jd_1', channelKey: 'jd', priceCents: 10000, couponCents: 1000 };
+  const aggCheaper = { ...base, id: 'jtk_1', channelKey: 'jutuike', channelType: 'aggregator', priceCents: 9000, couponCents: 1000, netCCents: 300 };
+  const aggPricier = { ...base, id: 'jtk_2', channelKey: 'jutuike', channelType: 'aggregator', priceCents: 12000, couponCents: 1000, netCCents: 9000 };
+  // 用户到手价更低的渠道优先（即使它是聚推客、佣金更低）
+  let out = channelPriority.selectBestOffers([direct, aggCheaper], channels);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].id, 'jtk_1', '用户到手价更低的渠道应优先');
+  // 到手价更高的聚合商品不能压过直连
+  out = channelPriority.selectBestOffers([direct, aggPricier], channels);
+  assert.equal(out[0].id, 'jd_1');
+  // 同价下券更高优先
+  const aggBigCoupon = { ...aggCheaper, id: 'jtk_3', priceCents: 10000, couponCents: 2000 };
+  out = channelPriority.selectBestOffers([direct, aggBigCoupon], channels);
+  assert.equal(out[0].id, 'jtk_3', '同价下优惠券更高的渠道应优先');
+  // 价格与券一致：直连优先，同层再取净佣金最高
+  const aggSame = { ...aggCheaper, id: 'jtk_4', priceCents: 10000, couponCents: 1000, netCCents: 9000 };
+  out = channelPriority.selectBestOffers([direct, aggSame], channels);
+  assert.equal(out[0].id, 'jd_1', '同价同券时直连优先');
+});
+
 test('目录与搜索接口读取时强制执行渠道优先级：直连下架后聚推客可兜底', async (t) => {
   const app = await createApp({
     NODE_ENV: 'test', DB_DRIVER: 'file', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'cps-chan-prio-')),
