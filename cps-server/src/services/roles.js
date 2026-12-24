@@ -918,6 +918,30 @@ async function bindUserToRegionAgent(storeOrTx, userId, cityName, now = Date.now
   return agent.id;
 }
 
+/**
+ * 区域代理解约/到期释放后，清理仍指向该代理记录的普通用户绑定（users.regionAgentId 存的是代理记录 ID）。
+ * 否则这些用户会一直保留失效代理归属，且新代理入驻时因「已有归属」不会接管。
+ */
+async function releaseAgentUserBindings(tx, agent, now = Date.now()) {
+  if (!agent || !agent.id) return 0;
+  let users = [];
+  try {
+    if (typeof tx.list === 'function') users = await tx.list('users', { regionAgentId: agent.id });
+    else if (typeof tx.query === 'function') users = await fetchAll(tx, 'users', { regionAgentId: agent.id }, 20000);
+  } catch (e) { return 0; }
+  let count = 0;
+  for (const u of users || []) {
+    if (!u || u.regionAgentId !== agent.id) continue;
+    try {
+      const fresh = await tx.get('users', u.id);
+      if (!fresh || fresh.regionAgentId !== agent.id) continue;
+      await tx.update('users', fresh.id, { regionAgentId: null, regionAgentCity: null, regionAgentAssignedAt: null, updatedAt: now }, { expectedVersion: fresh._v });
+      count += 1;
+    } catch (e) { /* 单用户清理失败不影响代理释放 */ }
+  }
+  return count;
+}
+
 /** 区域代理开通/续费后，把该城市尚未归属代理的用户（含团长）归入该代理；已归属其他代理的不变 */
 async function assignCityUsersToAgent(tx, agent, now = Date.now()) {
   if (!agent || !agent.id) return 0;
@@ -1165,6 +1189,8 @@ async function adminRevokeRegionAgent(ctx, actor, id, input = {}, meta = {}) {
       }
     }
     await audit(tx, { action: 'region_agent_revoke', module: 'roles', actor, target: agent.id, detail: { cityName: agent.cityName, reason, remainingCities: remaining.map(a => a.cityName) }, ip: meta.ip, requestId: meta.requestId });
+    // 清理该代理记录下的用户归属，便于新代理接管及避免归属悬空
+    await releaseAgentUserBindings(tx, agent, now);
     return agent;
   });
   return { id: result.id, cityName: result.cityName, status: 'revoked', reason };
@@ -1207,6 +1233,7 @@ async function runRegionAgentMaintenance(ctx, now = Date.now()) {
           await accSvc.disablePartnerAccountsInTx(tx, { orgType: 'region_agent', orgId: fresh.id, operatorId: 'system', reason: '区域代理授权到期未续费' });
         }
         await tx.insert('region_agent_events', newId('rae'), { agentId: fresh.id, userId: fresh.userId, cityName: fresh.cityName, type: 'released', expireAt: fresh.expireAt, createdAt: now });
+        await releaseAgentUserBindings(tx, fresh, now);
         await audit(tx, { action: 'region_agent_expire_release', module: 'roles', actor: { type: 'system', id: 'system', name: '系统任务', role: 'system' }, target: fresh.id, detail: { cityName: fresh.cityName, expireAt: fresh.expireAt } });
       });
       stats.agentsReleased += 1;

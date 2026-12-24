@@ -147,14 +147,14 @@
         <text>淘宝 / 天猫商品为平台精选展示，可输入关键词筛选已接入的精选商品；点开商品复制淘口令后前往淘宝 App。</text>
       </view>
       <!-- 3. 选择品类（可自己选择品类） -->
-      <scroll-view class="ec-cat-scroll" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{cats.length > 1 && platform !== '抖音'}}">
+      <scroll-view class="ec-cat-scroll" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{cats.length > 1}}">
         <view class="ec-cat {{cat === item ? 'on' : ''}}" wx:for="{{cats}}" wx:key="*this" data-value="{{item}}" bindtap="setCat">{{item}}</view>
       </scroll-view>
-      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{platform !== '抖音'}}">
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{platform !== '抖音' || offers.length}}">
         <view class="filter-pill {{sort === item ? 'on' : ''}}" wx:for="{{sorts}}" wx:key="*this" data-value="{{item}}" bindtap="setSort">{{item === '综合' ? '划算优先' : (item === '券后价' ? '券后价最低' : (item === '销量' ? '销量优先' : '好评优先'))}}</view>
       </scroll-view>
       <!-- 4. 商品列表 -->
-      <view class="sec-head" wx:if="{{platform !== '抖音' || offers.length}}"><b>{{platform}}{{kw ? ' · 「' + kw + '」搜索结果' : (cat === '全部' ? ' 隐藏券商品' : ' · ' + cat)}}</b><text>{{offerTotal}} 个商品</text></view>
+      <view class="sec-head" wx:if="{{offers.length || platform !== '抖音'}}"><b>{{platform}}{{kw ? ' · 「' + kw + '」搜索结果' : (cat === '全部' ? ' 隐藏券商品' : ' · ' + cat)}}</b><text>{{offerTotal}} 个商品</text></view>
       <view class="ec-grid" wx:if="{{offers.length}}">
         <view class="ec-card" wx:for="{{offers}}" wx:key="rid" data-pid="{{item.pid}}" data-platform="{{item.platform}}" bindtap="openOffer">
           <view class="ec-pic" style="background:{{item.imageUrl ? '#F4F6FA' : item.bg}}">
@@ -540,6 +540,7 @@
     </view>
   </block>
 
-  <!-- 当前品类商品全部展示完后，才向下承接“猜你喜欢”（电商 + 本地生活混排），无限下滑；抖音仅展示领券活动，不直接推荐商品 -->
-  <ec-reco wx:if="{{!isTravel && listAllShown && !ecDouyin}}" id="ecReco" page-key="scene-{{key}}" seed="{{recoSeed}}" />
+  <!-- 当前品类商品全部展示完后，才向下承接“猜你喜欢”：只补当前页面同场景、同平台、同品类的其他商品（本地生活不混电商，电商不混本地生活） -->
+  <ec-reco wx:if="{{!isTravel && listAllShown}}" id="ecReco" page-key="scene-{{key}}" seed="{{recoSeed}}"
+    mode="scene" scene="{{key}}" platform="{{platform}}" category="{{key === 'waimai' || key === 'instant' ? wmCat : cat}}" exclude-ids="{{recoExcludeIds}}" />
 </view>

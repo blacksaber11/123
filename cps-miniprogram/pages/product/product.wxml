@@ -181,8 +181,9 @@
         <icon name="shield" color="blue" size="{{26}}" />
         <text>本平台仅提供优惠信息与导购服务，不参与交易；支付、退款与售后由商家平台提供，订单进度会自动同步到「订单」。</text>
       </view>
-      <!-- 详情页底部“猜你喜欢”：排除当前商品，展示电商 + 本地生活好物，便于继续下单 -->
-      <ec-reco wx:if="{{p}}" id="ecReco" page-key="product" seed="{{recoSeed}}" exclude-id="{{id}}" />
+      <!-- 详情页底部“猜你喜欢”：排除当前商品，按当前商品所属场景/平台/品类补同类其他商品（本地生活只补本地生活，电商只补电商） -->
+      <ec-reco wx:if="{{p}}" id="ecReco" page-key="product" seed="{{recoSeed}}" exclude-id="{{id}}"
+        mode="product" scene="{{p.scene}}" platform="{{p.platform}}" category="{{p.category}}" />
     </view>
 
     <view class="bottom-bar">

@@ -66,6 +66,10 @@ const DEFAULT_PRODUCT_POLICY = {
   strictCompare: true,
   resolveCacheTtlSec: 300,
   lookupMaxResults: 20,
+  // 价格治理：推荐位只展示「平台到手价 < 美团会员/神券后实付基准价」的美团系商品
+  meituanPriceGuardEnabled: true,
+  // 美团会员/神券后实付基准折算折扣（bps，500 = 5%）：未采到商品显式会员价时按此估算基准
+  meituanMemberDiscountBps: 500,
   note: '仅解析已接入联盟且可售的商品；无券但净佣金大于 0 的商品仍可按规则返利；未接入平台不展示价格与返利'
 };
 
@@ -74,12 +78,17 @@ function normalizeProductPolicy(current, patch) {
   const next = { ...DEFAULT_PRODUCT_POLICY, ...base };
   if (patch === undefined || patch === null) return next;
   if (typeof patch !== 'object' || Array.isArray(patch)) throw badRequest('productPolicy 必须为对象');
-  const boolKeys = ['pasteLookupEnabled', 'dynamicResolveEnabled', 'onlyConnectedPlatforms', 'allowNoCouponProducts', 'noCouponRebateEnabled', 'strictCompare', 'taobaoPurchaseOpen'];
+  const boolKeys = ['pasteLookupEnabled', 'dynamicResolveEnabled', 'onlyConnectedPlatforms', 'allowNoCouponProducts', 'noCouponRebateEnabled', 'strictCompare', 'taobaoPurchaseOpen', 'meituanPriceGuardEnabled'];
   for (const k of boolKeys) {
     if (patch[k] !== undefined) {
       if (typeof patch[k] !== 'boolean') throw badRequest(`${k} 必须为布尔值`);
       next[k] = patch[k];
     }
+  }
+  if (patch.meituanMemberDiscountBps !== undefined) {
+    const n = Number(patch.meituanMemberDiscountBps);
+    if (!Number.isInteger(n) || n < 0 || n > 3000) throw badRequest('meituanMemberDiscountBps 需为 0-3000 的整数（bps）');
+    next.meituanMemberDiscountBps = n;
   }
   if (patch.resolveCacheTtlSec !== undefined) {
     const n = Number(patch.resolveCacheTtlSec);

@@ -134,20 +134,17 @@ async function userWxLogin(ctx, input, meta = {}) {
       await tx.insert('agreement_records', newId('agr'), {
         userId: id, type: 'user_privacy', version: CURRENT_AGREEMENT_VERSION, agreed: true, ip: meta.ip || null, createdAt: nowMs
       });
-      // 绑定邀请关系（仅新用户；只做等级统计，不产生人头奖励）
+      // 绑定邀请关系（仅新用户）：复用统一绑定逻辑，含资格校验、过期清理与上下级循环校验
       if (input.inviteCode) {
         const ic = String(input.inviteCode).trim().toUpperCase();
         const inviter = (await tx.findBy('users', 'inviteCode', ic))[0];
-        const inviterCanBind = !!(inviter && (inviter.opened || ((inviter.role === 'leader' || inviter.role === 'region_agent') && (!inviter.roleExpireAt || Number(inviter.roleExpireAt) > nowMs))));
-        if (inviter && inviter.id !== id && inviterCanBind && inviter.riskStatus !== 'banned' && inviter.riskStatus !== 'frozen') {
-          const bindSource = 'login';
-          const expiresAt = nowMs + 15 * 86400000;
-          // 用户档案与关系表同步记录 inviterId / 上级邀请码 / 绑定时间 / 来源/有效期，便于后台核对与审计
-          await tx.insert('user_relations', newId('rel'), {
-            inviterId: inviter.id, inviteeId: id, inviteCode: ic, bindSource, boundAt: nowMs,
-            lastOrderAt: null, expiresAt, lockedUntil: expiresAt, inviteWindowDays: 15, status: 'active', createdAt: nowMs
-          });
-          user = await tx.update('users', id, { inviterId: inviter.id, inviterInviteCode: ic, boundAt: nowMs, bindSource, inviterExpiresAt: expiresAt });
+        if (inviter) {
+          const promotersSvc = require('./promoters');
+          const bound = await promotersSvc.bindInviterTx(tx, user, inviter, { source: 'login', meta, now: nowMs });
+          if (bound && bound.ok) {
+            const freshUser = await tx.get('users', id);
+            if (freshUser) user = freshUser;
+          }
         }
       }
     }
@@ -159,8 +156,7 @@ async function userWxLogin(ctx, input, meta = {}) {
   // 已报备待认领的员工手机号：登录后自动认领并切换员工模式
   let claimed = 0;
   try {
-    if (!result.user.phoneBound) { /* 未授权手机号，等待绑定手机号时再认领 */ }
-    else {
+    if (result.user.phoneBound) {
       const empSvc = require('./employees');
       const freshUser = await store.get('users', result.userId).catch(() => null);
       if (freshUser) {

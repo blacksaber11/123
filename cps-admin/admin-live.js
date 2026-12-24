@@ -412,6 +412,8 @@
       H.kpis([
         ['今日 GMV', yuan(k.todayGmvYuan), `${k.todayOrders || 0} 单`],
         ['今日预估净佣金 C', yuan(k.todayEstimatedCYuan), '真实订单汇总'],
+        ['累计佣金总合（净佣金 C）', yuan(k.totalNetCYuan), `毛佣金 ${yuan(k.totalGrossYuan)} · 含不分佣商品`],
+        ['不分佣商品佣金（全额留存）', yuan(k.excludedNetCYuan), `今日 ${yuan(k.todayExcludedNetCYuan)}`],
         ['平台留存（累计）', yuan(k.platformRetentionYuan), `总订单 ${k.totalOrders || 0}`],
         ['已发金豆', `${k.creditedBeans || 0} 豆`, '已入账'],
         ['待结算金豆', `${k.pendingBeans || 0} 豆`, '售后期内'],

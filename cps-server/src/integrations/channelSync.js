@@ -187,16 +187,25 @@ async function findFallbackClick(ctx, key, norm) {
     && c.channelKey === key && c.userId && !c.shareOnly
     && Number(c.createdAt) >= minTs && Number(c.createdAt) <= maxTs);
   if (!clicks.length) return null;
-  const recent = clicks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  const pick = (list) => list.find((c) => Number(c.createdAt) <= ts + 60000) || list[0] || null;
+  // 仅当候选点击全部指向同一用户时才允许自动兜底；出现多个候选用户说明归属不明确，
+  // 宁可进入待归因队列人工核实，也不把订单错误归属给某个无关用户。
+  const pickUnique = (list) => {
+    const ordered = list.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (!ordered.length) return null;
+    const before = ordered.filter((c) => Number(c.createdAt) <= ts + 60000);
+    const pool = before.length ? before : ordered;
+    const userIds = new Set(pool.map((c) => c.userId));
+    if (userIds.size !== 1) return null;
+    return pool[0];
+  };
   const text = `${(norm && norm.title) || ''} ${(norm && norm.productRef) || ''}`;
   const hints = ['美团', '京东', '淘宝', '拼多多', '抖音', '饿了么', '唯品会'];
   const hint = hints.find((p) => text.includes(p));
   if (hint) {
-    const byPlatform = pick(recent.filter((c) => String(c.platform || '').includes(hint)));
+    const byPlatform = pickUnique(clicks.filter((c) => String(c.platform || '').includes(hint)));
     if (byPlatform) return byPlatform;
   }
-  return pick(recent);
+  return pickUnique(clicks);
 }
 
 async function resolveDeadLetters(ctx, key, orderSn, orderId) {
@@ -313,12 +322,12 @@ async function createOrderFromUpstream(ctx, key, channelName, norm, click, now) 
     let commissionPatch = {};
     let payEstimateNote = '';
     if (commission > 0) {
-      commissionPatch = { cGrossCents: commission, feeRateBps: 0, otherDeductCents: 0, netCCents: commission };
+      commissionPatch = { cGrossCents: commission, feeRateBps: 0, otherDeductCents: 0, netCCents: commission, commissionSource: 'actual' };
     } else {
       const estNet = estimateNetCommissionByPaid(fresh, product, payCents);
       if (estNet > 0 && estNet !== fresh.netCCents) {
-        commissionPatch = { cGrossCents: estNet, feeRateBps: 0, otherDeductCents: 0, netCCents: estNet };
-        payEstimateNote = `；按实付 ¥${(payCents / 100).toFixed(2)} 估算佣金`;
+        commissionPatch = { cGrossCents: estNet, feeRateBps: 0, otherDeductCents: 0, netCCents: estNet, commissionSource: 'estimated' };
+        payEstimateNote = `；按实付 ¥${(payCents / 100).toFixed(2)} 估算佣金（待渠道真实佣金同步）`;
       }
     }
     await ctx.store.update('orders', fresh.id, {
@@ -374,16 +383,23 @@ async function progressOrder(ctx, orderId, norm, key, now) {
     // 以渠道订单同步返回的实际佣金作为分润基数回写订单；
     // 实际佣金缺失/为 0 时，若实付金额发生变化，按最新实付金额重算预估佣金（避免继续用页面价估算金豆）
     const actualCommission = Number(norm.commissionCents);
-    let commissionToApply = Number.isFinite(actualCommission) && actualCommission > 0 ? actualCommission : 0;
-    if (!commissionToApply && payChanged && prevPay > 0) {
-      const oldNet = Number(fresh.netCCents) || 0;
-      if (oldNet > 0) commissionToApply = Math.max(1, Math.round(oldNet * nextPay / prevPay));
-    }
-    if (commissionToApply > 0) {
+    const hasActualCommission = Number.isFinite(actualCommission) && actualCommission > 0;
+    if (hasActualCommission) {
+      // 渠道真实佣金回写（入账唯一依据）
       await ordersSvc.applyActualCommission(ctx, fresh.id, {
-        cGrossCents: commissionToApply, feeRateBps: 0, otherDeductCents: 0, netCCents: commissionToApply
-      }, { source: `channel_sync:${key}${actualCommission > 0 ? '' : ':pay_estimate'}`, ref: norm.orderSn, nowMs: now });
+        cGrossCents: actualCommission, feeRateBps: 0, otherDeductCents: 0, netCCents: actualCommission
+      }, { source: `channel_sync:${key}`, ref: norm.orderSn, nowMs: now });
       fresh = await ctx.store.get('orders', fresh.id);
+    } else if (payChanged && prevPay > 0) {
+      // 渠道佣金暂未回传时，仅按最新实付重算“预估”佣金用于待结算展示，标记 estimated，不用于最终入账
+      const oldNet = Number(fresh.netCCents) || 0;
+      const estNet = oldNet > 0 ? Math.max(1, Math.round(oldNet * nextPay / prevPay)) : 0;
+      if (estNet > 0) {
+        await ordersSvc.applyActualCommission(ctx, fresh.id, {
+          cGrossCents: estNet, feeRateBps: 0, otherDeductCents: 0, netCCents: estNet
+        }, { source: `channel_sync:${key}:pay_estimate`, ref: norm.orderSn, nowMs: now, estimated: true });
+        fresh = await ctx.store.get('orders', fresh.id);
+      }
     }
     if (fresh.status === 'paid') {
       await ordersSvc.confirmReceipt(ctx, null, fresh.id, { verify: true, actor: SYSTEM_ACTOR }, {});
@@ -392,10 +408,14 @@ async function progressOrder(ctx, orderId, norm, key, now) {
     }
     if (norm.status === 'settled') {
       if (fresh && ['credited', 'completed', 'refunded', 'reversed'].includes(fresh.status)) return { action: 'noop' };
+      // 上游已结算但真实佣金未回传：不得按预估佣金发金豆，挂起待下次同步带回真实佣金后再入账
+      if (!fresh || fresh.commissionSource !== 'actual' || !(Number(fresh.netCCents) > 0)) {
+        return { action: 'settle_deferred', reason: 'ACTUAL_COMMISSION_MISSING' };
+      }
       if (fresh && fresh.status === 'pending_review') {
-        // 上游已结算 = 平台已收到渠道推广费，方可发放金豆
+        // 上游已结算 = 平台已收到渠道推广费，方可发放金豆（且必须基于渠道真实佣金）
         const sr = await ordersSvc.settleOrderInternal(ctx, fresh.id, {
-          force: true, actor: SYSTEM_ACTOR, nowMs: now, channelReceived: true,
+          force: true, actor: SYSTEM_ACTOR, nowMs: now, channelReceived: true, requireActualCommission: true,
           channelReceivedCents: fresh.netCCents != null ? fresh.netCCents : norm.commissionCents, channelSettleRef: `${key}:${norm.orderSn}`
         });
         if (sr && sr.ok) return { action: 'settled' };
@@ -515,6 +535,10 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
     seen.add(norm.orderSn);
 
     let local = await findLocalOrder(ctx, key, norm.orderSn);
+    if (!local) {
+      // 跨渠道查重：同一上游单已在其它渠道建单时复用，避免重复建单与重复计佣
+      local = await require('../services/orders').findOrderAcrossChannels(ctx, key, norm.orderSn);
+    }
     if (!local) {
       if (!['paid', 'pending_settle', 'settled'].includes(norm.status)) {
         // 未支付 / 已失效且本地无订单：无需建单

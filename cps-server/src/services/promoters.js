@@ -1039,7 +1039,7 @@ async function listPromoters(ctx, query = {}) {
 
 module.exports = {
   notify, computeLeaderQualifiedAt, resolveTeamContext, promoterOverview, openPromoter,
-  createPromoterLink, createClick, bindInvite, bindByShareClick, autoBindByPromoter,
+  createPromoterLink, createClick, bindInvite, bindInviterTx, bindByShareClick, autoBindByPromoter,
   getActiveInviteRelation, touchInviteRelationOnOrder, relationExpiresAtOf, INVITE_WINDOW_DAYS,
   leaderApplyProgress, registerLeaderContact,
   adminLeaderAction, leaderGenerateInvite, getTeamCard, joinTeam, leaveTeam, leaderCenter,

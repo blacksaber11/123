@@ -107,6 +107,7 @@
       <text wx:else>上拉加载更多</text>
     </view>
   </block>
-  <!-- 列表展示完后向下承接“猜你喜欢”（电商 + 本地生活混排），无限下滑；大牌总览页已改用本地生活团购猜你喜欢 -->
-  <ec-reco wx:if="{{!loading && !brandMode}}" id="ecReco" page-key="groupbuy" seed="{{recoSeed}}" />
+  <!-- 列表展示完后按当前分组同一首页分类向下承接“猜你喜欢”（同平台同品类，本地生活不混电商）；大牌总览页使用本地生活团购猜你喜欢 -->
+  <ec-reco wx:if="{{!loading && !brandMode}}" id="ecReco" page-key="groupbuy" seed="{{recoSeed}}"
+    mode="group" home-cat="{{cat}}" platform="{{platform}}" exclude-ids="{{recoExcludeIds}}" />
 </view>

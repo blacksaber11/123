@@ -9,6 +9,8 @@ const deeplinkSvc = require('./deeplink');
 const cityCatalog = require('./cityCatalog');
 const nearbyCatalog = require('./nearbyCatalog');
 const liveResolve = require('../integrations/liveResolve');
+const priceGuard = require('./priceGuard');
+const channelPriority = require('./channelPriority');
 const { TtlCache } = require('../cache');
 const NEARBY_QUERY_BUFFER_KM = 0.8;
 
@@ -19,7 +21,7 @@ const NATIONAL_SCENES = ['ec', 'express', 'software', 'ride', 'travel', 'movie']
 const NATIONAL_SCENE_SET = new Set(NATIONAL_SCENES);
 const LOCAL_SCENE_SET = new Set(LOCAL_SCENES);
 // 小程序本地缓存目录版本：商品视图结构/口径变化时递增，客户端会重新全量同步
-const SYNC_CATALOG_VERSION = 5;
+const SYNC_CATALOG_VERSION = 7;
 
 function backgroundTask(promise) {
   try { Promise.resolve(promise).catch(() => {}); } catch (e) { /* 后台同步异常不影响本次响应 */ }
@@ -105,7 +107,7 @@ function sellablePlatformLabels(channels) {
 
 function policyFingerprint(policy) {
   const p = policy || {};
-  return `${p.onlyConnectedPlatforms === false ? 0 : 1}${p.allowNoCouponProducts === false ? 0 : 1}${p.noCouponRebateEnabled === false ? 0 : 1}${p.strictCompare === false ? 0 : 1}`;
+  return `${p.onlyConnectedPlatforms === false ? 0 : 1}${p.allowNoCouponProducts === false ? 0 : 1}${p.noCouponRebateEnabled === false ? 0 : 1}${p.strictCompare === false ? 0 : 1}|g${p.meituanPriceGuardEnabled === false ? 0 : 1}:${Number(p.meituanMemberDiscountBps) || 0}`;
 }
 
 /**
@@ -142,9 +144,8 @@ function userCacheTag(user) {
   ].join(':');
 }
 
-function userProductView(p, { user, config, channels, levels, policy, nowMs }) {
-  const ch = channels[p.channelKey] || null;
-  // 预估净佣金口径与下单/结算（orders.computeNetC）保持一致，避免列表预估与最终入账金豆不一致
+/** 预估净佣金（分）：与下单/结算（orders.computeNetC）口径保持一致 */
+function calcNetC(p, ch) {
   const cGross = p.cGrossCents != null ? p.cGrossCents : (p.netCCents || 0);
   const feeBps = p.feeRateBps != null ? p.feeRateBps : ((ch && ch.feeRateBps) || 0);
   const other = p.otherDeductCents || 0;
@@ -156,7 +157,48 @@ function userProductView(p, { user, config, channels, levels, policy, nowMs }) {
   } else {
     netC = p.netCCents != null ? p.netCCents : Math.floor((cGross * (10000 - feeBps)) / 10000) - other;
   }
-  netC = Math.max(0, netC);
+  return Math.max(0, netC);
+}
+
+/** 当前用户自购返现比例（bps）：专属覆盖优先，否则按等级配置 */
+function selfRateBps(user, cfg, nowMs) {
+  const lv = (user && user.level) || 1;
+  const ov = user && user.commissionOverride && typeof user.commissionOverride === 'object' ? user.commissionOverride : null;
+  const nowTs = nowMs || Date.now();
+  const ovActive = ov && (!ov.startsAt || Number(ov.startsAt) <= nowTs) && (!ov.expiresAt || Number(ov.expiresAt) > nowTs);
+  const raw = ovActive ? Number(ov.rSelfBps) : NaN;
+  if (Number.isInteger(raw) && raw >= 0 && raw <= 5000) return raw;
+  return Number(cfg && cfg.rSelf && cfg.rSelf[lv]) || 0;
+}
+
+/**
+ * 原始商品是否满足推荐位价格门槛（用于列表分页前过滤，轻量计算，不构造完整商品视图）：
+ * - 未登录 / 员工 / 非美团商品：不限制；
+ * - 登录用户的美团系商品：平台到手价（现金价 − 预计返现）必须低于美团会员/神券基准价。
+ */
+function isRawRecommendable(p, ch, { user, config, policy, nowMs }) {
+  if (!p || !policy || policy.meituanPriceGuardEnabled === false) return true;
+  if (!user || user.role === 'employee' || user.isEmployee === true) return true;
+  if (p.status !== 'active' || p.synthetic) return true;
+  if (!priceGuard.isMeituanComparable(p, '')) return true;
+  const price = Math.max(0, Math.round(Number(p.priceCents) || 0));
+  if (!(price > 0)) return true;
+  const hasCoupon = (p.couponCents || 0) > 0;
+  const rebateAllowed = hasCoupon || !policy || policy.noCouponRebateEnabled !== false;
+  if (!rebateAllowed) return false;
+  const netC = calcNetC(p, ch || null);
+  const rate = selfRateBps(user, config, nowMs);
+  const beans = Math.floor((netC * rate) / 10000);
+  const guard = priceGuard.evaluatePriceGuard({
+    product: p, platformLabel: '美团', priceCents: price, rebateCents: beans, policy, userEligible: true
+  });
+  return guard.recommendable !== false;
+}
+
+function userProductView(p, { user, config, channels, levels, policy, nowMs }) {
+  const ch = channels[p.channelKey] || null;
+  // 预估净佣金口径与下单/结算（orders.computeNetC）保持一致，避免列表预估与最终入账金豆不一致
+  const netC = calcNetC(p, ch);
   const def = findChannelDef(p.channelKey) || (ch ? { type: ch.type, shortName: ch.shortName || ch.name } : null);
   const pending = !!(p.pending || !isChannelSellable(ch) || p.status !== 'active' || ch.status === 'pending' || ch.status === 'sandbox' && false);
   const onlyConnected = !policy || policy.onlyConnectedPlatforms !== false;
@@ -256,8 +298,7 @@ function userProductView(p, { user, config, channels, levels, policy, nowMs }) {
         const raw = ovActive ? Number(ov[key]) : NaN;
         return Number.isInteger(raw) && raw >= 0 && raw <= 5000 ? raw : null;
       };
-      const ovSelf = pickBps('rSelfBps');
-      const rate = ovSelf !== null ? ovSelf : cfg.rSelf[lv];
+      const rate = selfRateBps(user, cfg, nowTs);
       const beans = Math.floor((netC * rate) / 10000);
       out.estimateBeans = beans;
       out.estimateAmount = yuan(beans);
@@ -287,6 +328,15 @@ function userProductView(p, { user, config, channels, levels, policy, nowMs }) {
       }
     }
   }
+  // 价格治理：推荐位只展示平台到手价低于美团会员/神券基准价的商品（未登录/员工/非美团商品不受限）
+  const rebateEligible = !!(user && !empViewer && !pending && rebateAllowed && (Number(out.estimateBeans) || 0) > 0);
+  const guard = priceGuard.evaluatePriceGuard({
+    product: p, platformLabel: outPlatform, priceCents: p.priceCents,
+    rebateCents: rebateEligible ? (Number(out.estimateBeans) || 0) : 0,
+    policy, userEligible: rebateEligible
+  });
+  out.recommendable = guard.recommendable !== false;
+  out.priceVerdict = guard.priceVerdict || (out.recommendable ? 'pass' : 'fail');
   if (pending) out.pendingLabel = '待接入';
   return out;
 }
@@ -695,6 +745,12 @@ async function listProductsPublic(ctx, user, query = {}) {
       return list;
     };
     let visibleRaw = visibleOf(res.items);
+    // 价格治理：非搜索场景（列表/推荐/首页）过滤掉到手价不低于美团会员/神券基准价的美团系商品；
+    // 用户主动搜索（keyword 非空）保留全部结果，不做隐藏也不做额外标注
+    if (!keyword) {
+      const guardNow = Date.now();
+      visibleRaw = visibleRaw.filter(p => isRawRecommendable(p, channels[p.channelKey] || null, { user: enrichedUser, config, policy, nowMs: guardNow }));
+    }
     let fuzzyUsed = false;
     if (keyword) {
       // 类京东/淘宝打分：分词后各词同时命中优先，其次标题/品牌/门店精确命中，再次同义词与错字容错
@@ -864,6 +920,8 @@ async function listProductsPublic(ctx, user, query = {}) {
       decorated.sort((a, b) => (a.d === b.d ? (a.i - b.i) : (a.d - b.d)));
       visibleRaw = decorated.map(x => x.p);
     }
+    // 同款选源强约束：直连渠道优先；同层级选净佣金最高的渠道；按平台/场景/门店隔离同款范围
+    visibleRaw = channelPriority.selectBestOffers(visibleRaw, channels);
     const total = visibleRaw.length;
     const pageRaw = visibleRaw.slice((page - 1) * pageSize, page * pageSize);
     const recommendationFor = (v) => {
@@ -1195,7 +1253,9 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     seenIds.add(p.id);
     merged.push(p);
   }
-  const visibleRaw = merged.filter(p => p && !p.synthetic && !isHiddenProduct(p) && isPublicProductAllowed(p) && !PUBLIC_BLOCKED_CHANNELS.has(p.channelKey) && p.status === 'active');
+  const visibleRawBase = merged.filter(p => p && !p.synthetic && !isHiddenProduct(p) && isPublicProductAllowed(p) && !PUBLIC_BLOCKED_CHANNELS.has(p.channelKey) && p.status === 'active');
+  // 同款选源强约束：直连优先 → 同层净佣金最高；去重后再做限额采样，避免聚合同款挤占直连商品名额
+  const visibleRaw = channelPriority.selectBestOffers(visibleRawBase, channels);
   const sourceRaw = light ? capLightProducts(visibleRaw) : visibleRaw;
   const picked = fullMode ? sourceRaw : sourceRaw.filter(p => Number(p.updatedAt || 0) >= since);
   const config = await getCommissionConfig(ctx.store);
@@ -1203,7 +1263,9 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const nowMs = Date.now();
   let items = picked
     .map(p => userProductView(p, { user: enrichedUser, config, channels, policy, nowMs }))
-    .filter(v => !v.pending && v.price != null);
+    .filter(v => !v.pending && v.price != null)
+    // 价格治理：客户端目录（首页/场景/分组/猜你喜欢）默认不包含到手价不低于美团会员/神券基准价的美团系商品
+    .filter(v => v.recommendable !== false);
   if (light) items = items.map(slimSyncView);
   return {
     ...baseView,
@@ -1218,9 +1280,11 @@ async function getProductPublic(ctx, user, id) {
   const policy = await getProductPolicy(store);
   const userCtx = userCacheTag(user);
   const cached = await ctx.cache.getOrSet(`catalog:product:${id}:${userCtx}:${policyFingerprint(policy)}`, 30000, async () => {
-    const p = await store.get('products', id);
-    if (!p || p.status === 'deleted' || p.synthetic || PUBLIC_BLOCKED_CHANNELS.has(p.channelKey) || isHiddenProduct(p) || !isPublicProductAllowed(p)) return null; // 负缓存防穿透（含合规下线渠道与暂未闭环平台）
+    const found = await store.get('products', id);
+    if (!found || found.status === 'deleted' || found.synthetic || PUBLIC_BLOCKED_CHANNELS.has(found.channelKey) || isHiddenProduct(found) || !isPublicProductAllowed(found)) return null; // 负缓存防穿透（含合规下线渠道与暂未闭环平台）
     const channels = await cachedChannels(ctx);
+    // 同款直连优先：旧链接/历史缓存若指向聚推客同款，详情也切换到已接通的直连同款（同层净佣金最高者）
+    const p = await channelPriority.findPreferredProduct(ctx, found, channels);
     const config = await getCommissionConfig(store);
     const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
     const view = userProductView(p, { user: enrichedUser, config, channels, policy, nowMs: Date.now() });
@@ -1271,13 +1335,9 @@ async function getCompare(ctx, user, query) {
     }
     if (policy.allowNoCouponProducts === false) items = items.filter(p => (p.couponCents || 0) > 0);
     const views = items.map(p => userProductView(p, { user: enrichedUser, config, channels, policy })).filter(v => !v.pending && v.price != null);
-    const netMap = {};
-    items.forEach(p => { netMap[p.id] = Number(p.netCCents || 0); });
-    // 只能展示一家时按佣金更高者选品，不做多平台并列比较
-    const chosen = views.slice().sort((a, b) => {
-      const d = (netMap[b.id] || 0) - (netMap[a.id] || 0);
-      return d !== 0 ? d : (a.price - b.price);
-    })[0] || null;
+    // 只能展示一家时：直连优先 → 同层净佣金最高，不做多平台并列比较
+    const bestRaw = channelPriority.pickBestOffer(items, channels);
+    const chosen = bestRaw ? (views.find(v => v.id === bestRaw.id) || null) : null;
     return {
       type, key, singlePlatformOnly: true, strictSameProduct: policy.strictCompare !== false,
       cheapestId: chosen ? chosen.id : null, selectedId: chosen ? chosen.id : null,
@@ -1711,6 +1771,7 @@ async function getHomeCatalog(ctx, user, query = {}) {
     const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
     const onlyConnected = policy.onlyConnectedPlatforms !== false;
     const products = [];
+    const pickedRaw = [];
     for (const id of ids) {
       const p = await ctx.store.get('products', id);
       if (!p || p.status !== 'active' || p.synthetic || isHiddenProduct(p) || !isPublicProductAllowed(p)) continue;
@@ -1718,6 +1779,10 @@ async function getHomeCatalog(ctx, user, query = {}) {
       if (policy.allowNoCouponProducts === false && !(p.couponCents > 0)) continue;
       // 指定城市时，本地场景商品必须属于该城市，不能把其他城市商品放上首页
       if (cityName && LOCAL_SCENE_SET.has(p.scene) && cityCatalog.normalizeCityInput(p.city) !== cityName) continue;
+      pickedRaw.push(p);
+    }
+    // 首页坑位也执行同款选源：直连优先 → 同层净佣金最高
+    for (const p of channelPriority.selectBestOffers(pickedRaw, channels)) {
       const view = userProductView(p, { user: enrichedUser, config, channels, policy, nowMs: Date.now() });
       if (!view.pending && view.price != null) products.push(view);
     }
@@ -2664,6 +2729,18 @@ async function adminUpsertActivity(ctx, actor, input, meta = {}) {
     if (input.actId !== undefined) {
       const n = Number(input.actId);
       doc.actId = Number.isFinite(n) && n > 0 ? n : null;
+    }
+    // 直连活动配置：directChannelKey 指定直连渠道（meituan/taobao/jd），directActId 为官方活动物料ID，directUrl 为官方活动链接；留空则自动匹配
+    if (input.directChannelKey !== undefined) {
+      const key = String(input.directChannelKey || '').trim().toLowerCase();
+      if (key && !['meituan', 'taobao', 'jd'].includes(key)) throw badRequest('直连渠道不合法（仅支持 meituan / taobao / jd）');
+      doc.directChannelKey = key;
+    }
+    if (input.directActId !== undefined) doc.directActId = String(input.directActId || '').trim().slice(0, 80);
+    if (input.directUrl !== undefined) {
+      const u = String(input.directUrl || '').trim();
+      if (u && !/^https?:\/\//i.test(u)) throw badRequest('官方活动链接需以 http:// 或 https:// 开头');
+      doc.directUrl = u.slice(0, 600);
     }
     const saved = existing ? await tx.update('activities', id, doc, { expectedVersion: existing._v }) : await tx.insert('activities', id, { ...doc, createdAt: Date.now() });
     await audit(tx, { action: existing ? 'update_activity' : 'create_activity', module: 'products', actor, target: id, detail: { title: doc.title }, ip: meta.ip, requestId: meta.requestId });

@@ -109,7 +109,7 @@
         <b class="empty-title">暂无商品</b>
         <span class="empty-desc">下拉刷新后再试试</span>
       </view>
-      <ec-reco wx:if="{{groups.length}}" id="ecReco" page-key="home" />
+      <ec-reco wx:if="{{groups.length}}" id="ecReco" page-key="home" mode="home" platform="{{platform}}" home-cats="{{recoHomeCats}}" exclude-ids="{{recoExcludeIds}}" />
     </block>
   </view>
 

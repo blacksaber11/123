@@ -165,6 +165,8 @@ Page({
       platforms, platform, brandMode: false, brandDeal, brands: [],
       items: all.slice(0, keep),
       reco: [], recoTotal: 0, recoFeedLoading: false, recoDone: false,
+      // 已展示商品 id：底部猜你喜欢只补同一首页分类的其他商品（同平台同品类）
+      recoExcludeIds: all.slice(0, 60).map(v => v.id).filter(Boolean).join(','),
       total: all.length,
       loading: false
     });
@@ -175,7 +177,7 @@ Page({
   resetRecoFeed() {
     const hist = reco.history();
     const seed = this.data.recoSeed || 1;
-    const gbPool = catalog.rankByValue(catalog.byScene('groupbuy').filter(p => catalog.isFairPrice(p)), { seed });
+    const gbPool = catalog.rankByValue(catalog.byScene('groupbuy').filter(p => p && p.recommendable !== false && catalog.isFairPrice(p)), { seed });
     const gbRanked = catalog.diversifyByStore(reco.rank(gbPool, hist, { seed }));
     const initial = gbRanked.slice(0, PAGE_SIZE).map((p, i) => Object.assign(cardView(p, false), { rid: 'r_' + i }));
     this._recoAll = initial;
@@ -219,7 +221,7 @@ Page({
         if (!this._recoFeed || this._recoFeed !== f || seq !== f.seq) return;
         const raw = (res && Array.isArray(res.items)) ? res.items : [];
         const total = Number(res && res.total) || 0;
-        const norm = catalog.rankByValue(raw.map(p => catalog.normalizeProduct(p)).filter(Boolean).filter(p => catalog.isFairPrice(p)), { seed: this.data.recoSeed || 1 });
+        const norm = catalog.rankByValue(raw.map(p => catalog.normalizeProduct(p)).filter(Boolean).filter(p => p.recommendable !== false && catalog.isFairPrice(p)), { seed: this.data.recoSeed || 1 });
         const fresh = [];
         norm.forEach(p => {
           if (!p || f.seen.has(p.id)) return;

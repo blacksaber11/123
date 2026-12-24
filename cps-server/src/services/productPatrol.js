@@ -129,10 +129,18 @@ async function patrolChannel(ctx, channel, opts, result, now) {
   const limit = Math.max(1, Math.min(50, Number(opts.samplePerChannel) || 10));
   let items = [];
   try {
+    // 覆盖轮转抽样：按 10 分钟时间槽滚动 offset，避免无变动的商品长期占据 updatedAt 排序头部导致其余商品永远巡检不到
+    const countRes = await ctx.store.query('products', {
+      where: { status: 'active', channelKey: key },
+      limit: 1, offset: 0, skipCount: false
+    });
+    const total = Number((countRes && countRes.total) || 0);
+    const slot = Math.floor(now / (10 * 60 * 1000));
+    const offset = total > limit ? (slot * limit) % total : 0;
     const r = await ctx.store.query('products', {
       where: { status: 'active', channelKey: key },
       fields: PRODUCT_PATROL_FIELDS,
-      orderBy: 'updatedAt', orderDir: 'asc', limit, offset: 0, skipCount: true
+      orderBy: 'updatedAt', orderDir: 'asc', limit, offset, skipCount: true
     });
     items = (r && r.items) || [];
   } catch (e) {

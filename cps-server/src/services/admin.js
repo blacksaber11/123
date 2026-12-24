@@ -883,11 +883,14 @@ async function dashboard(ctx) {
     const now = Date.now();
     const dayStart = startOfDayMs(now); const dayEnd = endOfDayMs(now);
     const REFUNDED = ['refunded', 'reversed'];
-    const [todayAll, todayValid, totalAgg, validOrdersAgg, creditedAgg, refundedAgg, beanAgg, wdByStatus, activeAgg, suspendedAgg, dlqAgg, reconAgg, ticketsAgg, alertsAgg, channels, recentAlerts] = await Promise.all([
+    const [todayAll, todayValid, totalAgg, validOrdersAgg, excludedAgg, todayExcludedAgg, creditedAgg, refundedAgg, beanAgg, wdByStatus, activeAgg, suspendedAgg, dlqAgg, reconAgg, ticketsAgg, alertsAgg, channels, recentAlerts] = await Promise.all([
       store.aggregate('orders', { range: { createdAt: { gte: dayStart, lt: dayEnd } } }),
       store.aggregate('orders', { range: { createdAt: { gte: dayStart, lt: dayEnd } }, notIn: { status: REFUNDED }, sumFields: ['payAmountCents', 'netCCents'] }),
       store.aggregate('orders', {}),
-      store.aggregate('orders', { notIn: { status: REFUNDED }, sumFields: ['platformRetentionCents'] }),
+      store.aggregate('orders', { notIn: { status: REFUNDED }, sumFields: ['platformRetentionCents', 'netCCents', 'cGrossCents'] }),
+      // 不参与分佣（不给推客分钱）商品/订单：净佣金全额归平台
+      store.aggregate('orders', { notIn: { status: REFUNDED }, where: { rebateExcluded: true }, sumFields: ['netCCents'] }),
+      store.aggregate('orders', { range: { createdAt: { gte: dayStart, lt: dayEnd } }, notIn: { status: REFUNDED }, where: { rebateExcluded: true }, sumFields: ['netCCents'] }),
       store.aggregate('orders', { where: { status: 'credited' } }),
       store.aggregate('orders', { in: { status: REFUNDED } }),
       store.aggregate('gold_bean_accounts', { sumFields: ['totalEarnedBeans', 'pendingBeans'] }),
@@ -912,6 +915,10 @@ async function dashboard(ctx) {
         todayGmvYuan: yuan(todayValid.sums.payAmountCents || 0),
         todayOrders: todayAll.count,
         todayEstimatedCYuan: yuan(todayValid.sums.netCCents || 0),
+        totalNetCYuan: yuan(validOrdersAgg.sums.netCCents || 0),
+        totalGrossYuan: yuan(validOrdersAgg.sums.cGrossCents || 0),
+        excludedNetCYuan: yuan(excludedAgg.sums.netCCents || 0),
+        todayExcludedNetCYuan: yuan(todayExcludedAgg.sums.netCCents || 0),
         creditedBeans: beanAgg.sums.totalEarnedBeans || 0,
         pendingBeans: beanAgg.sums.pendingBeans || 0,
         pendingWithdrawYuan: yuan(pendingWithdrawCents),

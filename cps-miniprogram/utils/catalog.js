@@ -480,6 +480,9 @@ function normalizeProduct(ap) {
     sharePreviewAmount: hideCommission ? '' : (ap.sharePreviewAmount || beansYuan(ap.sharePreviewBeans)),
     shareOpened: hideCommission ? false : (ap.shareOpened === true),
     rebateAvailable: hideCommission ? false : (ap.rebateAvailable === true ? true : (ap.rebateAvailable === false ? false : undefined)),
+    // 服务端价格治理标记：推荐位只展示 recommendable !== false 的商品（搜索主动命中不受限）
+    recommendable: ap.recommendable === false ? false : true,
+    priceVerdict: ap.priceVerdict || '',
     hideCommission: hideCommission
   };
 }

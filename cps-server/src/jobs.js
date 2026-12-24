@@ -213,29 +213,6 @@ async function jobMonthlyLeaderReview(ctx, { force = false } = {}) {
   });
 }
 
-async function jobSyncJutuike(ctx) {
-  if (!ctx.config.liveChannelCalls) return { skipped: true, reason: 'live_disabled' };
-  return withLock(ctx, 'job:sync_jutuike', 10 * 60000, async () => {
-    const ch = await ctx.store.get('channels', 'jutuike');
-    if (!ch || ch.status !== 'connected') return { skipped: true, reason: 'channel_not_connected' };
-    const res = await jutuikeSync.syncAll(ctx, { ...ch, key: 'jutuike' }, {});
-    const now = Date.now();
-    await ctx.store.transaction(async (tx) => {
-      const fresh = await tx.get('channels', 'jutuike');
-      if (fresh) await tx.update('channels', 'jutuike', { lastSyncAt: now, updatedAt: now }, { expectedVersion: fresh._v });
-      const note = res.ok
-        ? `商品/活动 ${res.activities ? res.activities.upserted : 0} 个，订单 ${res.orders ? res.orders.fetched : 0} 条（匹配 ${res.orders ? res.orders.matched : 0}，待归因 ${res.orders ? res.orders.unmatched : 0}）`
-        : (res.errors || []).join('；');
-      await tx.insert('job_runs', newId('jr'), {
-        type: 'channel_sync', channelKey: 'jutuike', status: res.ok ? 'success' : 'error',
-        note: String(note || '').slice(0, 300), result: res, createdAt: now, actorId: 'scheduler'
-      });
-    });
-    // 商品缓存采用短 TTL + stale-while-revalidate，同步完成不再暴力清空整个 catalog: 前缀，避免同步期间缓存持续失效
-    return res;
-  });
-}
-
 // 淘宝直连切换成功后，分批下架此前由聚推客聚合入库的淘宝商品，避免用户端出现重复商品
 async function offlineJutuikeTaobaoProducts(ctx) {
   // 只加载聚推客渠道的电商商品轻量字段（走索引），再筛出淘宝来源，避免整表扫描
@@ -419,6 +396,82 @@ async function jobSyncJutuikeJdProducts(ctx) {
   });
 }
 
+/**
+ * 聚推客延迟订单回补：聚推客部分活动（美团霸王餐 / 试吃官 / 赏金红包等）订单回传延迟较长且链接不带 sid，
+ * 常规同步的 6 小时支付时间回扫可能错过延迟入账；这里每 3 小时按支付时间 + 更新时间回扫过去 46 小时（避开最近 6 小时由常规任务覆盖），
+ * 找到延迟订单后走同一套归因/建单/推进逻辑，不修改正常同步游标。
+ */
+async function jobJutuikeDelayedOrders(ctx) {
+  if (!ctx.config.liveChannelCalls) return { skipped: true, reason: 'live_disabled' };
+  return withLock(ctx, 'job:jutuike_delayed_orders', 30 * 60000, async () => {
+    const ch = await ctx.store.get('channels', 'jutuike');
+    if (!ch || ch.status !== 'connected') return { skipped: true, reason: 'channel_not_connected' };
+    const now = Date.now();
+    const end = now - 6 * 3600000;
+    const start = end - 46 * 3600000;
+    const res = await jutuikeSync.syncOrders(ctx, { ...ch, key: 'jutuike' }, {
+      rangeStartMs: start, rangeEndMs: end, sweepPayTime: true, queryType: 2,
+      includeDouyinLocal: false, skipCursorUpdate: true
+    });
+    const finishedAt = Date.now();
+    try {
+      await ctx.store.transaction(async (tx) => {
+        await tx.insert('job_runs', newId('jr'), {
+          type: 'jutuike_order_backfill', channelKey: 'jutuike', status: 'success',
+          note: String(`延迟订单回补：拉取 ${res.fetched} 条（新建 ${res.created}，匹配 ${res.matched}，待归因 ${res.unmatched}）`).slice(0, 300),
+          result: res, createdAt: finishedAt, actorId: 'scheduler'
+        });
+      });
+    } catch (e) { /* 记录失败不影响回补结果 */ }
+    return res;
+  });
+}
+
+/**
+ * 聚推客长尾佣金刷新：美团赚等活动真实佣金可能延迟结算（如次月入账），
+ * 每 6 小时回查近 60 天内佣金仍为 0 或仍为预估的订单，拿到真实佣金后重新核算并补入账。
+ */
+async function jobJutuikeCommissionRefresh(ctx) {
+  if (!ctx.config.liveChannelCalls) return { skipped: true, reason: 'live_disabled' };
+  return withLock(ctx, 'job:jutuike_commission_refresh', 20 * 60000, async () => {
+    const res = await jutuikeSync.refreshOrderCommissions(ctx, { days: 60, maxOrders: 120 });
+    const finishedAt = Date.now();
+    try {
+      await ctx.store.transaction(async (tx) => {
+        await tx.insert('job_runs', newId('jr'), {
+          type: 'jutuike_commission_refresh', channelKey: 'jutuike', status: 'success',
+          note: String(`长尾佣金刷新：回查 ${res.checked || 0} 单（更新 ${res.updated || 0}，入账 ${res.settled || 0}）`).slice(0, 300),
+          result: res, createdAt: finishedAt, actorId: 'scheduler'
+        });
+      });
+    } catch (e) { /* 记录失败不影响刷新结果 */ }
+    return res;
+  });
+}
+
+/**
+ * 渠道优先级定时巡检：抽样核对「直连优先 → 同层净佣金最高」是否被严格遵守，
+ * 发现同款已有直连渠道却选到聚合渠道等异常时写告警与 job_runs 记录。
+ */
+async function jobChannelPriorityCheck(ctx) {
+  const channelPriority = require('./services/channelPriority');
+  return withLock(ctx, 'job:channel_priority_check', 15 * 60000, async () => {
+    const res = await channelPriority.auditChannelPriority(ctx, { perChannel: 400 });
+    const now = Date.now();
+    try {
+      await ctx.store.transaction(async (tx) => {
+        await tx.insert('job_runs', newId('jr'), {
+          type: 'channel_priority_check', channelKey: null,
+          status: res.anomalies > 0 ? 'error' : 'success',
+          note: String(`渠道优先级巡检：抽样 ${res.scanned || 0} 个，同款跨渠道 ${res.crossChannelGroups || 0} 组（直连优先 ${res.directPreferredGroups || 0} 组，异常 ${res.anomalies || 0} 组）`).slice(0, 300),
+          result: res, createdAt: now, actorId: 'scheduler'
+        });
+      });
+    } catch (e) { /* 记录失败不影响巡检 */ }
+    return res;
+  });
+}
+
 async function jobSyncChannels(ctx) {
   if (!ctx.config.liveChannelCalls) return { skipped: true, reason: 'live_disabled' };
   return withLock(ctx, 'job:sync_channels', 10 * 60000, async () => {
@@ -446,13 +499,7 @@ async function jobSyncChannels(ctx) {
         } else {
           // 京东 / 淘宝由各自任务同步；美团商品由同城目录按城市全量同步（不能落成无城市商品），这里不再重复拉取
           const includeProducts = !(key === 'jd' || key === 'taobao' || key === 'meituan');
-          // 美团商品按关键词轮换增量拉取（每轮 2 页），逐步扩展覆盖且保持低频低负载
-          const productOpts = { includeProducts };
-          if (key === 'meituan' && includeProducts) {
-            const kws = ['美食', '火锅', '奶茶', '快餐', '烧烤', '酒店', '门票', '电影', '丽人', '亲子', '超市', '水果'];
-            productOpts.searchText = kws[Math.floor(now / (10 * 60 * 1000)) % kws.length];
-          }
-          const r = await channelSync.syncChannel(ctx, { ...ch, key }, productOpts);
+          const r = await channelSync.syncChannel(ctx, { ...ch, key }, { includeProducts });
           res = { ok: true, orders: r, products: r.products || null };
           const prodNote = r.products
             ? (r.products.error ? `，商品同步失败：${r.products.error}` : (r.products.skipped ? '' : `，商品 ${r.products.upserted} 个`))
@@ -572,24 +619,43 @@ async function jobDailyRefresh(ctx, opts = {}) {
   const hour = bj.getUTCHours();
   if (!opts.force && hour < 3) return { skipped: true, reason: 'before_window' };
   const markerId = `daily_refresh:${dayKey}`;
+  const attemptId = `daily_refresh_attempt:${dayKey}`;
+  const MAX_ATTEMPTS = 3;
   if (!opts.force && await ctx.store.get('job_runs', markerId)) return { skipped: true, reason: 'already_ran' };
+  if (!opts.force) {
+    const prevAttempt = await ctx.store.get('job_runs', attemptId).catch(() => null);
+    if (prevAttempt && Number(prevAttempt.attempts || 0) >= MAX_ATTEMPTS) return { skipped: true, reason: 'max_attempts' };
+  }
   return withLock(ctx, 'job:daily_refresh', 4 * 3600 * 1000, async () => {
     if (!opts.force && await ctx.store.get('job_runs', markerId)) return { skipped: true, reason: 'already_ran' };
     const report = await dailyRefresh.runDailyRefresh(ctx, opts);
     const finishedAt = Date.now();
+    const failed = report.errors.length > 0;
+    const prevAttempt = await ctx.store.get('job_runs', attemptId).catch(() => null);
+    const attempts = Number((prevAttempt && prevAttempt.attempts) || 0) + 1;
+    // 失败时最多重试 3 次（每次 30 分钟检查窗口），避免单日异常被永久跳过；成功或达到上限后写当日已完成标记
+    const writeMarker = !failed || attempts >= MAX_ATTEMPTS || opts.force;
     try {
       await ctx.store.transaction(async (tx) => {
         await tx.insert('job_runs', newId('jr'), {
-          type: 'daily_refresh', status: report.errors.length ? 'error' : 'success',
+          type: 'daily_refresh', status: failed ? 'error' : 'success',
           note: String(report.summary || '').slice(0, 300), result: report,
           createdAt: finishedAt, actorId: opts.actorId || 'scheduler'
         });
-        await tx.insert('job_runs', markerId, {
-          type: 'daily_refresh_marker', day: dayKey, result: { elapsedMs: report.elapsedMs, errors: report.errors.length }, createdAt: finishedAt
-        });
+        if (failed && !writeMarker) {
+          if (prevAttempt) {
+            await tx.update('job_runs', attemptId, { attempts, lastErrors: report.errors.slice(0, 3), updatedAt: finishedAt }, { expectedVersion: prevAttempt._v });
+          } else {
+            await tx.insert('job_runs', attemptId, { type: 'daily_refresh_attempt', day: dayKey, attempts, lastErrors: report.errors.slice(0, 3), createdAt: finishedAt, updatedAt: finishedAt });
+          }
+        } else {
+          await tx.insert('job_runs', markerId, {
+            type: 'daily_refresh_marker', day: dayKey, result: { elapsedMs: report.elapsedMs, errors: report.errors.length, attempts }, createdAt: finishedAt
+          });
+        }
       });
     } catch (e) { /* 记录失败不影响已完成的刷新结果 */ }
-    return { skipped: false, ...report };
+    return { skipped: false, attempts, ...report };
   });
 }
 
@@ -646,6 +712,10 @@ function createScheduler(ctx, opts = {}) {
       timers.push(setInterval(wrap('cleanup_nonces', () => jobCleanupNonces(ctx)), Math.max(30000, Math.min(60000, intervalMs))));
       timers.push(setInterval(wrap('monthly_leader_review', () => jobMonthlyLeaderReview(ctx)), Math.max(60000, intervalMs * 60)));
       timers.push(setInterval(wrap('sync_channels', () => jobSyncChannels(ctx)), Math.max(60000, intervalMs * 10)));
+      // 聚推客延迟订单回补（3 小时一次）：覆盖霸王餐/试吃官等链接无 sid、上游延迟回传的场景
+      timers.push(setInterval(wrap('jutuike_delayed_orders', () => jobJutuikeDelayedOrders(ctx)), Math.max(60000, intervalMs * 180)));
+      // 聚推客长尾佣金刷新（6 小时一次）：回查延迟结算/零佣金订单，真实佣金回传后自动重算
+      timers.push(setInterval(wrap('jutuike_commission_refresh', () => jobJutuikeCommissionRefresh(ctx)), Math.max(60000, intervalMs * 360)));
       // 京东直连商品每天同步一次（30 页 × 50 条），低频拉取降低服务器与上游接口负载
       timers.push(setInterval(wrap('sync_jd_products', () => jobSyncJdProducts(ctx)), Math.max(60000, intervalMs * 1440)));
       // 淘宝商品每 12 小时同步一次：淘宝联盟直连优先，直连不可用时自动回退聚推客聚合
@@ -656,6 +726,8 @@ function createScheduler(ctx, opts = {}) {
       timers.push(setInterval(wrap('sync_douyin_products', () => jobSyncDouyinProducts(ctx)), Math.max(60000, intervalMs * 720)));
       // 渠道变动巡检 / 风险修复：每分钟检查是否到达后台配置的巡检周期
       timers.push(setInterval(wrap('channel_watch', () => jobChannelWatch(ctx)), 60000));
+      // 渠道优先级巡检（30 分钟一次）：直连优先 + 同层净佣金最高选源核对
+      timers.push(setInterval(wrap('channel_priority_check', () => jobChannelPriorityCheck(ctx)), Math.max(60000, intervalMs * 30)));
       // 活动与领券渠道维护：每 10 分钟下线过期活动、清理失效合成商品、抽样巡检活动链接，并补拉缺失核心活动
       timers.push(setInterval(wrap('maintain_activities', () => jobMaintainActivities(ctx)), Math.max(60000, intervalMs * 10)));
       // 商品一致性/最低价巡检：每 10 分钟抽查同渠道价格与状态、同款最低价标注、缺失品类补拉
@@ -671,20 +743,23 @@ function createScheduler(ctx, opts = {}) {
       // 微信商家转账自动打款：每分钟检查一次（开关关闭/未配置时直接跳过）
       timers.push(setInterval(wrap('auto_payout_withdraws', () => jobAutoPayoutWithdraws(ctx)), Math.max(15000, intervalMs)));
       for (const t of timers) if (t.unref) t.unref();
+      const trackTimeout = (fn, delayMs) => {
+        const t = setTimeout(fn, delayMs);
+        if (t.unref) t.unref();
+        timers.push(t);
+        return t;
+      };
       // 启动后延迟执行一次补偿任务
-      setTimeout(() => { wrap('settle_due_orders_startup', () => jobSettleDueOrders(ctx))(); }, Math.min(5000, intervalMs)).unref?.();
+      trackTimeout(() => { wrap('settle_due_orders_startup', () => jobSettleDueOrders(ctx))(); }, Math.min(5000, intervalMs));
       // 启动后延迟执行一次活动/链接维护，保证重启后尽快清理过期活动与失效商品
-      const maintTimer = setTimeout(() => { wrap('maintain_activities_startup', () => jobMaintainActivities(ctx))(); }, Math.min(20000, intervalMs));
-      if (maintTimer.unref) maintTimer.unref();
+      trackTimeout(() => { wrap('maintain_activities_startup', () => jobMaintainActivities(ctx))(); }, Math.min(20000, intervalMs));
       // 启动后检查每日核对是否已执行（如当天凌晨 3 点后尚未执行则补跑）
-      const dailyTimer = setTimeout(() => { wrap('daily_refresh_startup', () => jobDailyRefresh(ctx))(); }, 8 * 60 * 1000);
-      if (dailyTimer.unref) dailyTimer.unref();
+      trackTimeout(() => { wrap('daily_refresh_startup', () => jobDailyRefresh(ctx))(); }, 8 * 60 * 1000);
       // 启动后尽快预热商品统计缓存，避免首个管理端请求触发全表扫描
-      const statsTimer = setTimeout(() => { wrap('refresh_product_stats_startup', () => jobRefreshProductStats(ctx))(); }, 15000);
-      if (statsTimer.unref) statsTimer.unref();
+      trackTimeout(() => { wrap('refresh_product_stats_startup', () => jobRefreshProductStats(ctx))(); }, 15000);
       // 商品同步补跑：服务重启会重置长周期定时器，启动后按上次执行时间补跑（错峰延迟、各自加锁，避免拖慢接口）
       const catchUp = (jobName, runType, everyMs, delayMs, fn) => {
-        const t = setTimeout(async () => {
+        trackTimeout(async () => {
           try {
             const r = await ctx.store.query('job_runs', { where: { type: runType }, orderBy: 'createdAt', orderDir: 'desc', limit: 1 });
             const last = Number(((r && r.items && r.items[0]) || {}).createdAt) || 0;
@@ -692,13 +767,15 @@ function createScheduler(ctx, opts = {}) {
             await wrap(jobName, fn)();
           } catch {}
         }, delayMs);
-        if (t.unref) t.unref();
       };
       catchUp('sync_jd_products_startup', 'jd_product_sync', 24 * 3600 * 1000, 60000, () => jobSyncJdProducts(ctx));
       catchUp('sync_jutuike_jd_startup', 'jutuike_jd_sync', 24 * 3600 * 1000, 180000, () => jobSyncJutuikeJdProducts(ctx));
       catchUp('sync_jutuike_ecommerce_startup', 'ecommerce_sync', 4 * 3600 * 1000, 300000, () => jobSyncJutuikeEcommerce(ctx));
       catchUp('sync_douyin_products_startup', 'douyin_sync', 12 * 3600 * 1000, 360000, () => jobSyncDouyinProducts(ctx));
       catchUp('product_patrol_startup', 'product_patrol', 10 * 60 * 1000, 120000, () => jobProductPatrol(ctx));
+      catchUp('jutuike_delayed_orders_startup', 'jutuike_order_backfill', 3 * 3600 * 1000, 240000, () => jobJutuikeDelayedOrders(ctx));
+      catchUp('jutuike_commission_refresh_startup', 'jutuike_commission_refresh', 6 * 3600 * 1000, 300000, () => jobJutuikeCommissionRefresh(ctx));
+      catchUp('channel_priority_check_startup', 'channel_priority_check', 30 * 60 * 1000, 180000, () => jobChannelPriorityCheck(ctx));
     },
     stop() {
       running = false;
@@ -710,7 +787,7 @@ function createScheduler(ctx, opts = {}) {
 
 module.exports = {
   acquireLock, withLock, jobSettleDueOrders, jobRetryDeadLetters, jobReplayPendingWebhooks, jobCleanupNonces,
-  jobMonthlyLeaderReview, jobSyncJutuike, jobSyncJutuikeEcommerce, jobSyncJutuikeJdProducts, jobSyncJdProducts, jobSyncChannels, jobChannelWatch,
+  jobMonthlyLeaderReview, jobSyncJutuikeEcommerce, jobSyncJutuikeJdProducts, jobSyncJdProducts, jobSyncChannels, jobJutuikeDelayedOrders, jobJutuikeCommissionRefresh, jobChannelPriorityCheck, jobChannelWatch,
   jobMaintainActivities, jobDailyRefresh, jobExpireInviteRelations, jobRegionAgentMaintenance, jobRefreshProductStats, jobAutoPayoutWithdraws,
   jobProductPatrol, createScheduler
 };

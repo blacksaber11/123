@@ -320,7 +320,15 @@ Page({
         best, idx
       };
     }).filter(Boolean).sort((a, b) => a.idx - b.idx);
-    const patch = { platform, platforms, groups, loading: groups.length ? false : !!st.loading, loadingText: st.loadingText || '' };
+    // 首页已展示商品 id：底部“猜你喜欢”按首页展示的本地生活品类补其他商品，并排除已展示项
+    const recoExcludeIds = [];
+    groups.forEach(g => (g.items || []).forEach(it => { if (it && it.id) recoExcludeIds.push(String(it.id)); }));
+    const patch = {
+      platform, platforms, groups, loading: groups.length ? false : !!st.loading, loadingText: st.loadingText || '',
+      // 首页已展示的分组顺序（大牌/美食/玩乐/出游/居家好物），推荐按同样品类补位
+      recoHomeCats: groups.map(g => g.key).join(','),
+      recoExcludeIds: recoExcludeIds.slice(0, 60).join(',')
+    };
     this.setData(patch);
   },
   goGroup(e) {

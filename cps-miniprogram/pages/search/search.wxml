@@ -86,6 +86,9 @@
           </view>
         </view>
       </block>
+      <!-- 搜索结果全部展示完后：按当前分类（不跨电商/本地生活）补同类其他商品；无结果时上方已展示同类/附近推荐 -->
+      <ec-reco wx:if="{{results.length && !hasMore}}" id="reco" page-key="search" seed="{{recoSeed}}"
+        mode="scene" scene="{{scene}}" platform="{{platform !== '全部' ? platform : ''}}" category="全部" exclude-ids="{{recoExcludeIds}}" />
     </block>
     <block wx:else>
       <!-- 未搜索时：当前分类的精选列表，下方不留白 -->

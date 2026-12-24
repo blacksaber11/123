@@ -133,7 +133,7 @@ function buildStream(pageKey) {
   const profile = userProfile.get();
   const warm = userProfile.behaviorActive(hist.length, prefs.summary());
   // searchProducts 已过滤价格不划算商品（含返现后仍低于原价）
-  const all = catalog.searchProducts('', 'ec');
+  const all = catalog.searchProducts('', 'ec').filter(p => p && p.recommendable !== false);
   const ranked = rankEc(all, hist, platform);
   if (!ranked.length) return [];
   const clickedCats = {};
@@ -195,33 +195,8 @@ function buildStream(pageKey) {
     round += 1;
   }
   const shift = pageShift(pageKey);
-  let seq = [...rotate(clicked, shift), ...rotate(mixed, shift)];
-  // 所有页面底部“猜你喜欢”统一电商 + 本地生活混排（外卖 / 团购 / 闪购），点进去可直接下单
-  const localPool = [];
-  const seenLocal = new Set();
-  ['groupbuy', 'waimai', 'instant'].forEach(sc => {
-    (catalog.searchProducts('', sc) || []).forEach(p => {
-      if (!p || seenLocal.has(p.id)) return;
-      seenLocal.add(p.id);
-      localPool.push(p);
-    });
-  });
-  // 本地生活推荐同样遵守：3.5km内 → 3.5~10km，同距离圈优先平价划算（价格低到高）
-  // 每个页面使用独立偏移后再截取，保证不同页面的“猜你喜欢”商品不重复
-  const localsAll = catalog.diversifyByStore(catalog.rankByValue(catalog.dedupeOffersExact(localPool)));
-  const localShift = (shift * 53 + 997) % Math.max(1, localsAll.length);
-  const locals = rotate(localsAll, localShift).slice(0, 267);
-  if (locals.length) {
-    const out = [];
-    let li = 0;
-    for (let i = 0; i < seq.length; i++) {
-      out.push(seq[i]);
-      if ((i + 1) % 4 === 0 && li < locals.length) out.push(locals[li++]);
-    }
-    while (li < locals.length) out.push(locals[li++]);
-    seq = out;
-  }
-  return seq;
+  // 默认推荐不再混入本地生活商品：本地生活页面由 recommendContextPage 按同场景/同品类单独生成
+  return [...rotate(clicked, shift), ...rotate(mixed, shift)];
 }
 
 /**
@@ -260,7 +235,7 @@ function buildSearchStream(seed) {
   const profile = userProfile.get();
   const warm = userProfile.behaviorActive(hist.length, prefs.summary());
   // searchProducts 已过滤价格不划算商品（含返现后仍低于原价）
-  const all = catalog.searchProducts('', 'ec');
+  const all = catalog.searchProducts('', 'ec').filter(p => p && p.recommendable !== false);
   const ranked = rankEc(all, hist, platform);
   if (!ranked.length) return [];
   const clickedCats = {};
@@ -361,8 +336,208 @@ function recommendSearchPage(offset, limit, seed) {
   return out;
 }
 
+/* ===================== 按页面已展示品类生成“猜你喜欢” ===================== */
+// 本地生活场景集合（与电商完全隔离：本地生活页面推荐只补同场景/同品类本地商品，电商页面只补同品类电商商品）
+const LOCAL_RECO_SCENES = ['waimai', 'groupbuy', 'instant', 'hotel', 'ticket', 'movie', 'express', 'software', 'ride'];
+// 同属本地生活大类的兜底场景（例如酒店/门票互兜），仍不跨到电商
+const SCENE_FALLBACKS = { hotel: ['ticket'], ticket: ['hotel'] };
+function parseIdSet(v) {
+  if (!v) return null;
+  const arr = Array.isArray(v) ? v : String(v).split(',');
+  const set = new Set();
+  arr.forEach(x => { const s = String(x || '').trim(); if (s) set.add(s); });
+  return set.size ? set : null;
+}
+
+function sameScenePlatform(p, platform, scene) {
+  if (!p || !platform) return true;
+  if (scene === 'waimai' || scene === 'instant') {
+    return p.platform === platform || (catalog.waimaiPlatformKey && catalog.waimaiPlatformKey(p.platform) === catalog.waimaiPlatformKey(platform));
+  }
+  return p.platform === platform;
+}
+
+/** 场景内商品类别：外卖/闪购按外卖品类，团购/打车按商家类别，酒店按酒店/民宿，其余直接用 product.category */
+function localCategoryOf(p, scene) {
+  if (!p) return '';
+  if (scene === 'waimai' || scene === 'instant') return catalog.wmCategoryOf(p);
+  if (scene === 'groupbuy' || scene === 'ride') return catalog.merchantCategory(p, scene);
+  if (scene === 'hotel') {
+    const txt = [p.title, p.brand, p.storeName, p.hotelName, p.spec, p.category].filter(Boolean).join(' ');
+    return /民宿|公寓|客栈|青旅|小院|别墅|木屋|民舍|inn/i.test(txt) ? '民宿' : '酒店';
+  }
+  return String(p.category || '');
+}
+
+/** 取某场景下当前城市/平台可售商品（searchProducts 已做城市、价格底线过滤） */
+function scenePool(scene, platform) {
+  let list = (catalog.searchProducts('', scene) || []).filter(p => p && p.recommendable !== false && sameScenePlatform(p, platform, scene));
+  list = catalog.dedupeOffersExact(list);
+  return list;
+}
+
+/** 单场景推荐：同品类优先 → 同场景其他品类 → 同大类场景（酒店/门票），绝不跨电商 */
+function buildSceneStream(scene, platform, category, seed) {
+  const hist = reco.history();
+  const s = Number(seed) || 1;
+  const seen = new Set();
+  const out = [];
+  const push = list => {
+    (list || []).forEach(p => {
+      if (!p || seen.has(String(p.id))) return;
+      seen.add(String(p.id));
+      out.push(p);
+    });
+  };
+  if (scene === 'ec') {
+    // 电商推荐始终只展示单一平台：优先页面当前平台，否则沿用用户偏好平台（默认京东）
+    const ecPlat = platform || pickPlatform(hist);
+    const ranked = rankEc(scenePool('ec', ecPlat), hist, ecPlat);
+    const cat = String(category || '').trim();
+    if (cat && cat !== '全部') push(ranked.filter(p => String(p.category || '').trim() === cat));
+    push(ranked);
+    return out;
+  }
+  const base = catalog.diversifyByStore(catalog.sortLocalList(scenePool(scene, platform), { seed: s, hist }));
+  const cat = String(category || '').trim();
+  if (cat && cat !== '全部') push(base.filter(p => localCategoryOf(p, scene) === cat));
+  push(base);
+  (SCENE_FALLBACKS[scene] || []).forEach(fb => {
+    const fbBase = catalog.diversifyByStore(catalog.sortLocalList(scenePool(fb, platform), { seed: s, hist }));
+    push(fbBase);
+  });
+  return out;
+}
+
+/** 首页/分组推荐：按页面实际展示的分组（brand/food/fun/trip/home）取同一分类、同一平台的其他商品，品类轮询混排 */
+function buildHomeStream(platform, seed, homeCatsRaw) {
+  const hist = reco.history();
+  const s = Number(seed) || 1;
+  const keys = String(homeCatsRaw || '').split(',').map(x => x.trim()).filter(Boolean);
+  const cats = keys.length ? keys : ['brand', 'food', 'fun', 'trip'];
+  const lists = [];
+  const seenKey = new Set();
+  cats.forEach(k => {
+    if (seenKey.has(k)) return;
+    seenKey.add(k);
+    if (k === 'brand') {
+      lists.push(catalog.sortLocalList(scenePool('groupbuy', platform), { seed: s, hist }));
+      return;
+    }
+    let pool = catalog.homeFeed(k).filter(p => p && p.recommendable !== false && (!platform || p.platform === platform));
+    pool = catalog.dedupeOffersExact(pool.filter(catalog.isFairPrice));
+    lists.push(catalog.sortLocalList(pool, { seed: s, hist }));
+  });
+  const out = [];
+  const seen = new Set();
+  let guard = 0;
+  while (guard < 100000) {
+    guard += 1;
+    let took = 0;
+    for (const list of lists) {
+      while (list.length) {
+        const p = list.shift();
+        if (!p || seen.has(String(p.id))) continue;
+        seen.add(String(p.id));
+        out.push(p);
+        took += 1;
+        break;
+      }
+    }
+    if (!took) break;
+  }
+  return out;
+}
+
+/** 分组页（人气美食/休闲玩乐/周末出游/居家好物/大牌）按页面展示的同一分类补位 */
+function buildGroupStream(homeCat, platform, seed) {
+  const cat = String(homeCat || '').trim();
+  if (cat === 'home') return buildSceneStream('ec', platform, '', seed);
+  if (cat === 'brand' || !cat) return buildSceneStream('groupbuy', platform, '', seed);
+  const hist = reco.history();
+  const s = Number(seed) || 1;
+  let pool = catalog.homeFeed(cat).filter(p => p && p.recommendable !== false && (!platform || p.platform === platform));
+  pool = catalog.dedupeOffersExact(pool.filter(catalog.isFairPrice));
+  return catalog.diversifyByStore(catalog.sortLocalList(pool, { seed: s, hist }));
+}
+
+function contextStream(opts) {
+  const o = opts || {};
+  const mode = String(o.mode || '');
+  const scene = String(o.scene || '').trim();
+  const platform = String(o.platform || '').trim();
+  const category = String(o.category || '').trim();
+  const homeCat = String(o.homeCat || '').trim();
+  const seed = Number(o.seed) || 1;
+  if (mode === 'home') return buildHomeStream(platform, seed, o.homeCats);
+  if (mode === 'group') return buildGroupStream(homeCat, platform, seed);
+  if ((mode === 'scene' || mode === 'product') && scene) return buildSceneStream(scene, platform, category, seed);
+  return buildStream(o.pageKey || 'page');
+}
+
+// 推荐流构建成本较高：同上下文/同目录版本/同行为深度复用结果，最多缓存 6 份；excludeIds 在缓存后过滤
+const ctxStreamCache = new Map();
+function cachedContextStream(opts) {
+  const o = opts || {};
+  let profileStamp = '';
+  try {
+    const st = catalog.getState();
+    const prof = userProfile.get();
+    profileStamp = `${(st && st.updatedAt) || 0}|${reco.history().length}|${(prof && prof.updatedAt) || 0}`;
+  } catch (e) { profileStamp = ''; }
+  const key = [o.mode || '', o.scene || '', o.platform || '', o.category || '', o.homeCat || '', o.homeCats || '', Number(o.seed) || 1, profileStamp].join('|');
+  if (ctxStreamCache.has(key)) return ctxStreamCache.get(key);
+  const stream = contextStream(o);
+  if (ctxStreamCache.size >= 6) {
+    const first = ctxStreamCache.keys().next().value;
+    ctxStreamCache.delete(first);
+  }
+  ctxStreamCache.set(key, stream);
+  return stream;
+}
+
+/**
+ * 按页面上下文分页取“猜你喜欢”：
+ * - mode=scene/product：同场景同平台、同品类优先（本地生活只补本地生活，电商只补同平台/同品类电商）
+ * - mode=home：首页展示的本地生活品类
+ * - mode=group：分组页同一首页分类
+ * - 未指定 mode：电商推荐（仅电商商品，不混入本地生活）
+ */
+function recommendContextPage(opts, offset, limit) {
+  const o = opts || {};
+  const n = Math.max(1, Number(limit) || 8);
+  let seq = cachedContextStream(o);
+  if (!seq || !seq.length) return [];
+  const exclude = parseIdSet(o.excludeIds);
+  if (o.excludeId) {
+    if (!exclude) exclude = new Set();
+    exclude.add(String(o.excludeId));
+  }
+  if (exclude && exclude.size) seq = seq.filter(p => p && !exclude.has(String(p.id)));
+  const total = seq.length;
+  if (!total) return [];
+  // 不整体旋转推荐流：必须保持「同品类优先 → 同场景其他 → 同大类兜底」的顺序，只按 offset 顺次分页
+  const rawOffset = Math.max(0, Number(offset) || 0);
+  const cycle = Math.floor(rawOffset / total);
+  const start = ((rawOffset % total) + cycle * 3) % total;
+  const out = [];
+  const seen = new Set();
+  for (let k = 0; k < n && out.length < total; k++) {
+    const item = seq[(start + k) % total];
+    if (seen.has(String(item.id))) continue;
+    seen.add(String(item.id));
+    out.push(item);
+  }
+  return out;
+}
+
 function recommend(limit) {
   return recommendPage('mine', 0, limit);
 }
 
-module.exports = { recommend, recommendPage, recommendSearchPage, buildStream, buildSearchStream, rankEc, pickPlatform, categoryTier, classifyCat, DAILY_CATS, SNACK_CATS, HOME_CATS, APPAREL_CATS };
+module.exports = {
+  recommend, recommendPage, recommendSearchPage, recommendContextPage,
+  buildStream, buildSearchStream, buildSceneStream, buildHomeStream, buildGroupStream,
+  rankEc, pickPlatform, categoryTier, classifyCat, localCategoryOf,
+  DAILY_CATS, SNACK_CATS, HOME_CATS, APPAREL_CATS, LOCAL_RECO_SCENES
+};

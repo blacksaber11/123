@@ -167,6 +167,7 @@ Page({
     idleTotal: 0,
     // 全部结果展示后：底部“猜你喜欢”的轮换起点
     recoSeed: 0,
+    recoExcludeIds: '',
     fuzzyHint: '',
     nearbyList: [],
     nearbyTitle: '',
@@ -440,12 +441,16 @@ Page({
       nearbyTitle = nb.title;
       nearbySub = nb.sub;
     }
+    // 底部猜你喜欢排除已展示商品：只补当前分类/品类的其他商品
+    const recoEx = views.slice(0, 60).map(v => v.id).filter(Boolean);
+    if (!views.length) (nearbyList || []).slice(0, 60).forEach(v => { if (v && v.id) recoEx.push(String(v.id)); });
     this.setData({
       results: views,
       resultTotal: Math.max(Number(this._total) || 0, views.length),
       hasMore: !!this._hasMore,
       fuzzyHint: this._fuzzy ? '已为你智能匹配相关结果（支持错别字纠正、拼音首字母和同义词）' : '',
-      nearbyList, nearbyTitle, nearbySub
+      nearbyList, nearbyTitle, nearbySub,
+      recoExcludeIds: recoEx.join(',')
     });
   },
   _clearLiveRefresh() {

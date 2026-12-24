@@ -210,6 +210,43 @@ async function requestJson({ url, method = 'POST', headers = {}, body, fetchImpl
   }
 }
 
+/** 解析淘口令接口（taobao.tbk.tpwd.create）返回的 model，得到口令与短链 */
+function parseTaobaoTpwdResult(tpwdJson) {
+  const tpwdResp = (tpwdJson && tpwdJson.tbk_tpwd_create_response) || {};
+  const data = tpwdResp.data || {};
+  const model = data.model;
+  let modelStr = '';
+  let tpwd = '';
+  let parsed = null;
+  // 淘口令接口返回的 model 可能是 JSON 字符串（含 tpwd / short_url），兼容解析
+  if (typeof model === 'string') {
+    modelStr = model.trim();
+    try {
+      const o = JSON.parse(modelStr);
+      if (o && typeof o === 'object') parsed = o;
+    } catch (e) { parsed = null; }
+  } else if (model && typeof model === 'object') {
+    parsed = model;
+  }
+  if (parsed) {
+    tpwd = pickText(parsed.password_simple, parsed.tpwd, parsed.tao_words);
+    modelStr = pickText(parsed.tpwd, parsed.tao_words, modelStr);
+  }
+  tpwd = pickText(tpwd, data.password_simple, data.tpwd);
+  if (!tpwd && modelStr) {
+    const m = /[￥¥$€₤][^￥¥$€₤]{5,}[￥¥$€₤]/.exec(modelStr);
+    if (m) tpwd = m[0];
+  }
+  const copyText = pickText(tpwd, modelStr);
+  if (!copyText) throw new Error('淘宝联盟淘口令生成未返回 tpwd');
+  let shortUrl = parsed ? pickText(parsed.short_url, parsed.url, parsed.mobile_url) : '';
+  if (!shortUrl && modelStr) {
+    const m = /https?:\/\/[^\s]+/.exec(modelStr);
+    if (m) shortUrl = m[0];
+  }
+  return { tpwd: copyText, password: tpwd, shortUrl };
+}
+
 /** 文本兜底识别统一状态（数字状态表未命中时使用） */
 function mapStatusByText(text) {
   const t = String(text || '');
@@ -539,6 +576,39 @@ const ADAPTERS = {
         };
       }
       return { linkMode: 'h5', weAppInfo: null, targetAppId: '', url: link, h5: link, deeplink: '', raw: res.raw };
+    },
+    // 直连活动转链：按美团官方活动物料ID（actId）生成带 sid 的活动入口；
+    // 同时请求 H5/小程序/deeplink/团口令，按物料实际支持的类型择优返回（如外卖投流活动仅支持 deeplink + 团口令）
+    async generateActivityLink({ config, actId, clickToken, endpoint, fetchImpl, timeoutMs }) {
+      const id = clip(actId, 80);
+      if (!/^\d+$/.test(id)) throw new Error('缺少美团官方活动物料ID（actId）');
+      const sid = clip(clickToken || config.sid || '', 64);
+      if (!sid) throw new Error('美团联盟 sid 未配置，无法生成归因链接');
+      const res = await meituanClient.getReferralLink({
+        config, actId: id, sid, linkType: 4, linkTypeList: [1, 3, 4, 5], endpoint, fetchImpl, timeoutMs
+      });
+      const map = (res && res.referralLinkMap) || {};
+      const pick = (k) => {
+        const v = map[String(k)];
+        return typeof v === 'string' && v.trim() && !/不支持/.test(v) ? v.trim() : '';
+      };
+      let miniPath = pick(4);
+      const h5 = /^https?:\/\//i.test(pick(1)) ? pick(1) : '';
+      const deep = pick(3);
+      const rawTkl = pick(5);
+      const tkl = rawTkl && !/^https?:\/\//i.test(rawTkl) ? rawTkl : '';
+      // 物料不支持小程序路径时，用 deeplink 里的 inner_url 拼装美团小程序内置 webview 路径（仍带本次 sid 的点击令牌）
+      if (!miniPath && /^[a-z][a-z0-9+.-]*:\/\//i.test(deep)) {
+        const m = /[?&]inner_url=([^&]+)/i.exec(deep);
+        let inner = '';
+        try { inner = m ? decodeURIComponent(m[1]) : ''; } catch (e) { inner = ''; }
+        if (/^https?:\/\//i.test(inner)) miniPath = `index/pages/h5/h5?weburl=${encodeURIComponent(inner)}`;
+      }
+      if (!miniPath && !h5 && !tkl) throw new Error('美团联盟未返回可用的活动推广链接');
+      return {
+        linkMode: miniPath ? 'mini_program' : (h5 ? 'h5' : 'copy_code'),
+        miniPath, h5, deeplink: deep, tpwd: tkl, actId: id, linkType: res.linkType, raw: res.raw
+      };
     }
   },
 
@@ -719,40 +789,62 @@ const ADAPTERS = {
       }
       // 2) 用带推广位的长链生成淘口令（返回 model 为分享文案，含口令与 m.tb.cn 短链）
       const tpwdJson = await signAndPost('taobao.tbk.tpwd.create', { url: clickUrl, text: clip(product && product.title, 40) || '商品优惠' });
-      const tpwdResp = tpwdJson.tbk_tpwd_create_response || {};
-      const data = tpwdResp.data || {};
-      const model = data.model;
-      let modelStr = '';
-      let tpwd = '';
-      let parsed = null;
-      // 淘口令接口返回的 model 可能是 JSON 字符串（含 tpwd / short_url），兼容解析
-      if (typeof model === 'string') {
-        modelStr = model.trim();
-        try {
-          const o = JSON.parse(modelStr);
-          if (o && typeof o === 'object') parsed = o;
-        } catch (e) { parsed = null; }
-      } else if (model && typeof model === 'object') {
-        parsed = model;
-      }
-      if (parsed) {
-        tpwd = pickText(parsed.password_simple, parsed.tpwd, parsed.tao_words);
-        modelStr = pickText(parsed.tpwd, parsed.tao_words, modelStr);
-      }
-      tpwd = pickText(tpwd, data.password_simple, data.tpwd);
-      if (!tpwd && modelStr) {
-        const m = /[￥¥$€₤][^￥¥$€₤]{5,}[￥¥$€₤]/.exec(modelStr);
-        if (m) tpwd = m[0];
-      }
-      const copyText = pickText(tpwd, modelStr);
-      if (!copyText) throw new Error('淘宝联盟淘口令生成未返回 tpwd');
-      let shortUrl = parsed ? pickText(parsed.short_url, parsed.url, parsed.mobile_url) : '';
-      if (!shortUrl && modelStr) {
-        const m = /https?:\/\/[^\s]+/.exec(modelStr);
-        if (m) shortUrl = m[0];
-      }
+      const { tpwd, password, shortUrl } = parseTaobaoTpwdResult(tpwdJson);
       const url = shortUrl || clickUrl;
-      return { linkMode: 'copy_code', tpwd: copyText, copyCode: copyText, password: tpwd, url, h5: url, clickUrl, deeplink: '', raw: { ...rawUsed, tpwd: tpwdJson } };
+      return { linkMode: 'copy_code', tpwd, copyCode: tpwd, password, url, h5: url, clickUrl, deeplink: '', raw: { ...rawUsed, tpwd: tpwdJson } };
+    },
+    // 直连活动转链：taobao.tbk.activity.info.get（官方活动转链，不需要授权）；
+    // 活动会场ID 来自淘宝客后台「我要推广-活动推广」（activity_material_id）
+    async generateActivityLink({ config, activityMaterialId, clickToken, title, endpoint, fetchImpl, timeoutMs }) {
+      const materialId = clip(activityMaterialId, 80);
+      if (!materialId) throw new Error('缺少淘宝官方活动会场ID（activity_material_id）');
+      const adzoneId = clip(config.adzoneId, 40);
+      if (!adzoneId) throw new Error('淘宝联盟 adzoneId 未配置，无法生成活动推广链接');
+      const base = { app_key: config.appKey, timestamp: fmtTopTime(Date.now()), format: 'json', v: '2.0', sign_method: 'md5' };
+      const signAndPost = async (method, extra) => {
+        const params = { method, ...base, ...extra };
+        params.sign = md5Hex(`${config.appSecret}${sortedConcat(params, ['sign'])}${config.appSecret}`).toUpperCase();
+        const json = await requestJson({
+          url: endpoint || this.endpoint,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(params).toString(),
+          fetchImpl, timeoutMs
+        });
+        if (json.error_response) {
+          const er = json.error_response;
+          throw new Error(`淘宝接口错误：${er.sub_msg || er.msg || er.code}`);
+        }
+        return json;
+      };
+      const token = clip(clickToken, 64);
+      const req = { activity_material_id: materialId, adzone_id: adzoneId };
+      if (token) req.union_id = token.replace(/[^a-zA-Z0-9]/g, '').slice(-12); // 自定义渠道码（≤12位英文数字）
+      const json = await signAndPost('taobao.tbk.activity.info.get', req);
+      const data = (json.tbk_activity_info_get_response && json.tbk_activity_info_get_response.data) || {};
+      let clickUrl = pickText(data.click_url, data.short_click_url);
+      if (!/^https?:\/\//i.test(clickUrl)) throw new Error('淘宝联盟未返回活动推广链接（请确认活动会场ID有效且活动未下线）');
+      // 本次点击归因码注入推广链接（淘宝客订单接口回传 external_id / sub_pid）
+      if (token) {
+        try {
+          const u = new URL(clickUrl);
+          if (!u.searchParams.get('external_id')) u.searchParams.set('external_id', token);
+          if (!u.searchParams.get('sub_pid')) u.searchParams.set('sub_pid', token);
+          clickUrl = u.toString();
+        } catch (e) {
+          const sep = clickUrl.indexOf('?') >= 0 ? '&' : '?';
+          clickUrl = clickUrl + sep + 'external_id=' + encodeURIComponent(token) + '&sub_pid=' + encodeURIComponent(token);
+        }
+      }
+      // 生成淘口令（微信内复制后打开淘宝 App 直达活动会场）
+      const tpwdJson = await signAndPost('taobao.tbk.tpwd.create', { url: clickUrl, text: clip(title, 40) || '官方活动' });
+      const { tpwd, password, shortUrl } = parseTaobaoTpwdResult(tpwdJson);
+      const url = shortUrl || clickUrl;
+      return {
+        linkMode: 'copy_code', tpwd, copyCode: tpwd, password, url, h5: url, clickUrl,
+        wxMiniPath: pickText(data.wx_miniprogram_path), pageName: pickText(data.page_name),
+        activityMaterialId: materialId, raw: { activity: json, tpwd: tpwdJson }
+      };
     },
     productPlatform: '淘宝',
     productScene: 'ec',
@@ -1046,11 +1138,10 @@ const ADAPTERS = {
         raw
       };
     },
-    async generateLink({ config, product, clickToken, promoterId, endpoint, fetchImpl, timeoutMs }) {
-      const skuId = clip(product && (product.platformItemId || product.itemId || product.externalId), 80);
-      if (!/^\d{5,}$/.test(skuId)) throw new Error('商品缺少京东 SKU ID（请在商品管理填写 platformItemId）');
+    // 京东推广链接（商品/活动通用）：materialId 支持商品链接与官方活动链接（activity.query 返回的 urlM）
+    async generatePromotionLink({ config, materialId, clickToken, promoterId, endpoint, fetchImpl, timeoutMs }) {
       const promotionCodeReq = {
-        materialId: `https://item.jd.com/${skuId}.html`,
+        materialId,
         // 优先写入本次点击归因码，订单回调 subUnionId 时可按 clickToken 精确归因
         subUnionId: clip(clickToken || promoterId || config.subUnionId || '', 64)
       };
@@ -1101,6 +1192,19 @@ const ADAPTERS = {
       const url = pickText(data && data.clickURL, data && data.clickUrl, data && data.shortURL, data && data.shortUrl);
       if (!url) throw new Error('京东未返回可用推广链接（请检查 unionId 与推广位配置）');
       return { linkMode: 'h5', url, h5: url, deeplink: '', raw: json };
+    },
+    async generateLink({ config, product, clickToken, promoterId, endpoint, fetchImpl, timeoutMs }) {
+      const skuId = clip(product && (product.platformItemId || product.itemId || product.externalId), 80);
+      if (!/^\d{5,}$/.test(skuId)) throw new Error('商品缺少京东 SKU ID（请在商品管理填写 platformItemId）');
+      return this.generatePromotionLink({
+        config, materialId: `https://item.jd.com/${skuId}.html`, clickToken, promoterId, endpoint, fetchImpl, timeoutMs
+      });
+    },
+    // 直连活动转链：把官方活动链接（materialId，如 jd.union.open.activity.query 返回的 urlM）转成带 subUnionId 归因的推广链接
+    async generateActivityLink({ config, materialId, clickToken, promoterId, endpoint, fetchImpl, timeoutMs }) {
+      const actUrl = clip(materialId, 600);
+      if (!/^https?:\/\//i.test(actUrl)) throw new Error('缺少京东官方活动链接（materialId）');
+      return this.generatePromotionLink({ config, materialId: actUrl, clickToken, promoterId, endpoint, fetchImpl, timeoutMs });
     },
     productPlatform: '京东',
     productScene: 'ec',
@@ -1647,6 +1751,20 @@ async function generateChannelLink(key, opts = {}) {
   return adapter.generateLink.call(adapter, { ...opts, config, endpoint });
 }
 
+/** 指定活动转链：调用官方联盟活动转链接口（美团 actId / 淘宝活动会场ID / 京东活动链接）生成带归因的活动链接 */
+async function generateChannelActivityLink(key, opts = {}) {
+  const adapter = getAdapter(key);
+  if (!adapter || typeof adapter.generateActivityLink !== 'function') {
+    throw new Error(`渠道 ${key} 未内置活动转链适配器`);
+  }
+  const config = opts.config || {};
+  const required = (adapter.requiredFields || []).filter((f) => key !== 'meituan' || f !== 'sid');
+  const missing = required.filter((f) => !(config[f] || config[f] === 0));
+  if (missing.length) throw new Error(`渠道 ${key} 缺少必要配置：${missing.join('、')}`);
+  const endpoint = opts.endpoint || resolveEndpoint(adapter, config);
+  return adapter.generateActivityLink.call(adapter, { ...opts, config, endpoint });
+}
+
 /** 指定商品实时查询：按平台商品 ID 调用官方商品查询接口（需对应联盟权限，未开通时抛 permission 错误） */
 async function fetchChannelProductByItemId(key, opts = {}) {
   const adapter = getAdapter(key);
@@ -1675,5 +1793,6 @@ module.exports = {
   mapStatusByText,
   testAdapterConnection,
   generateChannelLink,
+  generateChannelActivityLink,
   fetchChannelProductByItemId
 };

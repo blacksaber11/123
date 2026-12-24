@@ -7,6 +7,7 @@ const jutuike = require('../integrations/jutuike');
 const { isPublicChannelBlocked, isHiddenProduct, isHiddenActivity } = require('../domain/channels');
 const highValue = require('../domain/highValue');
 const featureChannels = require('./featureChannels');
+const directActivities = require('./directActivities');
 
 const FEATURE_BY_SCENE = {
   ec: 'ec', waimai: 'waimai', groupbuy: 'groupbuy', instant: 'instant',
@@ -162,7 +163,13 @@ async function ensureActivityProduct(storeOrTx, activity, opts = {}) {
   const num = Number(rawId);
   const isJu = Number.isFinite(num) && num > 0;
   const activityId = String((activity && activity.id) || '').trim();
-  const id = isJu ? activityProductId(num) : `activity_${activityId.replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 40) || 'unknown'}`;
+  // 直连活动使用独立商品记录（channelKey=直连渠道），避免与聚合渠道活动商品混用导致渠道隔离校验失败
+  const directChannelKey = String(opts.channelKey || '').trim();
+  const directActId = String(opts.directActId || (activity && activity.directActId) || '').trim();
+  const directKey = String(directActId || activityId || rawId || 'unknown').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 40);
+  const id = directChannelKey
+    ? `direct_${directChannelKey}_${directKey}`
+    : (isJu ? activityProductId(num) : `activity_${activityId.replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 40) || 'unknown'}`);
   const existing = await storeOrTx.get('products', id);
   if (existing) {
     if (existing.status === 'active') return existing;
@@ -184,7 +191,7 @@ async function ensureActivityProduct(storeOrTx, activity, opts = {}) {
   const scene = (activity && activity.scene) || mapScene({ act_name: opts.actName || title });
   const priceCents = Math.max(0, Number(opts.priceCents) || 0);
   const commissionCents = Math.max(0, Number(opts.commissionCents) || 0);
-  let channelKey = isJu ? 'jutuike' : (activity && activity.channelKey) || channelKeyForPlatform(activity && activity.platform, scene) || 'jutuike';
+  let channelKey = directChannelKey || (isJu ? 'jutuike' : (activity && activity.channelKey) || channelKeyForPlatform(activity && activity.platform, scene) || 'jutuike');
   // 订单回传/下单要求渠道可结算：活动若挂未接入渠道则归到已接通的聚推客聚合渠道
   const ch = await storeOrTx.get('channels', channelKey);
   if (!ch || ch.status !== 'connected' || ch.guideOnly) channelKey = 'jutuike';
@@ -198,9 +205,13 @@ async function ensureActivityProduct(storeOrTx, activity, opts = {}) {
     priceCents, origPriceCents: priceCents, couponCents: 0,
     cGrossCents: commissionCents, feeRateBps: 0, netCCents: commissionCents,
     emoji: '', tags: [platformLabel], category: (activity && activity.category) || '',
-    status: 'active', pending: false, synthetic: true, spuKey: isJu ? `JUKE-${num}` : `ACT-${activityId}`.slice(0, 60),
+    status: 'active', pending: false, synthetic: true, spuKey: directChannelKey ? `ACT-${activityId}`.slice(0, 60) : (isJu ? `JUKE-${num}` : `ACT-${activityId}`.slice(0, 60)),
     sortWeight: -100, createdAt: now, updatedAt: now
   };
+  if (directChannelKey) {
+    doc.directChannelKey = directChannelKey;
+    if (directActId) doc.directActId = directActId;
+  }
   if (isJu) doc.actId = num;
   else doc.activityId = activityId;
   try {
@@ -220,6 +231,133 @@ async function ensureSlot(tx, user, slotId, channelKey) {
       ownerId: slotId === 'slot_platform' ? null : user.id, param: `p_${user.id.slice(-8)}`, status: 'active', createdAt: Date.now()
     });
   }
+}
+
+/**
+ * 直连活动转链（美团/淘宝/京东官方联盟）：按官方活动物料生成带本次 sid/clickToken 的活动入口并落点击日志，
+ * 订单由对应直连渠道订单接口按 sid / subUnionId / external_id 回传归因。
+ * 失败时抛错，由调用方回退聚推客聚合转链。
+ */
+async function createDirectActivityLink({ ctx, user, activity, platformLabel, channel, target, promoterId, slotId, referred, meta, input }) {
+  const { store } = ctx;
+  const adapters = require('../integrations/channelAdapters');
+  const deeplink = require('./deeplink');
+  const cfg = deeplink.decryptChannelConfig(ctx, channel);
+  const channelKey = target.channelKey;
+  const sid = 'd' + crypto.randomBytes(11).toString('hex');
+  let upstream;
+  if (channelKey === 'meituan') {
+    upstream = await adapters.generateChannelActivityLink('meituan', {
+      config: { ...cfg, appKey: cfg.appKey || cfg.appkey, secret: cfg.secret || cfg.appSecret },
+      actId: target.actId, clickToken: sid,
+      fetchImpl: ctx.fetchImpl, timeoutMs: ctx.channelTimeoutMs, endpoint: ctx.meituanBaseUrl
+    });
+  } else if (channelKey === 'taobao') {
+    upstream = await adapters.generateChannelActivityLink('taobao', {
+      config: cfg, activityMaterialId: target.actId || target.url, clickToken: sid, title: activity.title,
+      fetchImpl: ctx.fetchImpl, timeoutMs: ctx.channelTimeoutMs
+    });
+  } else if (channelKey === 'jd') {
+    upstream = await adapters.generateChannelActivityLink('jd', {
+      config: cfg, materialId: target.url || target.actId, clickToken: sid,
+      fetchImpl: ctx.fetchImpl, timeoutMs: ctx.channelTimeoutMs
+    });
+  } else {
+    throw new Error(`直连活动渠道不支持：${channelKey}`);
+  }
+
+  const cleanTitle = highValue.cleanActivityText(activity.title) || '优惠活动';
+  const tkl = String((upstream && (upstream.tpwd || upstream.copyCode)) || '').trim().slice(0, 400);
+  let linkMode = 'h5';
+  let actionType = 'h5';
+  let actionLabel = '打开活动链接';
+  let copyLabel = '复制活动链接';
+  let copyCode = '';
+  let url = '';
+  let h5 = '';
+  let mini = null;
+  let note = '';
+  if (channelKey === 'meituan') {
+    const mp = deeplink.normalizeMiniPath((upstream && upstream.miniPath) || '');
+    const h5Url = (upstream && upstream.h5) || '';
+    url = h5Url; h5 = h5Url;
+    if (mp && deeplink.isAllowedTargetAppId(deeplink.MEITUAN_MINI_APP_ID)) {
+      linkMode = 'mini_program';
+      actionType = 'direct';
+      actionLabel = '去美团小程序打开活动';
+      mini = { appId: deeplink.MEITUAN_MINI_APP_ID, path: mp, source: 'meituan_direct' };
+      copyCode = tkl || h5Url;
+      copyLabel = tkl ? '复制美团口令' : (h5Url ? '复制活动链接' : '');
+      note = '已通过美团联盟直连生成专属活动入口，将直接打开美团小程序活动页，成交后订单自动同步';
+    } else if (/^https?:\/\//i.test(h5Url)) {
+      copyCode = h5Url;
+      note = '已通过美团联盟直连生成专属活动链接，点击打开或复制到微信内打开';
+    } else {
+      linkMode = 'copy_code'; actionType = 'copy_code';
+      copyCode = tkl;
+      copyLabel = '复制美团口令';
+      actionLabel = '复制口令去美团下单';
+      note = '复制美团口令后打开美团 App 会自动打开活动，领券下单即可';
+    }
+  } else if (channelKey === 'taobao') {
+    const h5Url = (upstream && (upstream.h5 || upstream.url)) || '';
+    url = h5Url; h5 = h5Url;
+    if (tkl) {
+      linkMode = 'copy_code'; actionType = 'copy_code';
+      copyLabel = '复制淘口令';
+      actionLabel = `复制淘口令去${platformLabel}下单`;
+      copyCode = tkl;
+      note = '已通过淘宝联盟直连生成活动会场口令，复制淘口令后打开淘宝 App 会自动打开活动，领券下单即可';
+    } else if (/^https?:\/\//i.test(h5Url)) {
+      copyCode = h5Url;
+      note = '已通过淘宝联盟直连生成活动会场链接，点击打开或复制到淘宝打开';
+    } else {
+      throw new Error('淘宝联盟未返回可用的活动入口');
+    }
+  } else {
+    const h5Url = (upstream && (upstream.url || upstream.h5)) || '';
+    if (!/^https?:\/\//i.test(h5Url)) throw new Error('京东联盟未返回可用的活动链接');
+    url = h5Url; h5 = h5Url;
+    copyCode = h5Url;
+    note = '已通过京东联盟直连生成专属活动链接，点击打开或复制到京东打开';
+  }
+
+  const directActId = String(target.actId || '').trim();
+  const numericActId = /^\d+$/.test(directActId) ? Number(directActId) : null;
+  const product = await store.transaction(async (tx) =>
+    ensureActivityProduct(tx, Object.assign({}, activity, { channelKey }), { channelKey, directActId: directActId || target.url || '' })
+  );
+  const now = Date.now();
+  await store.transaction(async (tx) => {
+    await tx.insert('click_logs', sid, {
+      clickToken: sid, sid, userId: user.id, promoterId, slotId, shareOnly: false,
+      channelKey, productId: product.id, activityId: activity.id, actId: numericActId,
+      directActId: directActId || target.url || null,
+      platform: platformLabel, linkUrl: h5 || null, referred,
+      linkMode, targetAppId: mini ? mini.appId : null, miniPath: mini ? (mini.path || '') : null,
+      copyCode: copyCode || null, source: `${channelKey}_activity_direct`, directSource: target.source || '',
+      createdAt: now, ip: meta.ip || null, deviceId: meta.deviceId || null
+    });
+  });
+  const ownShare = user.opened && promoterId === user.id;
+  return {
+    ok: true, activityId: activity.id, actId: numericActId, sid, clickToken: sid,
+    linkMode, actionType, actionLabel, copyLabel,
+    copyCode, copyText: copyCode, exclusiveCode: '', entryUrl: '',
+    exact: false, generic: false,
+    targetAppId: mini ? mini.appId : null,
+    miniPath: mini ? (mini.path || '') : '',
+    miniProgram: mini,
+    url, h5, longUrl: h5, weAppInfo: null, miniCode: '',
+    title: cleanTitle, shareText: `${cleanTitle} · ${platformLabel}专享活动，点击查看`,
+    platform: platformLabel, city: String(input.city || '').trim().slice(0, 30),
+    cityAdaptation: input.city ? '活动链接由官方联盟直连实时返回；当前接口不修改坐标或拼接城市参数，若活动不支持该城市，请按活动页展示为准。' : '',
+    source: `${channelKey}_activity_direct`,
+    directSource: target.source || '',
+    note,
+    sharePath: ownShare ? `/activity/${encodeURIComponent(activity.id)}?ct=${sid}` : null,
+    shareMiniPath: ownShare ? `/pages/activity/activity?id=${encodeURIComponent(activity.id)}&ct=${sid}` : null
+  };
 }
 
 /**
@@ -323,6 +461,28 @@ async function createActivityLinkCore(ctx, user, activityId, input = {}, meta = 
       title: cleanTitle, shareText, platform: platformLabel,
       note: '好友通过分享路径进入后下单，成交订单计入分享人'
     };
+  }
+
+  // 能直连的官方活动优先直连（美团/淘宝/京东官方联盟转链），聚推客仅作兜底
+  const directTarget = directActivities.resolveDirectActivityTarget(activity);
+  if (directTarget) {
+    const directChannel = directTarget.channelKey === channelKey ? channel : ((await store.get('channels', directTarget.channelKey)) || null);
+    if (directChannel && directChannel.status === 'connected' && !directChannel.guideOnly) {
+      try {
+        return await createDirectActivityLink({
+          ctx, user, activity, platformLabel, channel: directChannel, target: directTarget,
+          promoterId, slotId, referred, meta, input
+        });
+      } catch (e) {
+        // 官方活动下架/接口异常/权限未开通：自动回退聚推客聚合转链，避免用户无法打开活动
+        if (!actId) throw e;
+        console.warn(JSON.stringify({
+          level: 'warn', msg: 'activity direct link fallback', activityId: activity.id,
+          channelKey: directTarget.channelKey, directActId: directTarget.actId || directTarget.url || '',
+          reason: String((e && e.message) || e).slice(0, 200)
+        }));
+      }
+    }
   }
 
   // 聚推客活动：真实上游转链 + sid 归因
@@ -519,6 +679,14 @@ async function createActivityLinkCore(ctx, user, activityId, input = {}, meta = 
       } else if (urlForOpen) {
         applyH5Fallback();
       }
+    }
+
+    // 美团霸王餐 / 试吃官 / 赏金红包等部分聚推客活动，上游转链本身不携带本平台 sid（仅按活动/账号归因），
+    // 在活动提示中明确告知用户需在打开的美团小程序内直接下单，避免退出后到美团 App 下单导致跟单失效
+    let linkCarriesSid = false;
+    try { linkCarriesSid = JSON.stringify({ h5, longUrl, appId: link.app_id || link.appId || '', weAppInfo: weAppInfo || null, tkl: tkl || '', miniCode: miniCode || '' }).includes(sid); } catch (e) { linkCarriesSid = false; }
+    if (!linkCarriesSid && /美团/.test(displayPlatform)) {
+      note = `${note}；该活动上游链接不带单次归因 sid，请在打开的美团小程序内直接完成下单（退出后改到美团 App 下单可能无法跟踪订单，订单回传也可能延迟）`;
     }
 
     await store.transaction(async (tx) => {
@@ -938,6 +1106,13 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
   if (!product) product = await ensureSampleProduct(store, productId);
   if (!product || product.status === 'deleted' || isPublicChannelBlocked(product.channelKey) || isHiddenProduct(product)) throw notFound('商品不存在');
   if (product.status !== 'active') throw badRequest('商品已下架');
+  // 同款直连优先：转链前若存在同平台已接通直连渠道的同款在架商品，直接改用直连商品转链（聚推客仅作兜底）
+  try {
+    const channelPriority = require('./channelPriority');
+    const chList = await store.list('channels');
+    const preferred = await channelPriority.findPreferredProduct(ctx, product, channelPriority.buildChannelMap(chList));
+    if (preferred && preferred.id !== product.id && preferred.status === 'active') product = preferred;
+  } catch (e) { /* 查询失败时保持原商品链路 */ }
   const deeplink = require('./deeplink');
   const promoters = require('./promoters');
   const isWaimai = product.scene === 'waimai';
@@ -976,10 +1151,9 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
     // 仅当存在真实平台商品 ID（纯数字）时才具备直连条件；聚推客编码 goodsId 不具备直连能力
     const rawDirectId = String(product.itemId || (isJd ? product.platformItemId : '') || '').trim();
     const numericItemId = /^\d{6,}$/.test(rawDirectId) ? rawDirectId : '';
-    // 功能渠道配置：电商可选 auto（直连优先）/ jutuike（强制聚合）/ jd / taobao（只对对应平台直连优先）
-    let ecPref = 'auto';
-    try { ecPref = (await featureChannels.ruleFor(ctx, 'ec')).channelKey || 'auto'; } catch (e) { ecPref = 'auto'; }
-    const allowDirect = ecPref === 'auto' || ecPref === (isTb ? 'taobao' : 'jd');
+    // 直连优先强约束：只要对应平台直连渠道已接通且具备真实平台商品 ID，就必须走直连转链，
+    // 聚推客聚合仅作为直连不可用/失败时的兜底，不再允许被功能渠道配置改派到聚合
+    const allowDirect = true;
     if ((isTb || isJd) && numericItemId && allowDirect) {
       const directKey = isTb ? 'taobao' : 'jd';
       const directCh = await store.get('channels', directKey);

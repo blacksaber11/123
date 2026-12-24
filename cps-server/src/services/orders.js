@@ -21,9 +21,9 @@ function makeOrderNo(now) {
   return `CPS${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${String(now % 100000).padStart(5, '0')}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 }
 
-async function createDeadLetter(storeOrTx, { queue, refId, payload, error }) {
+async function createDeadLetter(storeOrTx, { queue, refId, payload, error, channelKey }) {
   await storeOrTx.insert('dead_letters', newId('dlq'), {
-    queue, refId: refId || null, payload: payload || null, error: String(error || '').slice(0, 500),
+    queue, channelKey: channelKey || null, refId: refId || null, payload: payload || null, error: String(error || '').slice(0, 500),
     retries: 0, status: 'pending', nextRetryAt: Date.now() + 60 * 1000, createdAt: Date.now(), updatedAt: Date.now()
   });
 }
@@ -184,6 +184,8 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
         scene: product.scene, payAmountCents: product.priceCents, couponCents: product.couponCents || 0,
         savedCents: Math.max(0, (product.origPriceCents || product.priceCents) - product.priceCents),
         cGrossCents: net.cGrossCents, feeRateBps: net.feeRateBps, otherDeductCents: net.otherDeductCents, netCCents: net.netCCents,
+        // 佣金来源：下单初始值来自商品页预估（estimated），渠道订单回传/同步带真实佣金后改为 actual
+        commissionSource: 'estimated',
         status: STATUS.PAID, upstreamStatus: 'PAID',
         rebateExcluded: !!exclusion.excluded, rebateExcludeReason: exclusion.reason || null, rebateExcludeLabel: exclusion.label || '',
         requiresVerify: !!product.groupbuy, couponCode: product.groupbuy ? `GB${crypto.randomBytes(5).toString('hex').toUpperCase()}` : null,
@@ -214,7 +216,6 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
       } catch {}
       const idemPatch = { status: 'done', response: null, updatedAt: Date.now() };
       await tx.update('idempotency_keys', idemId, idemPatch);
-      void audit;
       const response = { order: userOrderView(order, buyer), orderId: order.id, orderNo: order.orderNo };
       await tx.update('idempotency_keys', idemId, { response });
       return response;
@@ -307,21 +308,34 @@ async function applyActualCommission(ctx, orderId, fields = {}, opts = {}) {
     if (same) return { ok: true, changed: false, netCCents: next.netCCents };
     const source = String(opts.source || 'channel').slice(0, 60);
     const ref = opts.ref ? String(opts.ref).slice(0, 120) : null;
+    // 渠道真实佣金（actual）与按实付金额估算（estimated）严格区分：estimated 不改变最终入账依据
+    const commissionSource = opts.estimated === true ? 'estimated' : 'actual';
+    let reviveZeroCompleted = false;
     if (['credited', 'completed', 'refunded', 'reversed'].includes(order.status)) {
-      if (['credited', 'completed'].includes(order.status)) {
-        const snapNet = order.commissionSnapshot ? order.commissionSnapshot.netCCents : order.netCCents;
-        if (Number(next.netCCents) !== Number(snapNet)) {
-          await createAlert(tx, {
-            level: 'warn', title: '渠道实际佣金与已入账快照不一致',
-            detail: `${order.orderNo}: 已入账基数 ${snapNet} 分，渠道实际 ${next.netCCents} 分（来源 ${source}${ref ? ' / ' + ref : ''}），差额 ${next.netCCents - Number(snapNet)} 分，需人工核对`,
-            refId: order.id
-          });
+      // 历史零佣金已完结订单（渠道延迟结算导致先按 0 佣金完结）：真实佣金回传后重新打开并按真实佣金核算/入账
+      const canRevive = order.status === 'completed'
+        && Number(order.creditedBeans || 0) === 0
+        && Number(order.netCCents || 0) === 0
+        && commissionSource === 'actual'
+        && Number(next.netCCents) > 0;
+      if (canRevive) {
+        reviveZeroCompleted = true;
+      } else {
+        if (['credited', 'completed'].includes(order.status)) {
+          const snapNet = order.commissionSnapshot ? order.commissionSnapshot.netCCents : order.netCCents;
+          if (Number(next.netCCents) !== Number(snapNet)) {
+            await createAlert(tx, {
+              level: 'warn', title: '渠道实际佣金与已入账快照不一致',
+              detail: `${order.orderNo}: 已入账基数 ${snapNet} 分，渠道实际 ${next.netCCents} 分（来源 ${source}${ref ? ' / ' + ref : ''}），差额 ${next.netCCents - Number(snapNet)} 分，需人工核对`,
+              refId: order.id
+            });
+          }
         }
+        return { ok: true, changed: false, ignored: 'FINAL_STATE', netCCents: next.netCCents };
       }
-      return { ok: true, changed: false, ignored: 'FINAL_STATE', netCCents: next.netCCents };
     }
     const nextOrder = { ...order, ...next };
-    if (order.status === STATUS.PENDING_REVIEW && order.commissionSnapshot) {
+    if ((order.status === STATUS.PENDING_REVIEW && order.commissionSnapshot) || reviveZeroCompleted) {
       const freshBuyer = await tx.get('users', order.buyerId);
       const freshSharer = order.sharerId ? await tx.get('users', order.sharerId) : null;
       const input = buildSnapshotInput(nextOrder);
@@ -333,35 +347,39 @@ async function applyActualCommission(ctx, orderId, fields = {}, opts = {}) {
         await createAlert(tx, { level: 'error', title: '实际佣金回写后分润快照重算失败', detail: `${order.orderNo}: ${(calc.errors || [calc.reason]).join('; ')}`, refId: order.id });
         return { ok: false, reason: 'RECALC_FAILED', errors: calc.errors };
       }
-      const snap = calc.snapshot;
-      const oldRoles = (order.commissionSnapshot.roles || []).map(r => r.userId);
+      const snap = { ...calc.snapshot, commissionSource };
+      const prevSnap = order.commissionSnapshot || {};
+      const oldRoles = (prevSnap.roles || []).map(r => r.userId);
       const newRoles = (snap.roles || []).map(r => r.userId);
       const snapDoc = await tx.get('commission_snapshots', order.id);
       const revision = {
-        netCCents: order.commissionSnapshot.netCCents, chainTotalCents: order.commissionSnapshot.chainTotalCents,
-        roles: order.commissionSnapshot.roles || [], revisedAt: now, source, ref
+        netCCents: prevSnap.netCCents != null ? prevSnap.netCCents : Number(order.netCCents) || 0,
+        chainTotalCents: prevSnap.chainTotalCents || 0,
+        roles: prevSnap.roles || [], revisedAt: now, source, ref
       };
       const snapPatch = {
         ...snap, orderId: order.id, orderNo: order.orderNo, upstreamOrderId: order.upstreamOrderId,
         channelKey: order.channelKey, channelType: order.channelType,
         cGrossCents: next.cGrossCents, feeRateBps: next.feeRateBps, otherDeductCents: next.otherDeductCents,
-        netCCents: next.netCCents, configVersion: order.attribution.configSnapshot.version,
+        netCCents: next.netCCents, commissionSource, configVersion: order.attribution.configSnapshot.version,
         revisions: [...((snapDoc && snapDoc.revisions) || []), revision], updatedAt: now
       };
       if (snapDoc) await tx.update('commission_snapshots', order.id, snapPatch, { expectedVersion: snapDoc._v });
       else await tx.insert('commission_snapshots', order.id, { ...snapPatch, createdAt: now });
       const updated = await tx.update('orders', order.id, {
         ...next,
+        ...(reviveZeroCompleted ? { status: STATUS.PENDING_REVIEW } : {}),
         orderType: snap.orderType, teamId: snap.teamId || null, leaderId: snap.leaderId || null,
         commissionSnapshot: snap, configVersion: snap.configVersion,
+        commissionSource,
         chainTotalCents: snap.chainTotalCents, platformRetentionCents: snap.platformRetentionCents,
         commissionRevisedAt: now,
-        timeline: [...(order.timeline || []), timelineEntry(STATUS.PENDING_REVIEW, '订单结算信息已更新', now)],
+        timeline: [...(order.timeline || []), timelineEntry(STATUS.PENDING_REVIEW, reviveZeroCompleted ? '渠道真实佣金回传，重新核算分润' : '订单结算信息已更新', now)],
         updatedAt: now
       }, { expectedVersion: order._v });
       for (const uid of Array.from(new Set([...oldRoles, ...newRoles]))) await refreshPendingBeans(tx, uid);
       await audit(tx, {
-        action: 'order_commission_revised', module: 'orders',
+        action: reviveZeroCompleted ? 'order_commission_revived' : 'order_commission_revised', module: 'orders',
         actor: { type: 'system', id: 'commission_sync', name: '佣金同步', role: 'system' }, target: order.id,
         detail: { source, ref, beforeNetCCents: before.netCCents, afterNetCCents: next.netCCents, beforeChainTotalCents: revision.chainTotalCents, afterChainTotalCents: snap.chainTotalCents },
         ip: null, requestId: null
@@ -369,8 +387,8 @@ async function applyActualCommission(ctx, orderId, fields = {}, opts = {}) {
       return { ok: true, changed: true, recalculated: true, netCCents: next.netCCents, snapshot: snap, order: updated };
     }
     await tx.update('orders', order.id, {
-      ...next, updatedAt: now,
-      timeline: [...(order.timeline || []), timelineEntry(order.status, '订单结算信息已更新', now)]
+      ...next, commissionSource, updatedAt: now,
+      timeline: [...(order.timeline || []), timelineEntry(order.status, commissionSource === 'actual' ? '渠道真实佣金已同步' : '按实付金额更新预估佣金', now)]
     }, { expectedVersion: order._v });
     await audit(tx, {
       action: 'order_commission_updated', module: 'orders',
@@ -423,7 +441,7 @@ async function confirmReceipt(ctx, user, orderId, { verify = false, actor = null
       }, { expectedVersion: order._v });
       return { ok: false, suspended: true, order: actor ? adminOrderView(updated) : userOrderView(updated, user), errors: calc.errors };
     }
-    const snap = calc.snapshot;
+    const snap = { ...calc.snapshot, commissionSource: order.commissionSource || 'estimated' };
     // 不可变快照：同一订单只写一次
     let snapDoc = await tx.get('commission_snapshots', order.id);
     if (!snapDoc) {
@@ -431,7 +449,8 @@ async function confirmReceipt(ctx, user, orderId, { verify = false, actor = null
         ...snap, orderId: order.id, orderNo: order.orderNo, upstreamOrderId: order.upstreamOrderId,
         channelKey: order.channelKey, channelType: order.channelType,
         cGrossCents: order.cGrossCents, feeRateBps: order.feeRateBps, otherDeductCents: order.otherDeductCents,
-        netCCents: order.netCCents, configVersion: order.attribution.configSnapshot.version,
+        netCCents: order.netCCents, commissionSource: order.commissionSource || 'estimated',
+        configVersion: order.attribution.configSnapshot.version,
         createdAt: now
       });
     }
@@ -473,6 +492,10 @@ async function settleOrderInternal(ctx, orderId, opts = {}) {
       // 金豆发放以平台实际收到渠道结算款为前提：未确认到账的订单不发放金豆
       if (!order.channelReceivedAt && opts.channelReceived !== true) {
         throw conflict('渠道结算款未到账，暂不发放金豆（待渠道结算到账后自动入账）');
+      }
+      // 渠道结算入账必须以渠道回传/同步的真实佣金为依据：预估佣金不得用于最终发放金豆
+      if (opts.requireActualCommission === true && order.commissionSource !== 'actual') {
+        throw conflict('渠道实际佣金未回传，暂不发放金豆（待渠道真实佣金同步后自动入账）');
       }
       if (order.commissionSnapshot && order.commissionSnapshot.checks && order.commissionSnapshot.checks.ok === false) {
         await createDeadLetter(tx, { queue: 'order_credit', refId: order.id, payload: { orderId }, error: 'INVALID_SNAPSHOT' });
@@ -926,13 +949,15 @@ async function auditWebhook(ctx, info) {
   } catch {}
 }
 
-async function deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, now, commissionFields = null) {
+async function deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, now, commissionFields = null, amounts = {}) {
   const eventKey = `${channelKey}:${upstreamOrderId}:${eventType}:${status}`;
   const id = 'wp_' + crypto.createHash('sha256').update(eventKey).digest('hex').slice(0, 40);
   try {
     await store.transaction(async (tx) => {
       await tx.insert('webhook_pending', id, {
         channelKey, upstreamOrderId, eventType, status, input, commissionFields,
+        payCents: amounts && amounts.payCents !== undefined ? amounts.payCents : undefined,
+        refundCents: amounts && amounts.refundCents !== undefined ? amounts.refundCents : undefined,
         reason: input.reason || null, createdAt: now, expiresAt: now + 7 * 86400000
       });
     });
@@ -940,6 +965,58 @@ async function deferChannelEvent(store, channelKey, upstreamOrderId, input, even
     if (e.code !== 'CONFLICT') throw e;
   }
   return { ok: true, queued: true, deferred: true };
+}
+
+/** 渠道回调处理成功后，把此前同一上游单写入的 webhook_order_sync 死信标记为已解决 */
+async function resolveWebhookDeadLetters(ctx, channelKey, upstreamOrderId) {
+  try {
+    const list = await ctx.store.list('dead_letters', (d) => d && d.status === 'pending' && d.queue === 'webhook_order_sync'
+      && d.refId === upstreamOrderId && (!d.channelKey || d.channelKey === channelKey));
+    for (const d of list) {
+      try {
+        await ctx.store.transaction(async (tx) => {
+          const cur = await tx.get('dead_letters', d.id);
+          if (!cur || cur.status !== 'pending') return;
+          const ts = Date.now();
+          await tx.update('dead_letters', d.id, {
+            status: 'resolved', resolvedAt: ts, resolution: 'webhook_retry_success',
+            resolveNote: `回调重试成功（${channelKey}）`, updatedAt: ts
+          }, { expectedVersion: cur._v });
+        });
+      } catch (e) { /* 单条死信回写失败不影响回调结果 */ }
+    }
+  } catch (e) { /* 查询失败不影响回调结果 */ }
+}
+
+/** 回调实付金额归一化：仅更新已存在且未终态的订单，保持 savedCents 与原价口径一致 */
+async function applyWebhookPayAmount(store, orderId, payCents) {
+  const cents = Number(payCents);
+  if (!Number.isFinite(cents) || cents <= 0) return null;
+  try {
+    return await store.transaction(async (tx) => {
+      const cur = await tx.get('orders', orderId);
+      if (!cur || ['refunded', 'reversed'].includes(cur.status)) return null;
+      if (Number(cur.payAmountCents) === cents) return cur;
+      const orig = (Number(cur.payAmountCents) || 0) + (Number(cur.savedCents) || 0);
+      const now = Date.now();
+      return tx.update('orders', orderId, {
+        payAmountCents: cents,
+        savedCents: Math.max(0, orig - cents),
+        timeline: [...(cur.timeline || []), timelineEntry(cur.status, '渠道实付金额已更新', now, `实付 ¥${yuan(cents)}`)],
+        updatedAt: now
+      }, { expectedVersion: cur._v });
+    });
+  } catch (e) { return null; }
+}
+
+/** 退款回调金额：仅已入账订单支持按传入金额部分冲正，其余按全额退款处理 */
+function partialRefundAmount(order, refundCents) {
+  if (!order || order.status !== STATUS.CREDITED) return 0;
+  const cents = Math.max(0, Number(refundCents) || 0);
+  const pay = Number(order.payAmountCents) || 0;
+  const remaining = Math.max(0, pay - (Number(order.partialRefundedCents) || 0));
+  if (!(cents > 0) || !(remaining > 0)) return 0;
+  return Math.min(cents, remaining);
 }
 
 /**
@@ -962,6 +1039,7 @@ async function replayPendingEvents(ctx, channelKey, upstreamOrderId) {
         if (!fields || !Object.keys(fields).length) return;
         await applyActualCommission(ctx, oid, fields, { source: `webhook_replay:${p.eventType}`, ref: upstreamOrderId });
       };
+      if (p.payCents !== undefined) await applyWebhookPayAmount(store, order.id, p.payCents);
       if (p.eventType === 'order_receipt') {
         if (['pending_review', 'credited', 'completed'].includes(order.status)) {
           await applyFields(order.id);
@@ -975,15 +1053,22 @@ async function replayPendingEvents(ctx, channelKey, upstreamOrderId) {
         }
       } else if (p.eventType === 'order_refund') {
         if (['paid', 'pending_review', 'credited', 'completed'].includes(order.status)) {
-          await refundOrder(ctx, { orderId: order.id, actor: systemActor, allowAny: true, reason: String(input.reason || '渠道退款回调').slice(0, 200) }, {});
+          const curOrder = (await store.get('orders', order.id)) || order;
+          const partial = partialRefundAmount(curOrder, p.refundCents !== undefined ? p.refundCents : input.refundCents);
+          await refundOrder(ctx, { orderId: order.id, actor: systemActor, allowAny: true, partialAmountCents: partial, reason: String(input.reason || '渠道退款回调').slice(0, 200) }, {});
         }
         await store.remove('webhook_pending', p.id); replayed += 1;
       } else if (p.eventType === 'order_settle') {
         if (order.status === 'pending_review') {
           await applyFields(order.id);
           const freshOrder = await store.get('orders', order.id);
+          // 必须以渠道真实佣金入账：仅有预估佣金时保留待处理，等待真实佣金同步
+          if (!freshOrder || freshOrder.commissionSource !== 'actual' || !(Number(freshOrder.netCCents) > 0)) {
+            continue;
+          }
           const sr = await settleOrderInternal(ctx, order.id, {
             force: true, actor: systemActor, nowMs: Date.now(), channelReceived: true,
+            requireActualCommission: true,
             channelReceivedCents: (freshOrder && freshOrder.netCCents) || order.netCCents || 0,
             channelSettleRef: `webhook_replay:${channelKey}:${upstreamOrderId}`
           });
@@ -1074,6 +1159,11 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
   if (cbOther !== undefined) cbFields.otherDeductCents = cbOther;
   if (cbNet !== undefined) cbFields.netCCents = cbNet;
   const hasCbFields = Object.keys(cbFields).length > 0;
+  // 实付金额 / 退款金额（可选，字段名可在渠道回调配置中自定义）：用于归一化订单实付与部分退款冲正
+  const cbPay = parseWebhookIntField(input, wcfg.payField || 'payCents', 'payCents', 0, 100000000);
+  const cbRefund = parseWebhookIntField(input, wcfg.refundField || 'refundCents', 'refundCents', 0, 100000000);
+  if (cbPay !== undefined && cbRefund !== undefined && cbRefund > cbPay) throw badRequest('退款金额超过实付金额');
+  const cbAmounts = { payCents: cbPay, refundCents: cbRefund };
   const nowTs = Date.now();
   // 重放保护：渠道+nonce 唯一，TTL 自动清理
   try {
@@ -1096,7 +1186,9 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
     throw e;
   }
   const systemActor = { type: 'system', id: 'webhook', name: '渠道回调', role: 'system' };
+  let result;
   try {
+    result = await (async () => {
     const existing = (await store.findBy('orders', 'channelOrder', [channelKey, upstreamOrderId]))[0];
     if (existing) {
       // 终态订单：迟到的支付/核销/结算回调忽略，避免状态回退与无效告警
@@ -1105,7 +1197,9 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
         return { ok: true, action: 'ignored', reason: 'FINAL_STATE' };
       }
       if (eventType === 'order_refund') {
-        await refundOrder(ctx, { orderId: existing.id, actor: systemActor, allowAny: true, reason: String(input.reason || '渠道退款回调').slice(0, 200) }, {});
+        const curOrder = (await store.get('orders', existing.id)) || existing;
+        const partial = partialRefundAmount(curOrder, cbRefund);
+        await refundOrder(ctx, { orderId: existing.id, actor: systemActor, allowAny: true, partialAmountCents: partial, reason: String(input.reason || '渠道退款回调').slice(0, 200) }, {});
         await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'refund', orderId: existing.id, ip });
         return { ok: true, action: 'refunded', orderId: existing.id };
       }
@@ -1124,19 +1218,30 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
         if (existing.status === 'pending_review') {
           if (hasCbFields) await applyActualCommission(ctx, existing.id, cbFields, { source: 'webhook:order_settle', ref: upstreamOrderId });
           const freshExisting = await store.get('orders', existing.id);
+          // 结算回调未携带真实佣金（且历史也没有真实佣金）时，不得用预估佣金发放金豆：先挂起等待真实佣金
+          if (!freshExisting || freshExisting.commissionSource !== 'actual' || !(Number(freshExisting.netCCents) > 0)) {
+            // 释放本次事件幂等占位：后续带真实佣金的同状态回调仍可继续处理
+            await store.remove('webhook_events', eventId);
+            await deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, nowTs, cbFields, cbAmounts);
+            await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'deferred_settle_missing_actual_commission', orderId: existing.id, ip });
+            return { ok: true, queued: true, deferred: true };
+          }
           const sr = await settleOrderInternal(ctx, existing.id, {
             force: true, actor: systemActor, nowMs: Date.now(), channelReceived: true,
+            requireActualCommission: true,
             channelReceivedCents: (freshExisting && freshExisting.netCCents) || existing.netCCents || 0,
             channelSettleRef: `webhook:${channelKey}:${status || 'settled'}`
           });
           if (!sr || !sr.ok) {
-            await deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, nowTs, cbFields);
+            await store.remove('webhook_events', eventId);
+            await deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, nowTs, cbFields, cbAmounts);
             await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'deferred_settle_failed', orderId: existing.id, ip });
             return { ok: true, queued: true, deferred: true };
           }
           await replayPendingEvents(ctx, channelKey, upstreamOrderId);
         } else if (existing.status === 'paid') {
-          await deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, nowTs, cbFields);
+          await store.remove('webhook_events', eventId);
+          await deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, nowTs, cbFields, cbAmounts);
           await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'deferred_settle', orderId: existing.id, ip });
           return { ok: true, queued: true, deferred: true };
         }
@@ -1145,6 +1250,7 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
       }
       if (eventType === 'order_paid' || eventType === 'order_create') {
         if (existing.status === STATUS.PAID) {
+          if (cbPay !== undefined) await applyWebhookPayAmount(store, existing.id, cbPay);
           if (hasCbFields) await applyActualCommission(ctx, existing.id, cbFields, { source: `webhook:${eventType}`, ref: upstreamOrderId });
           const updatedOrder = await store.update('orders', existing.id, { upstreamStatus: status, updatedAt: Date.now() });
           try { await require('./claims').syncOrder(ctx, updatedOrder); } catch (e) { /* 领券状态回写失败不影响回调 */ }
@@ -1184,7 +1290,7 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
       }
       if (!click || !click.userId) {
         await store.transaction(async (tx) => {
-          await createDeadLetter(tx, { queue: 'webhook_order_sync', refId: upstreamOrderId, payload: input, error: 'ATTRIBUTION_MISSING' });
+          await createDeadLetter(tx, { queue: 'webhook_order_sync', channelKey, refId: upstreamOrderId, payload: input, error: 'ATTRIBUTION_MISSING' });
           await createAlert(tx, { level: 'warn', title: '订单归因缺失进入异常队列', detail: `${channelKey}/${upstreamOrderId}`, refId: upstreamOrderId });
         });
         await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'queued_attribution_missing', ip });
@@ -1203,7 +1309,7 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
         return { ok: true, queued: true, reason: 'ATTRIBUTION_CHANNEL_MISMATCH' };
       }
       if (!buyer || !product) {
-        await store.transaction(async (tx) => createDeadLetter(tx, { queue: 'webhook_order_sync', refId: upstreamOrderId, payload: input, error: 'PRODUCT_OR_USER_MISSING' }));
+        await store.transaction(async (tx) => createDeadLetter(tx, { queue: 'webhook_order_sync', channelKey, refId: upstreamOrderId, payload: input, error: 'PRODUCT_OR_USER_MISSING' }));
         await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'queued_product_missing', ip });
         return { ok: true, queued: true, reason: 'PRODUCT_OR_USER_MISSING' };
       }
@@ -1212,6 +1318,7 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
       const created = await store.get('orders', res.orderId);
       if (created) {
         await store.update('orders', created.id, { upstreamOrderId, upstreamStatus: status, updatedAt: Date.now() });
+        if (cbPay !== undefined) await applyWebhookPayAmount(store, created.id, cbPay);
         if (hasCbFields) await applyActualCommission(ctx, created.id, cbFields, { source: `webhook:${eventType}`, ref: upstreamOrderId });
         await replayPendingEvents(ctx, channelKey, upstreamOrderId);
       }
@@ -1219,18 +1326,48 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
       return { ok: true, action: 'created', orderId: res.orderId };
     }
     // 乱序回调：订单尚未创建时先落待处理队列，待订单创建后按时间顺序补处理
-    const deferred = await deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, nowTs, cbFields);
+    const deferred = await deferChannelEvent(store, channelKey, upstreamOrderId, input, eventType, status, nowTs, cbFields, cbAmounts);
     await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'deferred_no_order', ip });
     return deferred;
+    })();
+    if (result && result.ok !== false) await resolveWebhookDeadLetters(ctx, channelKey, upstreamOrderId);
+    return result;
   } catch (e) {
     await store.transaction(async (tx) => {
-      // 处理失败时释放事件幂等占位，允许渠道重试（nonce 仍保留防重放）
+      // 处理失败：释放事件幂等占位与 nonce，允许渠道按重试策略重新投递同一请求
       await tx.remove('webhook_events', eventId);
-      await createDeadLetter(tx, { queue: 'webhook_order_sync', refId: upstreamOrderId, payload: input, error: e.message });
+      await tx.remove('nonces', `wh:${channelKey}:${nonce}`);
+      await createDeadLetter(tx, { queue: 'webhook_order_sync', channelKey, refId: upstreamOrderId, payload: input, error: e.message });
       await createAlert(tx, { level: 'error', title: '渠道回调处理失败', detail: `${channelKey}/${upstreamOrderId}: ${e.message}`, refId: upstreamOrderId });
     });
-    return { ok: false, queued: true, error: e.message };
+    // 返回 5xx 触发渠道重投；同时保留死信与告警便于人工兜底
+    return { __status: 503, ok: false, queued: true, retryable: true, error: e.message };
   }
+}
+
+/**
+ * 跨渠道查重：同一上游订单号可能同时从聚推客聚合与直连渠道回传。
+ * 先按本渠道唯一索引点查，再按已配置渠道逐个点查，命中即复用本地订单，避免重复建单/重复计佣。
+ */
+async function findOrderAcrossChannels(ctx, channelKey, upstreamOrderId) {
+  const sn = String(upstreamOrderId || '').trim();
+  if (!sn) return null;
+  const tryFind = async (ck) => {
+    try {
+      const list = await ctx.store.findBy('orders', 'channelOrder', [ck, sn]);
+      return (list && list[0]) || null;
+    } catch (e) { return null; }
+  };
+  const own = await tryFind(channelKey);
+  if (own) return own;
+  let channels = [];
+  try { channels = await ctx.store.list('channels'); } catch (e) { channels = []; }
+  for (const ch of channels) {
+    if (!ch || !ch.key || ch.key === channelKey) continue;
+    const hit = await tryFind(ch.key);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 async function listAdminOrders(ctx, query = {}) {
@@ -1253,5 +1390,5 @@ module.exports = {
   timelineEntry, createDeadLetter, createAlert, computeNetC, applyActualCommission, placeOrder, confirmReceipt,
   settleOrderInternal, settleDueOrders, adminSettleOrder, adminConfirmChannelReceipt, refundOrder, userOrderView,
   adminOrderView, listUserOrders, getUserOrder, listPromoterShareOrders, listUserVouchers, processChannelWebhook, replayPendingEvents,
-  listAdminOrders
+  listAdminOrders, findOrderAcrossChannels
 };

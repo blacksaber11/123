@@ -20,12 +20,13 @@ const EC_CHANNELS = [
   { key: 'douyin', type: 'douyin_sync', label: '抖音', maxAgeHours: 20, job: 'jobSyncDouyinProducts' }
 ];
 
+// 仅统计成功执行记录：上次同步失败时不应阻止每日补跑（否则失败渠道会连续 20 小时不重试）
 async function latestRunAt(ctx, type) {
   try {
     const r = await ctx.store.query('job_runs', {
-      where: { type }, orderBy: 'createdAt', orderDir: 'desc', limit: 1, offset: 0, skipCount: true
+      where: { type }, orderBy: 'createdAt', orderDir: 'desc', limit: 10, offset: 0, skipCount: true
     });
-    const first = (r && r.items && r.items[0]) || null;
+    const first = ((r && r.items) || []).find(it => it && (it.status === 'success' || it.status == null)) || null;
     return first ? Number(first.createdAt) || 0 : 0;
   } catch (e) { return 0; }
 }
@@ -150,7 +151,8 @@ async function refreshLocalCities(ctx, opts = {}) {
   const includeLight = opts.includeLight !== false || !!only;
   const minRich = Number(cityCatalog.CATALOG_VERSION) || 5;
   const cities = recs
-    .filter(r => r && Number(r.count) > 0)
+    // 空目录城市（上次同步失败 count=0）也纳入刷新，避免永久不再重试；未同步过的城市不参与轮转
+    .filter(r => r && (Number(r.count) > 0 || Number(r.syncedAt) > 0))
     .filter(r => !only || r.city === only || r.id === only)
     .map(r => ({ city: r.city || r.id, syncedAt: Number(r.syncedAt) || 0, rich: (Number(r.richVersion) || 0) >= minRich }))
     .sort((a, b) => a.syncedAt - b.syncedAt);
@@ -281,6 +283,23 @@ async function runDailyRefresh(ctx, opts = {}) {
     } catch (e) {
       report.errors.push(`商品一致性巡检异常：${(e && e.message) || e}`);
     }
+  }
+  // 汇总子任务失败到顶层 errors，供调度层判断是否需要当日重试（成功前不写完成标记，最多重试 3 次）
+  const partial = [];
+  if (report.activities && (report.activities.errors || []).length) {
+    partial.push(...report.activities.errors.map(e => `活动：${e}`));
+  }
+  if (report.ecommerce && Array.isArray(report.ecommerce.channels)) {
+    for (const c of report.ecommerce.channels) {
+      if (c && c.ok === false) partial.push(`电商 ${c.label || c.key}：${c.error || '同步失败'}`);
+    }
+  }
+  if (report.cities && (report.cities.errors || []).length) {
+    partial.push(...report.cities.errors.map(e => `本地城市：${e}`));
+  }
+  for (const e of partial) {
+    const msg = String(e || '').slice(0, 200);
+    if (msg && !report.errors.includes(msg)) report.errors.push(msg);
   }
   try { catalog.clearCatalogCaches(ctx); } catch (e) { /* ignore */ }
   report.finishedAt = Date.now();

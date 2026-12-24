@@ -733,6 +733,8 @@ function normalizeOrder(o) {
     shareRate: o.jtk_share_rate || '',
     createTime: o.create_time || null,
     payTime: o.pay_time || null,
+    createTimeMs: jutuike.parseDateTime(o.create_time || '') || 0,
+    payTimeMs: jutuike.parseDateTime(o.pay_time || '') || 0,
     modifiedTime: o.modified_time || null,
     settleTime: o.settle_time || null,
     invalidReason: o.invalid_reason || '',
@@ -838,22 +840,51 @@ async function findFallbackClick(ctx, norm, orderMs) {
     && c.channelKey === 'jutuike' && c.userId && !c.shareOnly
     && Number(c.createdAt) >= minTs && Number(c.createdAt) <= maxTs);
   if (!clicks.length) return null;
-  const recent = clicks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  // 优先归因到订单支付/创建时间之前（含 1 分钟容差）的最近一次点击
-  const pick = (list) => list.find((c) => Number(c.createdAt) <= ts + 60000) || list[0] || null;
+  // 仅当候选点击全部指向同一用户时才允许自动兜底；多个候选用户时归属不明确，转入待归因队列人工处理
+  const pickUnique = (list) => {
+    const ordered = list.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (!ordered.length) return null;
+    // 优先取订单支付/创建时间之前（含 1 分钟容差）的点击
+    const before = ordered.filter((c) => Number(c.createdAt) <= ts + 60000);
+    const pool = before.length ? before : ordered;
+    const userIds = new Set(pool.map((c) => c.userId));
+    if (userIds.size !== 1) return null;
+    return pool[0];
+  };
+  /**
+   * 美团霸王餐 / 试吃官 / 赏金红包等聚推客活动，上游转链本身不携带本平台 sid（仅按活动/账号归因），
+   * 订单回传 sid 为空。此处在同一活动的候选点击中取「订单时间之前最近一次点击」，
+   * 若最近 10 分钟内仍有多个不同用户点击同一活动（无法判定买家属谁）则返回 null 转人工，避免串户。
+   */
+  const pickNearestForActivity = (list) => {
+    const ordered = list.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (!ordered.length) return null;
+    const before = ordered.filter((c) => Number(c.createdAt) <= ts + 60000);
+    const pool = before.length ? before : ordered;
+    const latest = pool[0];
+    const nearUsers = new Set(pool
+      .filter((c) => Number(latest.createdAt || 0) - Number(c.createdAt || 0) <= 10 * 60000)
+      .map((c) => c.userId));
+    if (nearUsers.size > 1) return null;
+    return latest;
+  };
   const actId = norm && norm.actId ? `jutuike_${norm.actId}` : '';
   if (actId) {
-    const byAct = pick(recent.filter((c) => c.activityId === actId || c.productId === actId));
-    if (byAct) return byAct;
+    const actClicks = clicks.filter((c) => c.activityId === actId || c.productId === actId);
+    if (actClicks.length) {
+      const byAct = pickNearestForActivity(actClicks);
+      if (byAct) return byAct;
+      return null;
+    }
   }
   const text = `${(norm && norm.actName) || ''} ${(norm && norm.title) || ''}`;
   const hints = ['美团', '饿了么', '京东', '淘宝', '拼多多', '唯品会', '抖音', '肯德基', '麦当劳', '瑞幸', '星巴克', '高德', '滴滴', '猫眼'];
   const hint = hints.find((p) => text.includes(p));
   if (hint) {
-    const byPlatform = pick(recent.filter((c) => String(c.platform || '').includes(hint)));
+    const byPlatform = pickUnique(clicks.filter((c) => String(c.platform || '').includes(hint)));
     if (byPlatform) return byPlatform;
   }
-  return pick(recent);
+  return pickUnique(clicks);
 }
 
 async function resolveDeadLetters(ctx, orderSn, orderId) {
@@ -954,9 +985,10 @@ async function createOrderFromUpstream(ctx, norm, click, now) {
     // 通过聚推客转链成交的订单（含京东等直连商品兜底转链）实际归属渠道是聚推客，
     // 这里回写 channelKey，保证后续按 [jutuike, upstreamOrderId] 命中本地订单，且佣金看板来源口径一致
     const jtkChannel = await ctx.store.get('channels', 'jutuike');
+    // 只有渠道订单真实返回 jtk_share_fee 时才覆盖佣金并标记 actual；否则保持商品页预估并标记 estimated
     const commissionPatch = norm.commissionCents > 0
-      ? { cGrossCents: norm.commissionCents, feeRateBps: 0, otherDeductCents: 0, netCCents: norm.commissionCents }
-      : {};
+      ? { cGrossCents: norm.commissionCents, feeRateBps: 0, otherDeductCents: 0, netCCents: norm.commissionCents, commissionSource: 'actual' }
+      : { commissionSource: 'estimated' };
     // 不返利场景兜底判定（上游订单活动/标题与点击活动不一致时补标）
     let rebatePatch = {};
     if (!fresh.rebateExcluded) {
@@ -981,12 +1013,14 @@ async function createOrderFromUpstream(ctx, norm, click, now) {
       upstreamOrderId: norm.orderSn,
       upstreamStatus: norm.statusText,
       upstreamSyncedAt: now,
+      upstreamCreatedAt: norm.createTimeMs || fresh.upstreamCreatedAt || null,
+      upstreamPaidAt: norm.payTimeMs || fresh.upstreamPaidAt || null,
       productTitle: String(norm.title || fresh.productTitle || norm.actName || '').slice(0, 160),
       platform: orderPlatform,
       payAmountCents: payCents,
       ...commissionPatch,
       savedCents: Math.max(0, (norm.orderPriceCents || payCents) - payCents),
-      timeline: [...(fresh.timeline || []), { status: 'paid', label: '订单已同步', at: now, note: `订单号 ${norm.orderSn}${click && click.__fallbackAttribution ? '（自动匹配点击归因）' : ''}` }],
+      timeline: [...(fresh.timeline || []), { status: 'paid', label: '订单已同步', at: now, note: `订单号 ${norm.orderSn}${click && click.__fallbackAttribution ? `（活动无 sid，按${click.__fallbackReason === 'activity_nearest_click' ? '同活动最近点击' : '渠道点击'}自动归因）` : ''}` }],
       updatedAt: now
     }, { expectedVersion: fresh._v });
   }
@@ -1008,7 +1042,7 @@ async function progressOrder(ctx, orderId, norm, now) {
     return { action: 'noop' };
   }
   if (norm.status === 2 || norm.status === 3) {
-    // 以渠道订单同步返回的实际佣金（jtk_share_fee）作为分润基数回写订单（缺失/为 0 时保留原预估）
+    // 以渠道订单同步返回的实际佣金（jtk_share_fee）作为分润基数回写订单；缺失时保留商品页预估但标记 estimated
     const actualCommission = Number(norm.commissionCents);
     if (Number.isFinite(actualCommission) && actualCommission > 0) {
       await ordersSvc.applyActualCommission(ctx, fresh.id, {
@@ -1023,10 +1057,14 @@ async function progressOrder(ctx, orderId, norm, now) {
     }
     if (norm.status === 3) {
       if (fresh && ['credited', 'completed', 'refunded', 'reversed'].includes(fresh.status)) return { action: 'noop' };
+      // 已结算但真实佣金未回传（历史也没有 actual）：不得用预估佣金发放金豆，等待下次同步真实佣金
+      if (!fresh || fresh.commissionSource !== 'actual' || !(Number(fresh.netCCents) > 0)) {
+        return { action: 'settle_deferred', reason: 'ACTUAL_COMMISSION_MISSING' };
+      }
       if (fresh && fresh.status === 'pending_review') {
-        // 上游状态=3 已结算，代表平台已收到渠道推广费，方可发放金豆
+        // 上游状态=3 已结算，代表平台已收到渠道推广费，方可发放金豆（且必须基于渠道真实佣金）
         const sr = await ordersSvc.settleOrderInternal(ctx, fresh.id, {
-          force: true, actor: SYSTEM_ACTOR, nowMs: now, channelReceived: true,
+          force: true, actor: SYSTEM_ACTOR, nowMs: now, channelReceived: true, requireActualCommission: true,
           channelReceivedCents: fresh.netCCents != null ? fresh.netCCents : norm.commissionCents, channelSettleRef: `jutuike:${norm.orderSn}`
         });
         if (sr && sr.ok) return { action: 'settled' };
@@ -1043,7 +1081,8 @@ async function syncOrders(ctx, channel, opts = {}) {
   const manualStart = Number(opts.rangeStartMs) > 0 ? Number(opts.rangeStartMs) : 0;
   const manualEnd = Number(opts.rangeEndMs) > 0 ? Math.min(Number(opts.rangeEndMs), now) : 0;
   const manual = !!(manualStart && manualEnd && manualEnd > manualStart);
-  const maxWindows = Math.max(1, Math.min(manual ? 48 : 24, Number(opts.maxWindows) || (manual ? 48 : 12)));
+  const maxWindows = Math.max(1, Math.min(manual ? 60 : 24, Number(opts.maxWindows) || (manual ? 48 : 12)));
+  const mainQueryType = Number(opts.queryType) === 1 || Number(opts.queryType) === 3 ? Number(opts.queryType) : 2;
   const cursorFloor = manual ? 0 : now - 3500000 * maxWindows;
   const cursorBase = manual
     ? manualStart
@@ -1063,7 +1102,7 @@ async function syncOrders(ctx, channel, opts = {}) {
     let lastPage = 1;
     do {
       const res = await jutuike.getOrders({
-        apiKey, startTime: cursor, endTime: end, queryType: 2,
+        apiKey, startTime: cursor, endTime: end, queryType: mainQueryType,
         page, pageSize: 100, fetchImpl: opts.fetchImpl, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs
       });
       pagesFetched += 1;
@@ -1080,9 +1119,14 @@ async function syncOrders(ctx, channel, opts = {}) {
   // 仅按「更新时间游标」会永久漏单。每次同步额外按支付时间（query_type=1）回扫最近 lookbackHours 小时，
   // 手动重拉时按指定区间回扫，确保延迟订单与历史遗漏订单都能被拉回并建单。
   const reconcileErrors = [];
+  // 手动区间回补模式可通过 sweepPayTime 额外按支付时间（query_type=1）扫描同一区间，
+  // 用于捞回延迟回传（modified_time 停留旧时间）的订单
+  const sweepEnabled = !manual || opts.sweepPayTime === true;
   const lookbackHours = manual ? 0 : Math.max(0, Number(opts.lookbackHours != null ? opts.lookbackHours : 6));
-  const sweepStart = manual ? manualStart : (lookbackHours > 0 ? Math.max(0, endLimit - lookbackHours * 3600000) : 0);
-  const sweepEnd = manual ? manualEnd : endLimit;
+  const sweepStart = manual
+    ? (sweepEnabled ? manualStart : 0)
+    : (lookbackHours > 0 ? Math.max(0, endLimit - lookbackHours * 3600000) : 0);
+  const sweepEnd = manual ? (sweepEnabled ? manualEnd : 0) : endLimit;
   let sweepWindows = 0;
   if (sweepStart && sweepEnd > sweepStart) {
     const sweepMax = manual ? maxWindows : Math.ceil((sweepEnd - sweepStart) / 3300000) + 1;
@@ -1162,6 +1206,10 @@ async function syncOrders(ctx, channel, opts = {}) {
   for (const norm of normalizedOrders) {
     let local = (await ctx.store.findBy('orders', 'channelOrder', ['jutuike', norm.orderSn]))[0] || null;
     if (!local) {
+      // 跨渠道查重：同一上游单已在直连渠道建单时复用，避免重复建单与重复计佣
+      local = await require('../services/orders').findOrderAcrossChannels(ctx, 'jutuike', norm.orderSn);
+    }
+    if (!local) {
       if (![1, 2, 3].includes(norm.status)) {
         // 未支付 / 已失效且本地无订单：无需建单
         if (norm.status === 4) invalidSkipped += 1;
@@ -1171,7 +1219,7 @@ async function syncOrders(ctx, channel, opts = {}) {
       if ((!click || !click.userId || click.shareOnly) && !norm.__douyinLocal) {
         const orderMs = jutuike.parseDateTime(norm.payTime || norm.createTime || '') || now;
         const fb = await findFallbackClick(ctx, norm, orderMs);
-        if (fb && fb.userId && !fb.shareOnly) click = { ...fb, __fallbackAttribution: true };
+        if (fb && fb.userId && !fb.shareOnly) click = { ...fb, __fallbackAttribution: true, __fallbackReason: norm.actId ? 'activity_nearest_click' : 'unique_channel_click' };
       }
       let err = null;
       if (!click || !click.userId || click.shareOnly) {
@@ -1206,6 +1254,8 @@ async function syncOrders(ctx, channel, opts = {}) {
             upstreamOrderId: norm.orderSn,
             upstreamStatus: norm.statusText,
             upstreamSyncedAt: now,
+            upstreamCreatedAt: norm.createTimeMs || fresh.upstreamCreatedAt || null,
+            upstreamPaidAt: norm.payTimeMs || fresh.upstreamPaidAt || null,
             updatedAt: now
           }, { expectedVersion: fresh._v });
         }
@@ -1273,9 +1323,72 @@ async function syncAll(ctx, channel, opts = {}) {
   return { ok: errors.length === 0, activities, orders, ecommerce, douyin, errors, syncedAt: Date.now() };
 }
 
+/**
+ * 长尾佣金刷新：美团赚等活动的真实佣金可能在渠道延迟结算后才出现（例如次月入账）。
+ * 对近 N 天内聚推客渠道中佣金为 0 或仍为预估的订单，按订单号回查上游；
+ * 一旦拿到真实佣金 > 0，走正常推进逻辑（零佣金已完结订单会被重新打开并按真实佣金核算/入账）。
+ */
+async function refreshOrderCommissions(ctx, opts = {}) {
+  const now = opts.nowMs || Date.now();
+  const days = Math.min(120, Math.max(1, Number(opts.days) || 60));
+  const maxOrders = Math.min(300, Math.max(1, Number(opts.maxOrders) || 120));
+  const channel = await ctx.store.get('channels', 'jutuike');
+  if (!channel || channel.status !== 'connected') return { skipped: true, reason: 'channel_not_connected' };
+  const apiKey = opts.apiKey || getApiKey(ctx, channel);
+  const since = now - days * 86400000;
+  let list = await ctx.store.list('orders', (o) => o
+    && o.channelKey === 'jutuike' && o.upstreamOrderId
+    && Number(o.createdAt) >= since
+    && !['refunded', 'reversed'].includes(o.status)
+    && ((Number(o.netCCents) || 0) <= 0 || o.commissionSource !== 'actual'));
+  list.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  list = list.slice(0, maxOrders);
+  let checked = 0;
+  let updated = 0;
+  let settled = 0;
+  const errors = [];
+  for (const o of list) {
+    const timeMs = Number(o.upstreamPaidAt) > 0
+      ? Number(o.upstreamPaidAt)
+      : (Number(o.upstreamCreatedAt) > 0 ? Number(o.upstreamCreatedAt) : (Number(o.createdAt) || now));
+    const start = timeMs - 30 * 60000;
+    const end = start + 59 * 60000 - 1000;
+    let raw = null;
+    for (const qt of [1, 3]) {
+      try {
+        const res = await jutuike.getOrders({
+          apiKey, startTime: start, endTime: end, queryType: qt, orderSn: o.upstreamOrderId,
+          page: 1, pageSize: 20, fetchImpl: opts.fetchImpl, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs
+        });
+        raw = (res.items || []).find((x) => String((x && x.order_sn) || '') === String(o.upstreamOrderId)) || null;
+        if (raw) break;
+      } catch (e) {
+        errors.push(`${o.upstreamOrderId}:${String((e && e.message) || e).slice(0, 80)}`);
+        break;
+      }
+    }
+    checked += 1;
+    if (!raw) continue;
+    const norm = normalizeOrder(raw);
+    if (!norm) continue;
+    // 上游仍返回 0 佣金：保留原状态等待下次刷新，不伪造佣金
+    if (!(Number(norm.commissionCents) > 0)) continue;
+    try {
+      const fresh = await ctx.store.get('orders', o.id);
+      if (!fresh) continue;
+      const pr = await progressOrder(ctx, fresh.id, norm, now);
+      if (pr.action === 'settled') settled += 1;
+      if (pr.action && pr.action !== 'noop') updated += 1;
+    } catch (e) {
+      errors.push(`${o.id}:${String((e && e.message) || e).slice(0, 80)}`);
+    }
+  }
+  return { total: list.length, checked, updated, settled, errors: errors.slice(0, 10) };
+}
+
 module.exports = {
   mapScene, syncActivities, syncOrders, syncEcommerce, syncDouyinEcommerce, syncDouyinLocal, syncDouyin, syncAll,
   normalizeOrder, normalizeDouyinLocalOrder, normalizeEcommerceProduct, normalizeDouyinEcProduct, normalizeDouyinLocalProduct,
   findClickBySid, getPubId, ecProductId, replaceSourceProducts, listActiveSceneProducts,
-  createOrderFromUpstream, progressOrder, recordDeadLetter, getApiKey
+  createOrderFromUpstream, progressOrder, recordDeadLetter, getApiKey, refreshOrderCommissions
 };

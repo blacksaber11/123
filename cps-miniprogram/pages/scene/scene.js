@@ -47,7 +47,7 @@ function pickPlatform(key, platforms, current) {
   return list[0] || '';
 }
 
-/* 抖音“商品口令”卡片属于按商品推荐，抖音平台只展示领券活动，不展示商品 */
+/* 抖音“商品口令”卡片属于重复的商品推荐卡片：抖音真实商品现已正常展示，领券区不再重复混入商品口令活动 */
 function isDouyinProductPick(a) {
   if (!a) return false;
   return /^dy_pick_/i.test(String(a.id || '')) || /打开抖音下单|抖音下单/.test(String(a.rules || ''));
@@ -512,7 +512,7 @@ Page({
     ptTaobaoTip: true,
     ecTaobao: false,
     ecTaobaoBlocked: false,
-    ecDouyin: false,
+    recoExcludeIds: '',
     ptSort: '券后价',
     emptyActivityId: '',
     emptyActivityTitle: '',
@@ -1049,9 +1049,12 @@ Page({
       const wmHead = (scope.key === 'instant' ? '闪购' : scope.platform) + ' · ' + label + '（当前筛选暂无商品）';
       this._storeAll = stores;
       this._storeShown = Math.min(STORE_PAGE, stores.length);
+      const recoExIds = [];
+      stores.slice(0, STORE_PAGE).forEach(s => (s.allPkgs || s.pkgs || []).forEach(p => { if (p && (p.id || p.pid)) recoExIds.push(String(p.id || p.pid)); }));
       this.setData({
         wmStores: stores.slice(0, STORE_PAGE), wmStoreTotal: stores.length, wmHead,
-        listAllShown: this._storeShown >= stores.length
+        listAllShown: this._storeShown >= stores.length,
+        recoExcludeIds: recoExIds.slice(0, 60).join(',')
       });
     }).catch(() => { /* 服务端失败保留本地兜底，不虚构数据 */ });
   },
@@ -1082,7 +1085,7 @@ Page({
       this._offerAll = offersAll;
       this._offerShown = Math.min(PAGE_SIZE, offersAll.length);
       const ecAllShown = this._offerShown >= offersAll.length;
-      // 领券活动：京东 / 淘宝 / 抖音统一展示各自的领券渠道；抖音无直连商品，只展示领券活动，不展示商品/商品口令推荐
+      // 领券活动：京东 / 淘宝 / 抖音统一展示各自的领券渠道；抖音商品有货时与其它平台一样正常展示（商品口令类活动不重复混入）
       const allEcActs = this._ecActs || [];
       let ecActs = allEcActs.filter(a => a.platform === platform);
       const kwLower = String(kw || '').trim().toLowerCase();
@@ -1093,18 +1096,20 @@ Page({
         }
       }
       const ecEmptyTitle = platform === '抖音'
-        ? (kwLower ? '没有找到相关抖音领券活动' : '抖音领券活动暂未上新')
+        ? (kwLower ? '没有找到相关抖音商品或领券活动' : '抖音商品与领券活动暂未上新')
         : '没有找到相关商品';
       const ecEmptyTip = platform === '抖音'
-        ? (kwLower ? '换个关键词试试，或清空搜索查看全部抖音领券活动' : '抖音电商好物正在接入中，先看看京东 / 淘宝隐藏券吧')
+        ? (kwLower ? '换个关键词试试，或清空搜索查看全部抖音好物与领券活动' : '可以先看看京东 / 淘宝隐藏券，抖音上新后会第一时间展示')
         : '';
+      const recoExcludeIds = offersAll.slice(0, 60).map(o => o.pid || o.id).filter(Boolean).join(',');
       this._couponActs = ecActs;
       this._couponQuick = [];
       this.setData({
-        platforms, platform, ecTaobao, ecTaobaoBlocked, ecDouyin: platform === '抖音', ecEmptyTitle, ecEmptyTip, kw, cats, cat,
+        platforms, platform, ecTaobao, ecTaobaoBlocked, ecEmptyTitle, ecEmptyTip, kw, cats, cat,
         sorts: ['综合', '券后价', '销量', '好评'],
-        offers: platform === '抖音' ? [] : offersAll.slice(0, PAGE_SIZE), offerTotal: platform === '抖音' ? 0 : offersAll.length,
+        offers: offersAll.slice(0, PAGE_SIZE), offerTotal: offersAll.length,
         listAllShown: ecAllShown,
+        recoExcludeIds,
         dyPicks: [], acts: ecActs,
         sortOptions: [], showDist: false, showFilter: false
       });
@@ -1123,7 +1128,7 @@ Page({
       if (kw) list = list.filter(a => [a.title, a.rules, a.category].filter(Boolean).join(' ').toLowerCase().indexOf(kw) >= 0);
       this.setData({
         movieCats: cats, movieCat: cat, movieActs: list.map(movieView), products: [],
-        listAllShown: true,
+        listAllShown: true, recoExcludeIds: '',
         sortOptions: DEFAULT_SORTS, sortKey: 'default', showDist: false, showFilter: false
       });
       return;
@@ -1178,10 +1183,15 @@ Page({
       this._storeShown = Math.min(STORE_PAGE, storesAll.length);
       const storesAllShown = this._storeShown >= storesAll.length;
       const hasDist = catalog.searchProducts(this.data.kw, key).some(p => Number.isFinite(Number(p.distanceKm)) && p.distanceKm != null);
+      // 已展示门店套餐 id 作为推荐排除项：猜你喜欢只补同场景同品类其他商品
+      const recoExcludeIds = [];
+      storesAll.slice(0, STORE_PAGE).forEach(s => {
+        (s.allPkgs || s.pkgs || []).forEach(p => { if (p && (p.id || p.pid)) recoExcludeIds.push(String(p.id || p.pid)); });
+      });
       this.setData({
         platforms, platform, wmCats, wmCat,
         wmStores: storesAll.slice(0, STORE_PAGE), wmStoreTotal: storesAll.length, wmTotal: list.length, wmHead,
-        listAllShown: storesAllShown,
+        listAllShown: storesAllShown, recoExcludeIds: recoExcludeIds.slice(0, 60).join(','),
         sortOptions, sortKey, showDist: hasDist, showFilter: true, products: [], productTotal: 0,
         nearbyProducts: [], nearbyTitle: '', nearbySub: '', nearbyLoading: false
       }, () => {
@@ -1265,11 +1275,14 @@ Page({
     }
     this._listShown = Math.min(PAGE_SIZE, views.length);
     const listAllShown = this._listShown >= views.length;
+    // 已展示商品 id（空态兜底展示的同类推荐也计入），底部猜你喜欢只补同场景同品类的其他商品
+    const recoExclude = views.slice(0, 60).map(v => v.id).filter(Boolean);
+    if (!views.length) (nearbyProducts || []).slice(0, 60).forEach(v => { if (v && v.id) recoExclude.push(String(v.id)); });
     this.setData({
       platforms, platform, cats, cat,
       products: views.slice(0, PAGE_SIZE), productTotal: views.length,
       nearbyProducts, nearbyTitle, nearbySub, nearbyLoading,
-      listAllShown,
+      listAllShown, recoExcludeIds: recoExclude.join(','),
       sortOptions, sortKey, showDist, showFilter: interactive
     }, () => {
       if (nearbyScope) this._loadNearbyFromServer(nearbyScope);

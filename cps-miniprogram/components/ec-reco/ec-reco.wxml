@@ -1,7 +1,7 @@
 <view class="ec-reco" wx:if="{{items.length}}">
   <view class="er-head">
     <view class="er-title">猜你喜欢</view>
-    <text class="er-sub">{{isEmployee ? '精选好物 · 本地团购 · 优惠下单' : '精选好物 · 本地团购 · 下单返金豆'}}</text>
+    <text class="er-sub">{{subText}}</text>
     <text class="er-pref" catchtap="openPref">偏好设置</text>
   </view>
   <view class="er-grid {{bounce ? 'lm-bounce' : ''}}">
