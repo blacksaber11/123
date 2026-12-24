@@ -242,6 +242,8 @@ function registerUserRoutes(router) {
       scenes: await orderedHomeScenes(h.ctx),
       products: catalogData.products,
       activities: catalogData.activities,
+      activityEntries: catalogData.activityEntries || {},
+      clientConfig: catalogData.clientConfig || null,
       notice: '平台仅提供优惠信息与导购服务，价格与售后以商家页面为准；预估返利以最终结算为准'
     };
   });

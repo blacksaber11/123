@@ -12,6 +12,26 @@ const liveResolve = require('../integrations/liveResolve');
 const priceGuard = require('./priceGuard');
 const channelPriority = require('./channelPriority');
 const promotionPriority = require('./promotionPriority');
+const activityEntries = require('./activityEntries');
+
+// 小程序端动态运行配置（服务端下发）：
+// 后续新增/替换平台或调整各场景可展示平台，只改服务端即可，小程序无需重新发版
+const CLIENT_SCENE_PLATFORMS = {
+  ec: ['京东', '淘宝', '抖音', '唯品会', '1688'],
+  waimai: ['美团', '京东', '淘宝闪购'],
+  groupbuy: ['美团', '抖音'],
+  instant: ['美团', '淘宝闪购', '京东'],
+  hotel: ['美团', '同程', '飞猪', '携程', '去哪儿'],
+  ticket: ['美团', '同程', '飞猪', '携程', '去哪儿', '猫眼', '淘票票'],
+  movie: ['电影票', '猫眼', '淘票票'],
+  ride: ['滴滴出行', '花小猪', '高德打车', '同程'],
+  travel: ['同程', '飞猪', '去哪儿', '携程'],
+  express: ['快递优惠'],
+  software: ['会员卡券']
+};
+function clientRuntimeConfig() {
+  return { scenePlatforms: CLIENT_SCENE_PLATFORMS };
+}
 const { TtlCache } = require('../cache');
 const NEARBY_QUERY_BUFFER_KM = 0.8;
 
@@ -1185,7 +1205,9 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     policy: {
       allowNoCouponProducts: policy.allowNoCouponProducts !== false,
       noCouponRebateEnabled: policy.noCouponRebateEnabled !== false
-    }
+    },
+    // 小程序运行配置随同步下发：新增/替换平台或调整场景可展示平台只改服务端
+    clientConfig: clientRuntimeConfig()
   };
   if (policy.onlyConnectedPlatforms !== false && sellable.length === 0) {
     return { ...baseView, total: 0, items: [], removedIds: [] };
@@ -1860,8 +1882,12 @@ async function getHomeCatalog(ctx, user, query = {}) {
         id: a.id, title: a.title, scene: a.scene, faceValue: a.faceValue, rules: a.rules, endAt: a.endAt,
         image: a.image || '', platform: a.platform || '', category: a.category || '', type: a.type || 'coupon',
         highValue: !!a.highValue, rewardLabel: a.rewardLabel || '',
-        benefitGroup: a.benefitGroup || '', benefitGroupName: a.benefitGroupName || ''
-      }))
+        benefitGroup: a.benefitGroup || '', benefitGroupName: a.benefitGroupName || '',
+        displayPlatform: a.displayPlatform || a.platform || '', visible: a.visible !== false
+      })),
+      // 场景领券入口由服务端计算下发，换活动/改文案不需要小程序发版
+      activityEntries: activityEntries.buildActivityEntries(activities),
+      clientConfig: clientRuntimeConfig()
     };
   });
 }
@@ -2722,7 +2748,10 @@ function userActivityView(a) {
     highValue: isHigh,
     rewardLabel: isHigh ? highValue.rewardLabelOf(a) : '',
     benefitGroup: group ? group.key : '',
-    benefitGroupName: group ? group.name : ''
+    benefitGroupName: group ? group.name : '',
+    // 服务端已按平台/场景白名单过滤并识别平台，小程序端直接信任这两个字段（后续换活动/加平台无需发版）
+    displayPlatform: platform,
+    visible: true
   };
 }
 

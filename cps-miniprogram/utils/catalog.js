@@ -325,6 +325,8 @@ function writeHomeCache(scopeKey, home) {
     cacheSet(CACHE_HOME_KEY, JSON.stringify({
       scopeKey,
       activities: (home && home.activities) || [],
+      activityEntries: (home && home.activityEntries) || null,
+      clientConfig: (home && home.clientConfig) || null,
       notice: (home && home.notice) || '',
       scenes: (home && home.scenes) || [],
       updatedAt: Date.now()
@@ -332,8 +334,22 @@ function writeHomeCache(scopeKey, home) {
   } catch (e) { /* 忽略 */ }
 }
 
+// 服务端动态运行配置（场景可展示平台、场景领券入口）：后续换活动/加平台只改服务端，小程序不需要重新发版
+let runtimeConfig = null;
+let serverActivityEntries = null;
+function setRuntimeConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  if (cfg.scenePlatforms && typeof cfg.scenePlatforms === 'object') {
+    runtimeConfig = Object.assign({}, runtimeConfig || {}, { scenePlatforms: cfg.scenePlatforms });
+  }
+}
+function getRuntimeConfig() { return runtimeConfig; }
+function getServerActivityEntries() { return serverActivityEntries; }
+
 function applyHomeData(home, fromCache) {
   if (!home) return;
+  if (home.clientConfig) setRuntimeConfig(home.clientConfig);
+  if (home.activityEntries && typeof home.activityEntries === 'object') serverActivityEntries = home.activityEntries;
   if (Array.isArray(home.scenes) && home.scenes.length) {
     state.sceneOrder = home.scenes.map(s => (s && s.key) || String(s || '')).filter(Boolean);
   }
@@ -413,13 +429,26 @@ function normalizeProduct(ap) {
   if (isHiddenPlatformText(platform)) return null;
   // 合规拦截：用户端不展示聚合渠道的内部平台统称（平台名称必须明确、与白名单一致）
   if (/合作平台|聚推客|上游|原平台/.test(platform)) return null;
-  // 平台白名单兜底：电商为京东/淘宝/抖音，外卖仅美团/京东/淘宝闪购，本地生活仅美团/抖音，酒店/门票仅美团，闪购仅美团/淘宝闪购
-  if (ap.scene === 'ec' && !/^(京东|淘宝|抖音)$/.test(platform)) return null;
-  if (ap.scene === 'hotel' && platform !== '美团') return null;
-  if (ap.scene === 'ticket' && platform !== '美团') return null;
-  if (ap.scene === 'waimai' && !/^(美团|京东|淘宝闪购)$/.test(platform)) return null;
-  if (ap.scene === 'groupbuy' && !/^(美团|抖音)$/.test(platform)) return null;
-  if (ap.scene === 'instant' && !/^(美团|淘宝闪购|京东)$/.test(platform)) return null;
+  // 平台白名单：优先使用服务端下发的 scenePlatforms（后续接入新平台只改服务端，小程序无需发版）
+  const rcfg = runtimeConfig && runtimeConfig.scenePlatforms;
+  const serverAllowed = rcfg && Array.isArray(rcfg[ap.scene]) ? rcfg[ap.scene] : null;
+  if (serverAllowed) {
+    const ok = serverAllowed.some(n => {
+      const s = String(n || '');
+      if (!s) return false;
+      if (s.slice(-1) === '*') return platform.indexOf(s.slice(0, -1)) === 0;
+      return platform === s;
+    });
+    if (!ok) return null;
+  } else {
+    // 旧版兜底白名单：电商为京东/淘宝/抖音，外卖仅美团/京东/淘宝闪购，本地生活仅美团/抖音，酒店/门票仅美团，闪购仅美团/淘宝闪购
+    if (ap.scene === 'ec' && !/^(京东|淘宝|抖音)$/.test(platform)) return null;
+    if (ap.scene === 'hotel' && platform !== '美团') return null;
+    if (ap.scene === 'ticket' && platform !== '美团') return null;
+    if (ap.scene === 'waimai' && !/^(美团|京东|淘宝闪购)$/.test(platform)) return null;
+    if (ap.scene === 'groupbuy' && !/^(美团|抖音)$/.test(platform)) return null;
+    if (ap.scene === 'instant' && !/^(美团|淘宝闪购|京东)$/.test(platform)) return null;
+  }
   // 合规：不接收 / 不展示跨平台比价，每个商品只展示自身所选平台
   const compares = [{ platform: String(platform || '平台'), price, pending: false, note: '' }];
   // 过滤内部 / 中转感标签（直连同步、实时数据等），仅保留面向用户的优惠标签
@@ -640,17 +669,22 @@ function activityAllowedForScene(scene, platform, text) {
 function normalizeActivity(a, isLocal) {
   if (!a || !a.id) return null;
   if (isHiddenPlatformText(a.platform) || isHiddenPlatformText(a.title)) return null;
+  // 服务端已做场景/平台过滤与隐藏判定：显式标记可见性后不再用本地旧白名单二次拦截（后续新增平台/换活动无需发版）
+  if (a.visible === false) return null;
   const title = humanizeText(String(a.title || '').replace(/聚推客/g, ''))
     .replace(/\s*[（(]?\s*[+＋]?\s*(?:CPA|CPS)(?:\s*[+＋]\s*(?:CPA|CPS))?\s*[）)]?/gi, '')
     .replace(/高佣/g, '高返').replace(/返佣/g, '返利').replace(/内部优惠/g, '专属优惠').trim();
   const rules = String(a.rules || a.faceValue || '');
-  const hv = isHighValueActivity(a);
+  // 优先信任服务端计算的高返/平台识别结果（旧缓存或本地兜底数据才走本地规则）
+  const hv = typeof a.highValue === 'boolean' ? a.highValue : isHighValueActivity(a);
   if (/拼多多/.test(title)) return null;
   if (/饿了么/.test(title) && !hv) return null;
-  const platform = inferActivityPlatform({ title, rules, platform: a.platform, actId: a.actId });
+  const rawPlat = String(a.displayPlatform || a.platform || '').trim();
+  const trustedPlat = rawPlat && !/合作平台|聚推客|上游|原平台/.test(rawPlat);
+  const platform = trustedPlat ? rawPlat : inferActivityPlatform({ title, rules, platform: a.platform, actId: a.actId });
   const text = [title, rules].join(' ');
-  if (platform === '精选活动' && !hv) return null;
-  if (!activityAllowedForScene(a.scene, platform, text) && !hv) return null;
+  if (!trustedPlat && platform === '精选活动' && !hv) return null;
+  if (a.visible !== true && !activityAllowedForScene(a.scene, platform, text) && !hv) return null;
   const group = hv ? benefitGroupOf(a) : null;
   return {
     id: String(a.id), title: title || '优惠活动', scene: a.scene || '',
@@ -980,6 +1014,7 @@ async function doLoad(force) {
     if (!home && !syncRes) throw new Error((syncErr && syncErr.message) || (homeErr && homeErr.message) || '网络异常');
 
     if (syncRes) {
+      if (syncRes.clientConfig) setRuntimeConfig(syncRes.clientConfig);
       const incoming = filterCityProducts((syncRes.items || []).map(p => normalizeProduct(p)).filter(Boolean), loc);
       const isDelta = syncRes.mode === 'delta' && state.products.length > 0;
       let products;
@@ -2519,6 +2554,7 @@ function wmStores(list, opts) {
 
 module.exports = {
   SCENES, SCENE_NOTES, NOTICE_DEFAULT, PLATFORM_ENTRIES, normalizeProduct,
+  getServerActivityEntries, getRuntimeConfig,
   searchRemote, clearRemoteSearch, canRemoteSearch,
   load, getState, onUpdate, setUser, scene, orderedScenes, getProduct, getActivity, byScene, searchProducts, recommended,
   ecOffers, ecPlatforms, comparesFor, selectedPlatform, actionInfo, isTaobaoPlatform,

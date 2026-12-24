@@ -454,6 +454,8 @@ API.loadCatalog = async function (loc) {
     notice: home.notice || '',
     scenes: Array.isArray(home.scenes) ? home.scenes : [],
     activities: Array.isArray(home.activities) ? home.activities : [],
+    activityEntries: home.activityEntries && typeof home.activityEntries === 'object' ? home.activityEntries : null,
+    clientConfig: home.clientConfig && typeof home.clientConfig === 'object' ? home.clientConfig : null,
     products: Array.isArray(home.products) ? home.products : [],
     allProducts: list
   };

@@ -47,7 +47,7 @@ function isSafeMiniPath(rawPath) {
 
 module.exports = {
   // 小程序版本号唯一来源：页面内展示与上传脚本均读取此值，发版时只改这里
-  APP_VERSION: '2.1.59',
+  APP_VERSION: '2.1.60',
   API_BASE_DEVELOP: 'http://127.0.0.1:3100',
   API_BASE_PRODUCTION: 'https://sljh.qining.xin',
   TARGET_APP_IDS,

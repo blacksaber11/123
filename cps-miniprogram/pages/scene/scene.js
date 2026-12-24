@@ -641,10 +641,13 @@ Page({
     const linkedActs = (st.activities || []).filter(a => a && catalog.activityHasLink(a));
     // 精选领券入口：外卖 / 闪购 / 酒店 / 门票把对应平台活动前置为独立入口
     let quickEntries = [];
-    if (key === 'waimai') quickEntries = pickEntries(WM_ENTRIES, linkedActs.filter(a => a.scene === 'waimai'));
-    else if (key === 'instant') quickEntries = pickEntries(INSTANT_ENTRIES, linkedActs.filter(a => a.scene === 'instant'));
-    else if (key === 'hotel') quickEntries = pickEntries(HOTEL_ENTRIES, linkedActs.filter(a => a.scene === 'hotel' || (a.scene === 'travel' && /酒店/.test(String(a.title || '')))));
-    else if (key === 'ticket') quickEntries = pickEntries(TICKET_ENTRIES, linkedActs.filter(a => a.scene === 'ticket'));
+    // 优先使用服务端下发的场景领券入口（换活动/改文案只改服务端，无需小程序发版）；旧版/离线时回退本地规则
+    const srvEntries = catalog.getServerActivityEntries ? catalog.getServerActivityEntries() : null;
+    const srvFor = (k) => (srvEntries && Array.isArray(srvEntries[k]) && srvEntries[k].length ? srvEntries[k] : null);
+    if (key === 'waimai') quickEntries = srvFor('waimai') || pickEntries(WM_ENTRIES, linkedActs.filter(a => a.scene === 'waimai'));
+    else if (key === 'instant') quickEntries = srvFor('instant') || pickEntries(INSTANT_ENTRIES, linkedActs.filter(a => a.scene === 'instant'));
+    else if (key === 'hotel') quickEntries = srvFor('hotel') || pickEntries(HOTEL_ENTRIES, linkedActs.filter(a => a.scene === 'hotel' || (a.scene === 'travel' && /酒店/.test(String(a.title || '')))));
+    else if (key === 'ticket') quickEntries = srvFor('ticket') || pickEntries(TICKET_ENTRIES, linkedActs.filter(a => a.scene === 'ticket'));
     // 团购场景页不再展示“大牌点餐”入口（品牌官方点餐仅在首页入口/品牌详情页按城市可用性承接）
     const memberProducts = key === 'software' ? buildMemberProducts() : [];
     let acts = (key === 'travel' || key === 'movie')
