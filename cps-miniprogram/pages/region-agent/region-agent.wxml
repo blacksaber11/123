@@ -1,0 +1,162 @@
+<view class="page">
+  <view class="container">
+    <view class="loading" wx:if="{{loading}}">正在加载区域代理数据…</view>
+
+    <view class="empty" wx:elif="{{notAgent}}">
+      <view class="empty-ic"><icon name="medal" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">当前账号不是有效区域代理</b>
+      <span class="empty-desc">开通区域代理后，可在这里查看本城市团长人数、订单数据、佣金收益与流水</span>
+      <button class="btn" bindtap="goIntro">查看区域代理介绍</button>
+    </view>
+
+    <view class="empty" wx:elif="{{error}}">
+      <view class="empty-ic"><icon name="info" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">加载失败</b>
+      <span class="empty-desc">{{error}}</span>
+      <button class="btn" bindtap="retry">重新加载</button>
+    </view>
+
+    <block wx:elif="{{summary}}">
+      <view class="ra-hero">
+        <view class="ra-top">
+          <view class="ra-ic"><icon name="medal" color="white" size="{{40}}" /></view>
+          <view class="ra-nm">
+            <b>{{summary.agent.cityName}} · {{summary.agent.cityLevelLabel}}代理</b>
+            <span>区域经理 · 到期 {{summary.agent.expireText || '—'}}{{cityCount > 1 ? ' · 共代理 ' + cityCount + ' 个城市' : ''}}</span>
+          </view>
+          <text class="ra-pill">生效中</text>
+        </view>
+        <view class="ra-sub">本页为小程序简版数据；带货团长排名、团长/用户明细、订单与提现等详细管理请进入区域经理管理端。</view>
+        <view class="ra-total" wx:if="{{cityCount > 1}}">
+          <view><text>全部城市团长</text><b>{{summary.teamTotal.leaderCount || 0}}</b></view>
+          <view><text>全部城市推客</text><b>{{summary.teamTotal.promoterCount || 0}}</b></view>
+          <view><text>全部城市用户</text><b>{{summary.teamTotal.userCount || 0}}</b></view>
+        </view>
+      </view>
+
+      <view class="ra-cities" wx:if="{{cityCount > 1}}">
+        <view class="ra-city {{item.id === selectedAgentId ? 'on' : ''}}" wx:for="{{cities}}" wx:key="id" data-id="{{item.id}}" bindtap="selectCity">
+          <b>{{item.cityName}}</b>
+          <text>{{item.cityLevelLabel}} · 团长 {{item.leaderCount}}</text>
+          <em wx:if="{{item.validOrders}}">订单 {{item.validOrders}}</em>
+        </view>
+      </view>
+      <view class="ra-switching" wx:if="{{switching}}">正在切换城市数据…</view>
+
+      <view class="ra-kpis">
+        <view class="ra-kpi">
+          <text>本城团长人数</text>
+          <b>{{summary.team.leaderCount}}<small>人</small></b>
+          <em>推客 {{summary.team.promoterCount}} 人 · 用户 {{summary.team.userCount}} 人</em>
+        </view>
+        <view class="ra-kpi">
+          <text>本周期有效订单</text>
+          <b>{{summary.kpi.validOrders || 0}}<small>单</small></b>
+          <em>门槛 {{summary.kpi.minValidOrdersTarget || 0}} 单</em>
+        </view>
+        <view class="ra-kpi">
+          <text>本周期有效业绩</text>
+          <b>¥{{summary.kpi.annualNetCYuan || '0.00'}}</b>
+          <em>目标 ¥{{summary.kpi.targetNetCYuan || '0.00'}}</em>
+        </view>
+        <view class="ra-kpi">
+          <text>本周期区域代理津贴</text>
+          <b>¥{{summary.kpi.regionalAwardYuan || '0.00'}}</b>
+          <em>以用户返利为基准计算</em>
+        </view>
+      </view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>年度经营考核</b><text class="small muted">{{summary.agent.cityLevelLabel}}城市标准</text></view>
+        <view class="ra-progress-row">
+          <view class="ra-progress-top"><text>年度有效业绩</text><text>¥{{summary.kpi.annualNetCYuan || '0.00'}} / ¥{{summary.kpi.targetNetCYuan || '0.00'}}</text></view>
+          <view class="ra-progress"><i style="width:{{summary.kpi.netPct}}%"></i></view>
+        </view>
+        <view class="ra-progress-row">
+          <view class="ra-progress-top"><text>年度有效订单</text><text>{{summary.kpi.validOrders || 0}} / {{summary.kpi.minValidOrdersTarget || 0}} 单</text></view>
+          <view class="ra-progress"><i style="width:{{summary.kpi.orderPct}}%"></i></view>
+        </view>
+        <view class="ra-kpi-state {{summary.kpi.qualified ? 'ok' : 'warn'}}">
+          {{summary.kpi.qualified ? '年度考核已达标，次年享 7 折续费' : '考核中：需同时达到年度有效业绩、有效订单门槛，且无违规、无欠款'}}
+        </view>
+      </view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>我的佣金收益</b><text class="small muted">累计 ¥{{summary.earnings.totalAmountYuan || '0.00'}}</text></view>
+        <view class="kv" wx:for="{{summary.earnings.totals}}" wx:key="key">
+          <text class="kv-k">{{item.label}}</text>
+          <text class="kv-v">¥{{item.amountYuan}} <text class="small muted">（{{item.beans}} 豆）</text></text>
+        </view>
+        <view class="ra-beans">
+          <view><text>可用金豆</text><b>{{summary.earnings.availableBeans || 0}}</b></view>
+          <view><text>待结算金豆</text><b>{{summary.earnings.pendingBeans || 0}}</b></view>
+          <view><text>累计获得金豆</text><b>{{summary.earnings.totalEarnedBeans || 0}}</b></view>
+        </view>
+      </view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>最近流水</b><text class="small muted">最近 {{summary.flows.length}} 条</text></view>
+        <view class="empty" wx:if="{{!summary.flows.length}}" style="padding:26rpx 0">
+          <span class="empty-desc">暂无佣金流水，订单结算后会显示在这里</span>
+        </view>
+        <view class="ra-flow" wx:for="{{summary.flows}}" wx:key="id">
+          <view class="ra-flow-main">
+            <b>{{item.typeLabel}}</b>
+            <text class="small muted">{{item.timeText}}</text>
+          </view>
+          <view class="ra-flow-amt {{item.isNegative ? 'neg' : 'pos'}}">
+            <b>{{item.isNegative ? '' : '+'}}¥{{item.amountYuan}}</b>
+            <text class="small muted">{{item.beans}} 豆</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="card ra-console">
+        <view class="sec-head" style="margin-top:0"><b>区域经理管理端</b><text class="small muted">{{cityCount > 1 ? '一个账号统一管理 ' + cityCount + ' 个城市' : '本城市详细管理'}}</text></view>
+        <view class="small muted" style="line-height:1.8">带货团长排名、团长与用户明细、订单管理、员工管理、提现与结算等详细功能，请登录区域经理管理端查看。</view>
+
+        <view class="ra-acc" wx:if="{{summary.console.account && summary.console.account.username}}">
+          <view class="ra-acc-head">
+            <text>管理端登录账号</text>
+            <text class="ra-acc-tag warn" wx:if="{{summary.console.account.mustChangePassword}}">首次使用请设置密码</text>
+            <text class="ra-acc-tag done" wx:else>密码已设置</text>
+          </view>
+          <view class="ra-acc-row">
+            <text class="ra-acc-k">账号</text>
+            <text class="ra-acc-v">{{summary.console.account.username}}</text>
+            <text class="ra-acc-copy" bindtap="copyAccount">复制</text>
+          </view>
+
+          <view class="ra-setup" wx:if="{{summary.console.account.mustChangePassword}}">
+            <view class="ra-setup-tip">首次使用请自行设置管理端登录密码（账号由平台提供，不可修改），需输入两次确认。</view>
+            <view class="ra-setup-field">
+              <text class="ra-setup-k">新密码</text>
+              <input class="ra-setup-input" password maxlength="64" placeholder="至少 10 位，包含字母和数字" value="{{pwInput}}" bindinput="onPwInput" />
+            </view>
+            <view class="ra-setup-field">
+              <text class="ra-setup-k">确认密码</text>
+              <input class="ra-setup-input" password maxlength="64" placeholder="请再次输入新密码" value="{{pwConfirm}}" bindinput="onPwConfirm" />
+            </view>
+            <button class="btn primary block" loading="{{pwSaving}}" disabled="{{pwSaving}}" style="margin-top:16rpx" bindtap="submitPassword">确认设置密码</button>
+            <view class="small muted" style="margin-top:12rpx;line-height:1.7">设置完成后密码不再显示在页面上，可点击下方「复制密码」去管理端登录页粘贴登录。</view>
+          </view>
+
+          <block wx:else>
+            <view class="ra-acc-row">
+              <text class="ra-acc-k">密码</text>
+              <text class="ra-acc-v muted">已设置（不显示）</text>
+              <text class="ra-acc-copy" bindtap="copyPassword">复制密码</text>
+            </view>
+            <button class="btn primary block" style="margin-top:16rpx" bindtap="copyAllAccount">{{hasSavedPassword ? '一键复制账号密码' : '复制账号'}}</button>
+          </block>
+        </view>
+        <view class="ra-acc-empty" wx:else>
+          <text class="small muted">平台尚未生成管理端账号，可联系平台客服生成（开通审批通过后会自动生成）。</text>
+        </view>
+
+        <button class="btn orange block" style="margin-top:20rpx" bindtap="goConsole">进入区域经理管理端</button>
+        <view class="small muted" style="text-align:center;margin-top:12rpx">{{summary.console.account && summary.console.account.mustChangePassword ? '请先设置管理端登录密码，再复制账号密码去登录' : '复制账号密码后，在管理端登录页粘贴即可登录'}}</view>
+      </view>
+    </block>
+  </view>
+</view>

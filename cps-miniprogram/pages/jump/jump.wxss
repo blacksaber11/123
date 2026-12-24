@@ -1,0 +1,89 @@
+.page {
+  min-height: 100vh;
+  padding: 48rpx 32rpx;
+  box-sizing: border-box;
+}
+
+.card {
+  background: #ffffff;
+  border-radius: 24rpx;
+  padding: 40rpx 32rpx;
+  box-shadow: 0 12rpx 40rpx rgba(31, 38, 51, 0.06);
+}
+
+.badge {
+  display: inline-block;
+  padding: 8rpx 20rpx;
+  border-radius: 999rpx;
+  background: #eaf2ff;
+  color: #3b7bff;
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.title {
+  margin-top: 24rpx;
+  font-size: 36rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #1f2633;
+}
+
+.meta {
+  margin-top: 12rpx;
+  font-size: 28rpx;
+  color: #5b6472;
+}
+
+.tip {
+  margin-top: 28rpx;
+  padding: 22rpx 24rpx;
+  border-radius: 16rpx;
+  background: #f5f8ff;
+  color: #3d4a5f;
+  font-size: 26rpx;
+  line-height: 1.7;
+}
+
+.tip.error {
+  background: #fff2f0;
+  color: #c0392b;
+}
+
+.primary {
+  margin-top: 32rpx;
+  background: #3b7bff !important;
+  color: #ffffff !important;
+  border-radius: 16rpx;
+  font-size: 32rpx;
+  font-weight: 600;
+}
+
+.ghost {
+  margin-top: 20rpx;
+  background: #f2f5fa !important;
+  color: #2f3a4c !important;
+  border-radius: 16rpx;
+  font-size: 28rpx;
+}
+
+.link {
+  margin-top: 20rpx;
+  background: transparent !important;
+  color: #8b93a1 !important;
+  font-size: 26rpx;
+}
+
+.link::after,
+.primary::after,
+.ghost::after {
+  border: none;
+}
+
+.target {
+  margin-top: 28rpx;
+  text-align: center;
+  color: #9aa1ad;
+  font-size: 24rpx;
+  word-break: break-all;
+}

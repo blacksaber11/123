@@ -135,6 +135,101 @@ async function findByRaw(rawTx, col, indexName, args) {
   return docs;
 }
 
+/**
+ * 批量写入文档并同步维护二级索引（仅 MySQL 走多行 SQL；其他驱动退化为逐条写入）。
+ * rows: [{ id, patch, insert }]：已存在记录合并 patch（skipExisting 返回 true 时跳过），不存在则用 insert 生成新文档。
+ */
+async function bulkUpsertInTx(rawTx, tx, col, rows, opts = {}) {
+  assertCollection(col);
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return { upserted: 0, skipped: 0 };
+  const now = opts.now || Date.now();
+  if (typeof rawTx.bulkGet !== 'function' || typeof rawTx.bulkPut !== 'function') {
+    let upserted = 0;
+    let skipped = 0;
+    for (const row of list) {
+      const sid = String(row.id);
+      const ex = await tx.get(col, sid);
+      if (ex) {
+        if (opts.skipExisting && opts.skipExisting(ex)) { skipped += 1; continue; }
+        if (opts.unchanged && opts.unchanged(ex, row.patch || {})) { skipped += 1; continue; }
+        await tx.update(col, sid, row.patch || {}, { expectedVersion: ex._v });
+      } else {
+        const base = typeof row.insert === 'function' ? row.insert() : (row.insert || {});
+        await tx.insert(col, sid, base);
+      }
+      upserted += 1;
+    }
+    return { upserted, skipped };
+  }
+  let upserted = 0;
+  let skipped = 0;
+  const ids = Array.from(new Set(list.map(r => String(r.id))));
+  const existingDocs = await rawTx.bulkGet(col, ids, { lock: opts.lockExisting !== false });
+  const existingMap = new Map(existingDocs.map(d => [String(d.id), d]));
+  const finals = [];
+  const befores = new Map();
+  for (const row of list) {
+    const sid = String(row.id);
+    const ex = existingMap.get(sid);
+    if (ex) {
+      if (opts.skipExisting && opts.skipExisting(ex)) { skipped += 1; continue; }
+      if (opts.unchanged && opts.unchanged(ex, row.patch || {})) { skipped += 1; continue; }
+      const rec = { ...ex, ...(row.patch || {}), id: sid, _v: (Number(ex._v) || 1) + 1, createdAt: ex.createdAt, updatedAt: row.updatedAt || now };
+      finals.push(rec);
+      befores.set(sid, ex);
+    } else {
+      const base = typeof row.insert === 'function' ? row.insert() : (row.insert || {});
+      const rec = { ...base, id: sid, _v: 1, createdAt: base.createdAt || now, updatedAt: base.updatedAt || now };
+      finals.push(rec);
+    }
+    upserted += 1;
+  }
+  if (!finals.length) return { upserted, skipped };
+  await rawTx.bulkPut(col, finals);
+  const defs = INDEX_DEFS[col];
+  if (!defs) return { upserted, skipped };
+  const ops = new Map();
+  const touch = (indexName, def, value) => {
+    const id = hashId(col, indexName, value);
+    let op = ops.get(id);
+    if (!op) { op = { id, indexName, def, value, add: new Set(), remove: new Set() }; ops.set(id, op); }
+    return op;
+  };
+  for (const rec of finals) {
+    const before = befores.get(String(rec.id));
+    for (const [indexName, def] of Object.entries(defs)) {
+      const oldV = before ? indexValue(def, before) : null;
+      const newV = indexValue(def, rec);
+      if (oldV === newV) continue;
+      if (oldV !== null) touch(indexName, def, oldV).remove.add(String(rec.id));
+      if (newV !== null) touch(indexName, def, newV).add.add(String(rec.id));
+    }
+  }
+  if (!ops.size) return { upserted, skipped };
+  const buckets = await rawTx.bulkGet('record_index', Array.from(ops.keys()), { lock: true });
+  const bucketMap = new Map(buckets.map(b => [String(b.id), b]));
+  const puts = [];
+  const removes = [];
+  for (const op of ops.values()) {
+    const bucket = bucketMap.get(op.id);
+    const oldIds = bucket && Array.isArray(bucket.ids) ? bucket.ids.map(String) : [];
+    let cur = op.remove.size ? oldIds.filter(x => !op.remove.has(x)) : oldIds.slice();
+    for (const id of op.add) if (!cur.includes(id)) cur.push(id);
+    if (cur.length === 0) { if (bucket) removes.push(op.id); continue; }
+    if (op.def.unique && cur.length > 1) throw new ConflictError(`唯一约束冲突: ${col}.${op.indexName}`);
+    if (bucket) {
+      if (cur.length === oldIds.length && cur.every((v, i) => v === oldIds[i])) continue;
+      puts.push({ ...bucket, id: op.id, ids: cur, updatedAt: now, _v: (Number(bucket._v) || 1) + 1 });
+    } else {
+      puts.push({ id: op.id, collection: col, indexName: op.indexName, value: op.value, ids: cur, unique: !!op.def.unique, createdAt: now, updatedAt: now, _v: 1 });
+    }
+  }
+  if (puts.length) await rawTx.bulkPut('record_index', puts);
+  if (removes.length) await rawTx.bulkRemove('record_index', removes);
+  return { upserted, skipped };
+}
+
 function makeIndexedTx(rawTx, readOnly = false) {
   const tx = {
     get: (col, id, opts) => rawTx.get(col, id, opts),
@@ -142,6 +237,7 @@ function makeIndexedTx(rawTx, readOnly = false) {
     findBy: (col, indexName, ...args) => findByRaw(rawTx, col, indexName, args)
   };
   if (readOnly) return tx;
+  tx.bulkUpsert = (col, rows, opts = {}) => bulkUpsertInTx(rawTx, tx, col, rows, opts);
   tx.reserve = (s, k, d) => rawTx.reserve(s, k, d);
   tx.release = (s, k) => rawTx.release(s, k);
   tx.insert = async (col, id, doc) => {
@@ -209,6 +305,7 @@ class IndexedStore {
   insert(col, id, doc) { return this.transaction(tx => tx.insert(col, id, doc)); }
   update(col, id, patch, opts) { return this.transaction(tx => tx.update(col, id, patch, opts)); }
   remove(col, id) { return this.transaction(tx => tx.remove(col, id)); }
+  bulkUpsert(col, rows, opts) { return this.transaction(tx => tx.bulkUpsert(col, rows, opts)); }
   ping() { return this.inner.ping(); }
   close() { return this.inner.close(); }
   compact() { return this.inner.compact ? this.inner.compact() : Promise.resolve(); }

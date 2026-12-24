@@ -1,0 +1,295 @@
+/**
+ * 定位与城市选择（对齐 H5 版本的定位能力）：
+ * wx.getLocation 获取经纬度 → 服务端 /api/locations/reverse 反查「市 · 区 · 街道」；
+ * 逆地理失败或城市未开通时，按本地全国城市经纬度匹配最近已开通城市（与 H5 算法一致）；
+ * 支持省 / 市 / 区手动选择；缓存到本机 30 分钟；未授权时保留缓存并标记 denied，由页面引导开启。
+ */
+const API = require('./api');
+const REGIONS = require('../data/regions');
+
+const LOC_KEY = 'cps_mp_location_v1';
+const CITY_KEY = 'cps_mp_city_v1';
+const FRESH_MS = 30 * 60 * 1000;
+const DEFAULT_CITY = '南京市';
+const DEFAULT_PROVINCE = '江苏省';
+
+const CITY_INDEX = {};
+REGIONS.forEach(reg => {
+  (reg.cities || []).forEach(ct => {
+    CITY_INDEX[ct.city] = {
+      province: reg.province,
+      city: ct.city,
+      lat: Number(ct.lat),
+      lng: Number(ct.lng),
+      districts: Array.isArray(ct.districts) ? ct.districts : [],
+      supported: !!ct.supported
+    };
+  });
+});
+
+function storageGet(key) {
+  try { return wx.getStorageSync(key) || null; } catch (e) { return null; }
+}
+function storageSet(key, val) {
+  try { wx.setStorageSync(key, val); } catch (e) { /* 忽略 */ }
+}
+
+function cityMeta(city) { return CITY_INDEX[String(city || '')] || null; }
+function isSupportedCity(city) { const m = cityMeta(city); return !!(m && m.supported); }
+
+/** 按经纬度匹配最近的已开通城市（H5 同款：平方距离最小） */
+function nearestSupportedCity(lat, lng) {
+  const la = Number(lat);
+  const ln = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(ln)) return null;
+  let best = null;
+  let bestD = Infinity;
+  REGIONS.forEach(reg => {
+    (reg.cities || []).forEach(ct => {
+      if (!ct.supported) return;
+      const clat = Number(ct.lat);
+      const clng = Number(ct.lng);
+      if (!Number.isFinite(clat) || !Number.isFinite(clng)) return;
+      const d = Math.pow(clat - la, 2) + Math.pow(clng - ln, 2);
+      if (d < bestD) {
+        bestD = d;
+        best = { province: reg.province, city: ct.city, lat: clat, lng: clng, districts: ct.districts || [] };
+      }
+    });
+  });
+  return best;
+}
+
+/** 未开通且无坐标的城市：回退到同省首个已开通城市（通常为省会） */
+function pickSupportedInProvince(province) {
+  const reg = REGIONS.find(r => r.province === province);
+  if (!reg) return null;
+  const ct = (reg.cities || []).find(c => c.supported);
+  if (!ct) return null;
+  return { province: reg.province, city: ct.city, lat: ct.lat, lng: ct.lng, districts: ct.districts || [] };
+}
+
+function cached() {
+  const loc = storageGet(LOC_KEY);
+  if (loc && loc.city) {
+    if (!loc.shortLabel) loc.shortLabel = buildShortLabel(loc) || loc.label || loc.city;
+    return loc;
+  }
+  const city = storageGet(CITY_KEY);
+  return city ? { city, label: String(city), shortLabel: String(city), precise: false, manual: true } : null;
+}
+
+function current() {
+  const c = cached();
+  if (c) return c;
+  return {
+    province: DEFAULT_PROVINCE, city: DEFAULT_CITY, district: '', street: '',
+    label: DEFAULT_CITY, shortLabel: DEFAULT_CITY, precise: false, manual: false, denied: false
+  };
+}
+
+function cityName() { return current().city || DEFAULT_CITY; }
+function label() { return current().label || cityName(); }
+
+function save(loc) {
+  const v = Object.assign({ updatedAt: Date.now() }, loc || {});
+  if (v.city) {
+    storageSet(LOC_KEY, v);
+    storageSet(CITY_KEY, v.city);
+  }
+  return v;
+}
+
+function buildLabel(o) {
+  const parts = [o.city];
+  if (o.district) parts.push(o.district);
+  if (o.street && o.street !== o.district) parts.push(o.street);
+  return parts.filter(Boolean).join(' · ');
+}
+
+/** 首页顶栏精简标签：优先显示「区 · 街道」，避免完整标签被截断后只看到市名 */
+function buildShortLabel(o) {
+  const city = String((o && o.city) || '').trim();
+  const district = String((o && o.district) || '').trim();
+  const street = String((o && o.street) || '').trim();
+  if (street) return district && street.indexOf(district) < 0 ? district + ' · ' + street : street;
+  if (district) return city ? city + ' · ' + district : district;
+  return city;
+}
+
+/**
+ * 手动选择城市（可选省 / 市 / 区）：
+ * 支持 setManual('南京市') 或 setManual({ province, city, district })
+ * 清空旧经纬度，避免继续用上一个位置做附近筛选。
+ */
+function setManual(input) {
+  let city = '';
+  let district = '';
+  let province = '';
+  if (input && typeof input === 'object') {
+    city = String(input.city || '').trim().slice(0, 30);
+    district = String(input.district || '').trim().slice(0, 30);
+    province = String(input.province || '').trim().slice(0, 30);
+  } else {
+    city = String(input || '').trim().slice(0, 30);
+  }
+  if (!city) return current();
+  let meta = cityMeta(city);
+  // 未开通城市：自动落到最近的已开通城市，避免选到没有同城供给的城市
+  if (meta && !meta.supported) {
+    const near = (Number.isFinite(meta.lat) && Number.isFinite(meta.lng) ? nearestSupportedCity(meta.lat, meta.lng) : null)
+      || pickSupportedInProvince(meta.province);
+    if (near) {
+      city = near.city;
+      district = '';
+      province = near.province;
+      meta = cityMeta(city);
+    }
+  }
+  if (meta) {
+    province = province || meta.province || '';
+    if (district && meta.districts.length && meta.districts.indexOf(district) < 0) district = '';
+  }
+  const labelText = district ? `${city} · ${district}` : city;
+  const loc = save({
+    province, city, district, street: '',
+    label: labelText,
+    shortLabel: labelText,
+    precise: false, manual: true, denied: false,
+    updatedAt: Date.now()
+  });
+  API.reportLocation(city, { district }).catch(() => {});
+  return loc;
+}
+
+/** 微信隐私协议授权：真实设备上未同意隐私协议时 wx.getLocation 会直接失败，需先拉起官方隐私授权弹窗 */
+function ensurePrivacyAuthorized() {
+  return new Promise((resolve) => {
+    if (typeof wx === 'undefined' || typeof wx.requirePrivacyAuthorize !== 'function') return resolve(true);
+    const ask = () => {
+      try {
+        wx.requirePrivacyAuthorize({
+          success: () => resolve(true),
+          fail: () => resolve(false)
+        });
+      } catch (e) { resolve(true); }
+    };
+    if (typeof wx.getPrivacySetting === 'function') {
+      try {
+        wx.getPrivacySetting({
+          success: (res) => {
+            if (!res || !res.needAuthorization) return resolve(true);
+            ask();
+          },
+          fail: () => resolve(true)
+        });
+      } catch (e) { resolve(true); }
+      return;
+    }
+    ask();
+  });
+}
+
+async function getWxLocation() {
+  if (typeof wx === 'undefined' || typeof wx.getLocation !== 'function') {
+    throw new Error('NO_LOCATION_API');
+  }
+  const privacyOk = await ensurePrivacyAuthorized();
+  if (!privacyOk) throw new Error('PRIVACY_DENIED');
+  return new Promise((resolve, reject) => {
+    wx.getLocation({
+      type: 'gcj02',
+      isHighAccuracy: true,
+      highAccuracyExpireTime: 4000,
+      success: (res) => {
+        const lat = Number(res && res.latitude);
+        const lng = Number(res && res.longitude);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) resolve({ lat, lng });
+        else reject(new Error('INVALID_COORDS'));
+      },
+      fail: (err) => reject(err || new Error('LOCATION_FAIL'))
+    });
+  });
+}
+
+/**
+ * 获取并刷新定位（force=true 忽略 30 分钟缓存；手动选择的城市不自动覆盖，除非 force）。
+ * 返回 { province, city, district, street, label, lat, lng, precise, updatedAt }
+ */
+async function doLocate(force) {
+  const prev = cached();
+  if (!force && prev) {
+    if (prev.manual && !prev.denied) return prev;
+    if (prev.lat !== undefined && prev.lat !== null && prev.lng !== undefined && prev.lng !== null && (Date.now() - (prev.updatedAt || 0) < FRESH_MS)) return prev;
+  }
+  let pos = null;
+  try {
+    pos = await getWxLocation();
+  } catch (e) {
+    // 未授权 / 隐私协议未同意 / 定位失败：保留历史定位或城市并标记 denied，由页面引导开启定位权限
+    const privacyDenied = !!(e && e.message === 'PRIVACY_DENIED');
+    const base = prev || { province: DEFAULT_PROVINCE, city: DEFAULT_CITY, district: '', street: '', label: DEFAULT_CITY, shortLabel: DEFAULT_CITY, precise: false, manual: false };
+    return save(Object.assign({}, base, { denied: true, privacyDenied, updatedAt: Date.now() }));
+  }
+  let rev = null;
+  try { rev = await API.reverseGeo(pos.lat, pos.lng); } catch (e) { rev = null; }
+  const actualCity = (rev && rev.city) ? String(rev.city) : '';
+  let city = actualCity;
+  const district = (rev && rev.district) ? String(rev.district) : '';
+  const street = (rev && rev.street) ? String(rev.street) : '';
+  const precise = !!(rev && rev.precise) || !!street;
+  // 逆地理返回的完整标签（市 · 区 · 街道）优先原样使用，避免被本地城市字典吞掉街道
+  const revLabel = (rev && rev.label) ? String(rev.label) : buildLabel({ city: actualCity, district, street });
+  let labelText = revLabel;
+  if (!city || !isSupportedCity(city)) {
+    // 逆地理无结果或所在城市未开通：用本地全国城市坐标就近匹配（H5 同款算法）；
+    // 筛选城市落到就近已开通城市，但展示标签仍保留实际定位到的区/街道
+    const near = nearestSupportedCity(pos.lat, pos.lng)
+      || pickSupportedInProvince((rev && rev.province) || (prev && prev.province) || '');
+    if (near) {
+      city = near.city;
+      labelText = revLabel || buildLabel({ city: actualCity || near.city, district, street });
+    } else if (!city) {
+      city = (prev && prev.city) || DEFAULT_CITY;
+      labelText = revLabel || city;
+    }
+  }
+  if (!labelText) labelText = buildLabel({ city: actualCity || city, district, street }) || city;
+  const loc = save({
+    province: (rev && rev.province) || (cityMeta(city) && cityMeta(city).province) || '',
+    city, actualCity: actualCity || city, district, street,
+    label: labelText,
+    shortLabel: buildShortLabel({ city: actualCity || city, district, street }) || labelText || city,
+    lat: pos.lat, lng: pos.lng,
+    precise,
+    source: (rev && rev.source) || 'gps',
+    denied: false, privacyDenied: false, manual: false,
+    updatedAt: Date.now()
+  });
+  API.reportLocation(city, { lat: pos.lat, lng: pos.lng, district, street }).catch(() => {});
+  return loc;
+}
+
+// 并发调用去重：首屏与目录加载同时触发定位时只发起一次 wx.getLocation / 逆地理请求
+let locatingPromise = null;
+function locate(force) {
+  if (locatingPromise) return locatingPromise;
+  locatingPromise = doLocate(force).finally(() => { locatingPromise = null; });
+  return locatingPromise;
+}
+
+module.exports = {
+  DEFAULT_CITY,
+  REGIONS,
+  cached,
+  current,
+  cityName,
+  label,
+  cityMeta,
+  isSupportedCity,
+  nearestSupportedCity,
+  pickSupportedInProvince,
+  setManual,
+  locate,
+  getWxLocation
+};

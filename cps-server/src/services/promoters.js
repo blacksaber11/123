@@ -5,6 +5,7 @@ const { badRequest, forbidden, notFound, conflict, newId, yuan, monthKey, prevMo
 const { getCommissionConfig, getPromoterLevels, audit, verifyDualReview } = require('./config');
 const { inspectText } = require('./catalog');
 const { encryptField } = require('../security/crypto');
+const { isPublicChannelBlocked } = require('../domain/channels');
 
 async function notify(storeOrTx, userId, type, title, content) {
   await storeOrTx.insert('notifications', newId('ntf'), { userId, type, title, content, read: false, createdAt: Date.now() });
@@ -21,6 +22,23 @@ async function computeLeaderQualifiedAt(storeOrTx, leader, atMs) {
 
 async function resolveTeamContext(storeOrTx, buyer, sharer, atMs) {
   let teamId = null;
+  // 员工：归属团长组织时，业绩计入所属团长团队
+  const empLeaderTeamId = async (u) => {
+    if (!u || !(u.role === 'employee' || u.isEmployee)) return null;
+    if (u.employeeOrgType !== 'leader') return null;
+    if (u.employeeOwnerId) {
+      const t = await storeOrTx.get('teams', u.employeeOwnerId);
+      if (t && t.status === 'active') return t.id;
+    }
+    if (u.employeeOwnerUserId) {
+      const leader = await storeOrTx.get('users', u.employeeOwnerUserId);
+      if (leader && leader.isLeader && leader.leaderTeamId) {
+        const t = await storeOrTx.get('teams', leader.leaderTeamId);
+        if (t && t.status === 'active') return t.id;
+      }
+    }
+    return null;
+  };
   if (buyer && buyer.teamId) {
     const buyerTeam = await storeOrTx.get('teams', buyer.teamId);
     if (buyerTeam && buyerTeam.status === 'active') {
@@ -31,6 +49,7 @@ async function resolveTeamContext(storeOrTx, buyer, sharer, atMs) {
       }
     }
   }
+  if (!teamId) teamId = await empLeaderTeamId(buyer);
   if (!teamId && sharer && sharer.teamId) {
     const sharerTeam = await storeOrTx.get('teams', sharer.teamId);
     if (sharerTeam && sharerTeam.status === 'active') {
@@ -38,6 +57,7 @@ async function resolveTeamContext(storeOrTx, buyer, sharer, atMs) {
       if (member || (sharer.isLeader && sharer.leaderTeamId === sharerTeam.id)) teamId = sharerTeam.id;
     }
   }
+  if (!teamId) teamId = await empLeaderTeamId(sharer);
   if (!teamId) return null;
   const team = await storeOrTx.get('teams', teamId);
   if (!team || team.status !== 'active') return null;
@@ -55,6 +75,116 @@ async function resolveTeamContext(storeOrTx, buyer, sharer, atMs) {
 
 function publicTeamMember(m, user) {
   return { userId: user.id, uid: user.id.slice(-6).toUpperCase(), nickname: maskNickname(user.nickname), level: user.level, joinedAt: m.joinedAt, status: m.status };
+}
+
+const INVITE_WINDOW_DAYS = 15;
+const INVITE_WINDOW_MS = INVITE_WINDOW_DAYS * 86400000;
+
+function relationExpiresAtOf(rel) {
+  if (!rel) return 0;
+  const explicit = Number(rel.expiresAt) || 0;
+  if (explicit > 0) return explicit;
+  return (Number(rel.lastOrderAt) || Number(rel.boundAt) || Number(rel.createdAt) || 0) + INVITE_WINDOW_MS;
+}
+
+async function getActiveInviteRelation(storeOrTx, inviteeId, now = Date.now()) {
+  if (!inviteeId) return null;
+  const rels = (await storeOrTx.findBy('user_relations', 'inviteeId', inviteeId)).filter(r => r.status === 'active');
+  const valid = rels.filter(r => relationExpiresAtOf(r) > now);
+  valid.sort((a, b) => (Number(b.boundAt || b.createdAt) || 0) - (Number(a.boundAt || a.createdAt) || 0));
+  return valid[0] || null;
+}
+
+/** 可作为邀请人的角色：已开通推客或团长/区域代理（角色未过期、未冻结/封禁） */
+function inviterEligible(inviter, now = Date.now()) {
+  if (!inviter) return false;
+  if (inviter.riskStatus === 'banned' || inviter.riskStatus === 'frozen') return false;
+  if (inviter.opened) return true;
+  if (inviter.role === 'leader' || inviter.role === 'region_agent') {
+    return !inviter.roleExpireAt || Number(inviter.roleExpireAt) > now;
+  }
+  return false;
+}
+
+async function bindInviterTx(tx, invitee, inviter, { source = 'share_link', meta = {}, now = Date.now() } = {}) {
+  if (!invitee || !inviter) return { ok: false, reason: 'INVALID' };
+  if (invitee.id === inviter.id) return { ok: false, reason: 'SELF' };
+  if (!inviterEligible(inviter, now)) return { ok: false, reason: 'NOT_PROMOTER' };
+  if (inviter.riskStatus === 'banned' || inviter.riskStatus === 'frozen') return { ok: false, reason: 'INVITER_BLOCKED' };
+  if (invitee.riskStatus === 'banned') return { ok: false, reason: 'USER_BLOCKED' };
+  // 先检查当前有效绑定，15 天内未下单的老绑定按过期处理
+  const current = await getActiveInviteRelation(tx, invitee.id, now);
+  if (current) {
+    if (current.inviterId === inviter.id) {
+      return { ok: true, already: true, inviterId: inviter.id, inviterInviteCode: inviter.inviteCode || '', expiresAt: relationExpiresAtOf(current), firstBoundAt: current.boundAt || current.createdAt };
+    }
+    return { ok: false, reason: 'ALREADY_BOUND', inviterId: current.inviterId };
+  }
+  // 清理该用户所有已过期但状态仍为 active 的旧关系
+  const oldRels = (await tx.findBy('user_relations', 'inviteeId', invitee.id)).filter(r => r.status === 'active');
+  for (const r of oldRels) {
+    if (relationExpiresAtOf(r) <= now) {
+      await tx.update('user_relations', r.id, { status: 'expired', expiredAt: now, expireReason: 'inactive_15d', expiresAt: relationExpiresAtOf(r), updatedAt: now }, { expectedVersion: r._v });
+    }
+  }
+  // 互为下级 / 循环绑定检测：沿邀请人当前有效上级链向上回溯，若回到当前用户则拒绝
+  let cursorId = inviter.id;
+  let steps = 0;
+  while (cursorId) {
+    const rel = await getActiveInviteRelation(tx, cursorId, now);
+    if (!rel) break;
+    const upId = rel.inviterId;
+    if (!upId) break;
+    if (upId === invitee.id) return { ok: false, reason: cursorId === inviter.id ? 'MUTUAL' : 'CYCLE' };
+    steps += 1;
+    if (steps > 100) return { ok: false, reason: 'CYCLE' };
+    cursorId = upId;
+  }
+  const boundAt = now;
+  const expiresAt = now + INVITE_WINDOW_MS;
+  const rel = await tx.insert('user_relations', newId('rel'), {
+    inviterId: inviter.id, inviteeId: invitee.id, inviteCode: inviter.inviteCode || '',
+    bindSource: source, boundAt, lastOrderAt: null, expiresAt, lockedUntil: expiresAt,
+    inviteWindowDays: INVITE_WINDOW_DAYS, status: 'active', createdAt: now
+  });
+  await tx.update('users', invitee.id, {
+    inviterId: inviter.id, inviterInviteCode: inviter.inviteCode || null,
+    boundAt, bindSource: source, inviterExpiresAt: expiresAt, updatedAt: now
+  });
+  await audit(tx, { action: 'bind_invite', module: 'users', actor: { type: 'user', id: invitee.id, name: invitee.nickname, role: 'user' }, target: invitee.id, detail: { inviterId: inviter.id, inviteCode: inviter.inviteCode || '', bindSource: source, expiresAt }, ip: meta.ip, requestId: meta.requestId });
+  return { ok: true, bound: true, inviterId: inviter.id, inviterInviteCode: inviter.inviteCode || '', boundAt, expiresAt, bindSource: source, relationId: rel.id };
+}
+
+/** 下单后刷新上级绑定有效期：15 天内有新订单则续期 15 天 */
+async function touchInviteRelationOnOrder(storeOrTx, inviteeId, now = Date.now()) {
+  const rel = await getActiveInviteRelation(storeOrTx, inviteeId, now);
+  if (!rel) return null;
+  const expiresAt = now + INVITE_WINDOW_MS;
+  try {
+    const fresh = await storeOrTx.get('user_relations', rel.id);
+    if (fresh && fresh.status === 'active') {
+      await storeOrTx.update('user_relations', rel.id, { lastOrderAt: now, expiresAt, lockedUntil: expiresAt, updatedAt: now }, { expectedVersion: fresh._v });
+    }
+    const invitee = await storeOrTx.get('users', inviteeId);
+    if (invitee && invitee.inviterId === rel.inviterId) {
+      await storeOrTx.update('users', inviteeId, { inviterExpiresAt: expiresAt, updatedAt: now }, { expectedVersion: invitee._v });
+    }
+  } catch (e) { /* 续期失败不影响下单 */ }
+  return { inviterId: rel.inviterId, expiresAt };
+}
+
+/** 服务端内部自动绑定：点击分享链接/转链时把用户绑定为该推客的下级 */
+async function autoBindByPromoter(ctx, user, promoterId, meta = {}, source = 'share_link') {
+  if (!user || !promoterId || user.id === promoterId) return { ok: true, bound: false, reason: 'SELF' };
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const invitee = await tx.get('users', user.id);
+    const inviter = await tx.get('users', String(promoterId));
+    if (!invitee || !inviter) return { ok: true, bound: false, reason: 'NOT_FOUND' };
+    const r = await bindInviterTx(tx, invitee, inviter, { source, meta, now: Date.now() });
+    if (!r.ok) return { ok: true, bound: false, reason: r.reason, inviterId: r.inviterId || null };
+    return { ok: true, bound: !!r.bound, already: !!r.already, inviterId: r.inviterId, expiresAt: r.expiresAt, bindSource: source };
+  });
 }
 
 async function promoterOverview(ctx, user) {
@@ -83,6 +213,11 @@ async function promoterOverview(ctx, user) {
     return s + (snap && snap.sharerId === user.id ? snap.sharerCommissionCents : 0);
   }, 0);
   return {
+    role: user.role || 'normal',
+    isEmployee: user.role === 'employee' || !!user.isEmployee,
+    serviceCity: user.serviceCity || null,
+    tierPlanKey: user.tierPlanKey || null,
+    roleExpireAt: user.roleExpireAt || null,
     opened: !!user.opened,
     level: user.level,
     levelName: (levels.levels[user.level] || levels.levels[1]).name,
@@ -137,7 +272,7 @@ async function createPromoterLink(ctx, user, input, meta = {}) {
     if (!fresh.opened) throw forbidden('未开通推客不可生成推广链接');
     if (fresh.riskStatus === 'frozen' || fresh.riskStatus === 'banned') throw forbidden('账号存在风控限制，暂不可转链');
     const product = await tx.get('products', String(input.productId || ''));
-    if (!product || product.status !== 'active') throw notFound('商品不存在或已下架');
+    if (!product || product.status !== 'active' || isPublicChannelBlocked(product.channelKey)) throw notFound('商品不存在或已下架');
     const ch = await tx.get('channels', product.channelKey);
     if (!ch || ch.status !== 'connected') throw badRequest('该平台待接入，暂不支持转链');
     if (ch.guideOnly) throw badRequest('该场景仅导购，不支持转链归因');
@@ -171,14 +306,17 @@ async function createClick(ctx, user, input, meta = {}) {
   const { store } = ctx;
   return store.transaction(async (tx) => {
     const product = await tx.get('products', String(input.productId || ''));
-    if (!product || product.status !== 'active') throw notFound('商品不存在');
-    const ch = await tx.get('channels', product.channelKey);
-    if (!ch || ch.status !== 'connected') throw badRequest('该平台待接入，暂不可下单');
+    if (!product || product.status !== 'active' || isPublicChannelBlocked(product.channelKey)) throw notFound('商品不存在');
+    const clickChannelKey = String(input.channelKey || product.channelKey || '').trim();
+    if (isPublicChannelBlocked(clickChannelKey)) throw notFound('商品不存在');
+    const ch = await tx.get('channels', clickChannelKey);
+    if (!ch) throw badRequest('该平台待接入，暂不可下单');
     let promoterId = null;
     let slotId = 'slot_platform';
     if (input.promoterId) {
       const promoter = await tx.get('users', String(input.promoterId));
-      if (promoter && promoter.opened) {
+      // 未开通或已封禁的推客不参与推广归因（团长/区域代理视为已开通）
+      if (promoter && inviterEligible(promoter) && promoter.riskStatus !== 'banned') {
         promoterId = promoter.id;
         slotId = `slot_${promoter.id}`;
         const slot = await tx.get('promotion_slots', slotId);
@@ -194,11 +332,23 @@ async function createClick(ctx, user, input, meta = {}) {
     }
     const clickToken = crypto.randomBytes(12).toString('hex');
     await tx.insert('click_logs', clickToken, {
-      clickToken, userId: user.id, promoterId, slotId, channelKey: product.channelKey,
+      // sid 与 clickToken 相同：美团等按 sid 回传订单的平台可直接据此归因到本次点击
+      clickToken, sid: clickToken, userId: user.id, promoterId, slotId, channelKey: clickChannelKey,
+      platform: String(input.platform || '').trim() || null,
       productId: product.id, activityId: input.activityId || null, createdAt: Date.now(), ip: meta.ip || null, deviceId: meta.deviceId || null
     });
+    // 点击推客分享链接（ct）进入并转链时，自动把当前用户绑定为该推客下级；已绑定/互为下级则跳过
+    if (promoterId && promoterId !== user.id) {
+      try {
+        const invitee = await tx.get('users', user.id);
+        const inviter = await tx.get('users', promoterId);
+        if (invitee && inviter) {
+          await bindInviterTx(tx, invitee, inviter, { source: input.activityId ? 'share_activity' : 'share_product', meta, now: Date.now() });
+        }
+      } catch (e) { /* 自动绑定失败不影响正常转链 */ }
+    }
     const channelsMod = require('../domain/channels');
-    const def = channelsMod.findChannelDef(product.channelKey) || { type: product.channelType, shortName: product.platform };
+    const def = channelsMod.findChannelDef(clickChannelKey) || { type: product.channelType, shortName: product.platform };
     return {
       clickToken,
       productId: product.id,
@@ -215,29 +365,46 @@ async function bindInvite(ctx, user, input, meta = {}) {
   if (!code) throw badRequest('邀请码不能为空');
   return store.transaction(async (tx) => {
     const fresh = await tx.get('users', user.id);
-    if (fresh.inviterId) throw conflict('已绑定邀请关系');
+    if (!fresh) throw notFound('用户不存在');
     const inviter = (await tx.findBy('users', 'inviteCode', code))[0];
     if (!inviter) throw notFound('邀请码无效');
     if (inviter.id === fresh.id) throw badRequest('不能绑定自己的邀请码');
-    // 防循环绑定：沿邀请人上级链向上回溯，若回到当前用户则拒绝
-    let cursor = inviter.inviterId || null;
-    let steps = 0;
-    while (cursor) {
-      if (cursor === fresh.id) throw badRequest('邀请关系不能形成循环绑定');
-      steps += 1;
-      if (steps > 100) throw badRequest('邀请关系层级异常');
-      const up = await tx.get('users', cursor, { lock: false });
-      cursor = up ? up.inviterId || null : null;
+    // 绑定来源：优先取前端显式传入，缺省按邀请码绑定记录
+    const bindSource = String(input.bindSource || input.source || 'invite_code').trim().slice(0, 30) || 'invite_code';
+    const res = await bindInviterTx(tx, fresh, inviter, { source: bindSource, meta, now: Date.now() });
+    if (!res.ok) {
+      if (res.reason === 'ALREADY_BOUND') throw conflict('15天内已绑定其他邀请人，期间下单前不可改绑');
+      if (res.reason === 'MUTUAL' || res.reason === 'CYCLE') throw badRequest('两个账号不能互为下级');
+      if (res.reason === 'NOT_PROMOTER') throw badRequest('该邀请人尚未开通推客，暂不可绑定');
+      if (res.reason === 'INVITER_BLOCKED') throw forbidden('该邀请人当前不可绑定');
+      if (res.reason === 'SELF') throw badRequest('不能绑定自己的邀请码');
+      throw badRequest('邀请关系绑定失败，请稍后再试');
     }
-    const existing = (await tx.findBy('user_relations', 'inviteeId', fresh.id)).filter(r => r.status === 'active')[0];
-    const cfg = await getCommissionConfig(tx);
-    const lockDays = cfg.teamLockDays || 30;
-    if (existing && existing.lockedUntil > Date.now()) throw conflict('邀请关系锁定期内不可更换');
-    if (existing) await tx.update('user_relations', existing.id, { status: 'expired', expiredAt: Date.now() });
-    await tx.insert('user_relations', newId('rel'), { inviterId: inviter.id, inviteeId: fresh.id, lockedUntil: Date.now() + lockDays * 86400000, status: 'active', createdAt: Date.now() });
-    await tx.update('users', fresh.id, { inviterId: inviter.id });
-    await audit(tx, { action: 'bind_invite', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id, detail: { inviterId: inviter.id }, ip: meta.ip, requestId: meta.requestId });
-    return { ok: true, inviterId: inviter.id, note: '邀请关系仅用于等级统计，不产生人头奖励' };
+    if (res.already) {
+      return { ok: true, alreadyBound: true, inviterId: res.inviterId, inviteCode: res.inviterInviteCode || code, boundAt: res.firstBoundAt, expiresAt: res.expiresAt, bindSource, note: '已绑定该邀请人' };
+    }
+    return { ok: true, inviterId: res.inviterId, inviteCode: res.inviterInviteCode || code, boundAt: res.boundAt, expiresAt: res.expiresAt, bindSource, note: '点击分享链接自动绑定；15天内未使用小程序下单将自动解绑，解绑后可重新绑定' };
+  });
+}
+
+/** 点击推客分享的商品/活动链接时自动绑定上下级（已绑定或互为下级则跳过，不打断正常访问） */
+async function bindByShareClick(ctx, user, input = {}, meta = {}) {
+  const token = String(input.clickToken || input.ct || '').trim();
+  if (!token) throw badRequest('缺少分享标识');
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const ref = await tx.get('click_logs', token);
+    if (!ref || !ref.promoterId) return { ok: true, bound: false, reason: 'NO_PROMOTER' };
+    const invitee = await tx.get('users', user.id);
+    const inviter = await tx.get('users', String(ref.promoterId));
+    if (!invitee || !inviter) return { ok: true, bound: false, reason: 'NOT_FOUND' };
+    const source = String(input.source || (ref.activityId ? 'share_activity' : 'share_product')).trim().slice(0, 30) || 'share_link';
+    const res = await bindInviterTx(tx, invitee, inviter, { source, meta, now: Date.now() });
+    if (!res.ok) {
+      if (res.reason === 'MUTUAL' || res.reason === 'CYCLE') return { ok: true, bound: false, reason: 'MUTUAL', note: '两个账号不能互为下级' };
+      return { ok: true, bound: false, reason: res.reason, inviterId: res.inviterId || null };
+    }
+    return { ok: true, bound: !!res.bound, already: !!res.already, inviterId: res.inviterId, expiresAt: res.expiresAt, bindSource: source };
   });
 }
 
@@ -373,12 +540,13 @@ async function leaderGenerateInvite(ctx, user, meta = {}) {
     const team = await tx.get('teams', fresh.leaderTeamId);
     if (!team || team.status !== 'active') throw notFound('团队不存在');
     const inviteCode = team.inviteCode || crypto.randomBytes(5).toString('hex').toUpperCase();
-    await tx.update('teams', team.id, { inviteCode, inviteExpiresAt: Date.now() + 30 * 86400000, updatedAt: Date.now() });
+    // 邀请链接长期有效（团队关闭或团长取消时失效），不因一段时间未下单重置
+    await tx.update('teams', team.id, { inviteCode, inviteExpiresAt: 0, updatedAt: Date.now() });
     return {
       teamId: team.id, teamName: team.name, inviteCode,
       sharePath: `/join-confirm/${encodeURIComponent(inviteCode)}`,
       miniPath: `/pages/team-join/team-join?code=${encodeURIComponent(inviteCode)}`,
-      note: '仅可通过团长分享的小程序卡片进入入团确认页；团员须勾选同意《团规》与信息授权后确认加入'
+      note: '将邀请发送给好友，好友打开后点击同意即可加入团队；加入后与团长的绑定关系长期有效'
     };
   });
 }
@@ -388,13 +556,12 @@ async function getTeamCard(ctx, code) {
   const inviteCode = String(code || '').trim().toUpperCase();
   const team = (await store.findBy('teams', 'inviteCode', inviteCode)).filter(t => t.status === 'active')[0];
   if (!team) throw notFound('团队邀请无效或已失效');
-  if (team.inviteExpiresAt && team.inviteExpiresAt < Date.now()) throw notFound('团队邀请已过期');
   const leader = await store.get('users', team.leaderId);
   return {
     teamId: team.id,
     teamName: team.name,
     leaderNickname: maskNickname(leader.nickname),
-    benefits: ['团内分享佣金更有优势', '自购返现规则入团不变', '入团不收费'],
+    benefits: ['团内分享佣金更有优势', '自购返现规则入团不变', '入团不收费', '加入后与团长绑定长期有效，不因一段时间未下单解除'],
     rules: { lockDays: 30, exitCooldownDays: 30, oneTeamOnly: true },
     agreementNote: '需勾选「我已阅读并同意《团规》与信息授权」后确认加入',
     noLeaderRewardShown: true
@@ -413,7 +580,6 @@ async function joinTeam(ctx, user, input, meta = {}) {
     if (fresh.riskStatus !== 'normal') throw forbidden('账号存在风控限制，暂不可入团');
     const team = (await tx.findBy('teams', 'inviteCode', code)).filter(t => t.status === 'active')[0];
     if (!team) throw notFound('团队邀请无效或已失效');
-    if (team.inviteExpiresAt && team.inviteExpiresAt < Date.now()) throw notFound('团队邀请已过期');
     if (fresh.isLeader) throw conflict('团长不可加入其他团队');
     if (team.leaderId === fresh.id) throw badRequest('不可加入自己的团队');
     const nowMs = Date.now();
@@ -436,7 +602,7 @@ async function joinTeam(ctx, user, input, meta = {}) {
     await tx.update('users', fresh.id, { teamId: team.id, updatedAt: nowMs });
     await tx.insert('agreement_records', newId('agr'), { userId: fresh.id, type: 'team_agreement', version: String(input.agreementVersion || '1.8'), agreed: true, ip: meta.ip || null, createdAt: nowMs });
     await notify(tx, team.leaderId, 'team_member_joined', '新团员加入', '有新的团员确认加入您的团队');
-    await notify(tx, fresh.id, 'team_joined', '已加入团队', `已加入 ${team.name}，团内分享佣金按团内权益执行，自购返现规则不变`);
+    await notify(tx, fresh.id, 'team_joined', '已加入团队', `已加入 ${team.name}，团内分享佣金按团内权益执行，自购返现规则不变；与团长的绑定关系长期有效，不因一段时间未下单解除`);
     await audit(tx, { action: 'join_team', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id, detail: { teamId: team.id }, ip: meta.ip, requestId: meta.requestId });
     return { ok: true, teamId: team.id, teamName: team.name, joinedAt: member.joinedAt, lockUntil: member.lockUntil };
   });
@@ -470,6 +636,7 @@ async function leaderCenter(ctx, user) {
   const teamMemberFlows = await Promise.all(members.map(m => store.findBy('profit_flows', 'userId', m.userId)));
   const memberViews = [];
   const nowMs = Date.now();
+  let teamDownlineCount = 0;
   for (let i = 0; i < members.length; i += 1) {
     const m = members[i];
     const u = await store.get('users', m.userId);
@@ -478,7 +645,25 @@ async function leaderCenter(ctx, user) {
     const commissionBeans = teamMemberFlows[i]
       .filter(f => (f.type === 'buyer_self' || f.type === 'share') && f.teamId === team.id)
       .reduce((sum, f) => sum + (f.amountCents || 0), 0);
-    memberViews.push({ ...publicTeamMember(m, u), orders: orders.length, commissionBeans, commissionYuan: yuan(commissionBeans) });
+    // 团员下级：团员通过专属链接 / 邀请码直接邀请的好友（仅脱敏展示昵称、等级、是否有效）
+    const downRels = (await store.findBy('user_relations', 'inviterId', m.userId)).filter(r => r.status === 'active');
+    const downlines = [];
+    for (const rel of downRels.slice(0, 30)) {
+      const du = await store.get('users', rel.inviteeId).catch(() => null);
+      if (!du) continue;
+      const exp = Number(rel.expiresAt) || ((Number(rel.lastOrderAt) || Number(rel.boundAt) || Number(rel.createdAt) || 0) + INVITE_WINDOW_MS);
+      downlines.push({
+        nickname: maskNickname(du.nickname || '好友'),
+        level: Number(du.level) || 1,
+        valid: exp > nowMs,
+        boundAt: rel.boundAt || rel.createdAt || null
+      });
+    }
+    teamDownlineCount += downRels.length;
+    memberViews.push({
+      ...publicTeamMember(m, u), orders: orders.length, commissionBeans, commissionYuan: yuan(commissionBeans),
+      downlineCount: downRels.length, downlines
+    });
   }
   const mk = monthKey(nowMs);
   const { start, end } = monthRangeMs(mk);
@@ -500,7 +685,12 @@ async function leaderCenter(ctx, user) {
       qualified: monthTeamOrders.length >= cfg.monthlyMinOrders || teamNetC >= cfg.monthlyMinNetCCents
     },
     teamMembers: memberViews,
-    awardSummary: { totalBeans: allAwardFlows.reduce((s, f) => s + (f.beans || 0), 0), settledBeans: settledAwardBeans },
+    teamDownlineCount,
+    awardSummary: {
+      totalBeans: allAwardFlows.reduce((s, f) => s + (f.beans || 0), 0),
+      settledBeans: settledAwardBeans,
+      pendingBeans: Math.max(0, allAwardFlows.reduce((s, f) => s + (f.beans || 0), 0) - settledAwardBeans)
+    },
     awardFlows: awardFlows.map(f => ({ id: f.id, orderId: f.orderId, amountYuan: yuan(f.amountCents), beans: f.beans, status: f.status, createdAt: f.createdAt })),
     reviews: reviews.map(r => ({ month: r.month, teamOrders: r.teamOrders, qualified: r.qualified, protected: r.protected, result: r.result, createdAt: r.createdAt })),
     rules: { awardRateNote: '团长奖励按达标团内订单计发，具体金额以最终结算为准', exitNote: '退出 / 转让团队请联系平台客服' }
@@ -530,19 +720,100 @@ async function leaderRemoveMember(ctx, user, memberUserId, input, meta = {}) {
 async function currentTeam(ctx, user) {
   const { store } = ctx;
   const fresh = await store.get('users', user.id);
-  if (fresh.isLeader && fresh.leaderTeamId) {
+  const nowMs = Date.now();
+  const leaderActive = !!(fresh.isLeader && fresh.leaderStatus === 'active' && fresh.leaderTeamId && !(fresh.roleExpireAt && Number(fresh.roleExpireAt) <= nowMs));
+  if (leaderActive) {
     const team = await store.get('teams', fresh.leaderTeamId);
-    if (team) return { role: 'leader', teamId: team.id, teamName: team.name, leaderNickname: require('../util').maskNickname(fresh.nickname), status: team.status, inviteCode: team.inviteCode || null };
+    if (team && team.status === 'active') return { role: 'leader', teamId: team.id, teamName: team.name, leaderNickname: require('../util').maskNickname(fresh.nickname), status: team.status, inviteCode: team.inviteCode || null };
   }
-  const member = (await store.findBy('team_members', 'userId', user.id)).filter(m => m.status === 'active')[0];
+  const member = (await store.findBy('team_members', 'userId', user.id)).filter(m => m.status === 'active' && m.role !== 'leader')[0];
   if (!member) return { inTeam: false };
   const team = await store.get('teams', member.teamId);
-  const leader = team ? await store.get('users', team.leaderId) : null;
+  if (!team || team.status !== 'active') return { inTeam: false };
+  const leader = await store.get('users', team.leaderId);
   return {
-    inTeam: true, role: 'member', teamId: member.teamId, teamName: team ? team.name : '',
+    inTeam: true, role: 'member', teamId: member.teamId, teamName: team.name || '',
     leaderNickname: leader ? require('../util').maskNickname(leader.nickname) : '',
     joinedAt: member.joinedAt, lockUntil: member.lockUntil,
-    rules: { lockDays: 30, exitCooldownDays: 30, exitNote: '退出后 30 天内不可加入新团队' }
+    rules: { lockDays: 30, exitCooldownDays: 30, exitNote: '退出后 30 天内不可加入新团队', bindingNote: '加入团队后与团长的绑定关系长期有效，不因一段时间未下单自动解除' }
+  };
+}
+
+/**
+ * 我的团队（团长与团员共用）：团队总业绩、我的业绩、我的排名（团员）、团员榜单、团长邀请入口
+ * 仅返回脱敏昵称与订单数，不暴露其他成员手机号/实名/佣金明细
+ */
+async function teamOverview(ctx, user) {
+  const { store } = ctx;
+  const nowMs = Date.now();
+  const fresh = await store.get('users', user.id);
+  if (!fresh) throw notFound('用户不存在');
+  let role = null;
+  let team = null;
+  let member = null;
+  const leaderActive = !!(fresh.isLeader && fresh.leaderStatus === 'active' && fresh.leaderTeamId && !(fresh.roleExpireAt && Number(fresh.roleExpireAt) <= nowMs));
+  if (leaderActive) {
+    team = await store.get('teams', fresh.leaderTeamId).catch(() => null);
+    if (team && team.status === 'active') role = 'leader';
+    else team = null;
+  }
+  if (!team) {
+    const memberRows = (await store.findBy('team_members', 'userId', fresh.id)).filter(m => m.status === 'active' && m.role !== 'leader');
+    member = memberRows[0] || null;
+    if (member) {
+      team = await store.get('teams', member.teamId).catch(() => null);
+      if (team && team.status === 'active') role = 'member';
+      else team = null;
+    }
+  }
+  if (!team) {
+    return {
+      inTeam: false,
+      rules: { bindingNote: '加入团队后与团长的绑定关系长期有效，不因一段时间未下单自动解除' }
+    };
+  }
+  const memberRows = (await store.findBy('team_members', 'teamId', team.id)).filter(m => m.status === 'active' && m.role !== 'leader');
+  const teamOrders = await store.findBy('orders', 'teamId', team.id);
+  const valid = (teamOrders || []).filter(o => o && ['paid', 'verifying', 'pending_review', 'completed', 'credited'].indexOf(o.status) >= 0);
+  const gmvOf = (list) => list.reduce((s, o) => s + (Number(o.payAmountCents) || 0), 0);
+  const statOf = (uid) => {
+    const list = valid.filter(o => o.buyerId === uid || o.sharerId === uid);
+    return { orders: list.length, gmvCents: gmvOf(list) };
+  };
+  const rows = [];
+  for (const m of memberRows) {
+    const u = await store.get('users', m.userId).catch(() => null);
+    if (!u) continue;
+    const st = statOf(m.userId);
+    rows.push({
+      userId: m.userId, nickname: maskNickname(u.nickname || '团员'), level: Number(u.level) || 1,
+      orders: st.orders, gmvCents: st.gmvCents, joinedAt: m.joinedAt || m.createdAt || 0
+    });
+  }
+  rows.sort((a, b) => (b.orders - a.orders) || (b.gmvCents - a.gmvCents) || (a.joinedAt - b.joinedAt));
+  rows.forEach((r, i) => { r.rank = i + 1; });
+  const myStat = statOf(fresh.id);
+  const myRow = rows.find(r => r.userId === fresh.id) || null;
+  const leader = role === 'leader' ? fresh : await store.get('users', team.leaderId).catch(() => null);
+  const totalGmv = gmvOf(valid);
+  return {
+    inTeam: true,
+    role,
+    teamId: team.id,
+    teamName: team.name || '我的团队',
+    leaderNickname: leader ? maskNickname(leader.nickname || '团长') : '团长',
+    joinedAt: role === 'leader' ? (fresh.leaderApprovedAt || fresh.roleStartAt || null) : (member ? (member.joinedAt || null) : null),
+    teamStats: { memberCount: rows.length, orders: valid.length, gmvCents: totalGmv, gmvYuan: yuan(totalGmv) },
+    myStats: {
+      orders: myStat.orders, gmvCents: myStat.gmvCents, gmvYuan: yuan(myStat.gmvCents),
+      rank: role === 'member' && myRow ? myRow.rank : null, totalMembers: rows.length
+    },
+    leaderboard: rows.slice(0, 10).map(r => ({ rank: r.rank, nickname: r.nickname, level: r.level, orders: r.orders, isMe: r.userId === fresh.id })),
+    inviteCode: role === 'leader' ? (team.inviteCode || '') : '',
+    rules: {
+      rankBy: '按团队有效订单数排名，订单数相同按成交金额排序',
+      bindingNote: '加入团队后团员与团长的绑定关系长期有效，不因一段时间未下单自动解除；仅团长资格到期/取消，或团员主动退出、被移出时解除'
+    }
   };
 }
 
@@ -665,11 +936,16 @@ async function adminAdjustPromoterLevel(ctx, actor, userId, input, meta = {}) {
     const reviewerId = review.reviewer.id;
     const user = await tx.get('users', userId);
     if (!user) throw notFound('用户不存在');
-    if (!user.opened) throw badRequest('用户未开通推客');
-    const updated = await tx.update('users', userId, { level, updatedAt: Date.now() });
-    await notify(tx, userId, 'promoter_level_adjusted', '推客等级调整', `您的推客等级已调整为 Lv${level}`);
-    await audit(tx, { action: 'promoter_level_adjust', module: 'users', actor, target: userId, detail: { from: user.level, to: level, reason, reviewerId }, ip: meta.ip, requestId: meta.requestId });
-    return { ok: true, level: updated.level };
+    if (user.role === 'employee' || user.isEmployee === true) throw badRequest('员工账号不能调整为推客');
+    const wasOpened = !!user.opened;
+    const patch = { level, opened: true, updatedAt: Date.now() };
+    if (!wasOpened) patch.promoterActivatedAt = Date.now();
+    if ((!user.role || user.role === 'normal') && !user.isLeader) patch.role = 'promoter';
+    const updated = await tx.update('users', userId, patch, user._v != null ? { expectedVersion: user._v } : undefined);
+    await notify(tx, userId, wasOpened ? 'promoter_level_adjusted' : 'promoter_opened', wasOpened ? '推客等级调整' : '推客已开通',
+      wasOpened ? `您的推客等级已调整为 Lv${level}` : `平台已为您的账号开通推客 Lv${level}，自购返利与分享佣金已生效`);
+    await audit(tx, { action: wasOpened ? 'promoter_level_adjust' : 'promoter_manual_open', module: 'users', actor, target: userId, detail: { from: user.level, to: level, wasOpened, reason, reviewerId }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, level: updated.level, opened: true, wasOpened };
   });
 }
 
@@ -748,7 +1024,10 @@ async function listPromoters(ctx, query = {}) {
     for (const o of shareOrders) if (o.status === 'credited') orderIds.add(o.id);
     const acc = await store.get('gold_bean_accounts', u.id);
     items.push({
-      id: u.id, nickname: u.nickname, phoneMask: u.phoneMask, level: u.level, opened: u.opened,
+      id: u.id, userId: u.id, nickname: u.nickname, phoneMask: u.phoneMask, level: u.level, opened: u.opened,
+      role: u.role || (u.isLeader ? 'leader' : 'promoter'),
+      roleLabel: { normal: '普通用户', promoter: '推客', leader: '团长', region_agent: '区域代理', employee: '员工' }[u.role || (u.isLeader ? 'leader' : 'promoter')] || '推客',
+      serviceCity: u.serviceCity || null,
       validOrders: orderIds.size, totalEarnedBeans: acc ? acc.totalEarnedBeans : 0,
       isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null, teamId: u.teamId || null, riskStatus: u.riskStatus,
       commissionOverride: u.commissionOverride || null,
@@ -760,9 +1039,11 @@ async function listPromoters(ctx, query = {}) {
 
 module.exports = {
   notify, computeLeaderQualifiedAt, resolveTeamContext, promoterOverview, openPromoter,
-  createPromoterLink, createClick, bindInvite, leaderApplyProgress, registerLeaderContact,
+  createPromoterLink, createClick, bindInvite, bindByShareClick, autoBindByPromoter,
+  getActiveInviteRelation, touchInviteRelationOnOrder, relationExpiresAtOf, INVITE_WINDOW_DAYS,
+  leaderApplyProgress, registerLeaderContact,
   adminLeaderAction, leaderGenerateInvite, getTeamCard, joinTeam, leaveTeam, leaderCenter,
-  leaderRemoveMember, currentTeam,
+  leaderRemoveMember, currentTeam, teamOverview,
   runLeaderMonthlyReview, evaluatePromoterUpgrade, adminAdjustPromoterLevel, adminSetUserCommissionOverride, listPromoters,
   publicTeamMember
 };

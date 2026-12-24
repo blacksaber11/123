@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>算利聚合 CPS · 运营中台 V2.0</title>
+<link rel="stylesheet" href="styles.css?v=20261223d">
+<script>
+try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.classList.add('no-auth'); } catch (e) { document.documentElement.classList.add('no-auth'); }
+</script>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-mark">算</div>
+      <div><b>算利聚合 · 运营中台</b><small>CPS ADMIN CONSOLE V2.0</small></div>
+    </div>
+    <nav class="side-nav" id="sideNav"></nav>
+    <div class="side-foot">运营 · 增长 · 资金 · 风控 一体化中台<br>真实接口数据 · 敏感字段已脱敏<br>仅限内部授权人员使用</div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <div class="crumb" id="crumb"></div>
+      <div class="right">
+        <div class="gsearch">
+          <span class="si">⌕</span>
+          <input id="gsearchInput" placeholder="搜索页面 / 订单号 / UID（按 / 聚焦）" autocomplete="off">
+          <div class="gres" id="gsearchRes"></div>
+        </div>
+        <span class="chip warn" id="todoChip" title="点击进入待办">待办 0 笔</span>
+        <span class="chip danger app-chip" id="appChip" style="display:none" title="有新的团长 / 区域代理申请待处理，点击查看" onclick="go('role-applications','m13')">角色申请 <b id="appBadge">0</b></span>
+        <span class="role-chip" id="userRoleChip">运营中台</span>
+        <button class="logout-btn" onclick="go('acc-me','m15')" title="修改当前账号密码">修改密码</button>
+        <div class="user-pill"><span class="avatar" id="userAvatar">·</span> <span id="userName">未登录</span></div>
+        <button class="logout-btn" id="logoutBtn" onclick="openLogoutConfirm()">退出</button>
+      </div>
+    </header>
+    <main class="content" id="content"></main>
+  </div>
+</div>
+<div class="login-screen" id="loginScreen">
+  <div class="login-wrap">
+    <div class="login-side">
+      <div class="login-brand" style="margin-bottom:0">
+        <div class="brand-mark lg">算</div>
+        <div><b style="color:#fff">算利聚合 · 运营中台</b><small style="color:rgba(255,255,255,.5)">CPS AGGREGATION ADMIN CONSOLE</small></div>
+      </div>
+      <h3>让每一笔返利与佣金<br>都清晰、可控、可追溯</h3>
+      <p>覆盖渠道配置、商品活动、用户与推客、四级角色代理、员工管理、订单归因、分润核算、提现审核与风控审计的一体化运营工作台。</p>
+      <div class="login-feats">
+        <div class="login-feat"><i>数</i><span>工作台与数据分析可视化：GMV、净佣金、留存、趋势与构成一屏掌握</span></div>
+        <div class="login-feat"><i>户</i><span>用户与推客统一管理：身份、等级、团队、收益与风控一站式查看</span></div>
+        <div class="login-feat"><i>安</i><span>按角色分权展示，高风险操作需登录密码二次确认并全程审计</span></div>
+      </div>
+    </div>
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-mark lg">算</div>
+        <div><b>算利聚合 · 运营中台</b><small>CPS AGGREGATION ADMIN CONSOLE</small></div>
+      </div>
+      <h2>账号登录</h2>
+      <p class="login-sub">仅限内部运营人员使用 · 所有关键操作写入审计日志</p>
+      <form id="loginForm" autocomplete="off">
+        <div class="login-field">
+          <label>账号</label>
+          <input class="input" id="loginAccount" maxlength="64" placeholder="请输入运营账号" autocomplete="username">
+        </div>
+        <div class="login-field">
+          <label>密码</label>
+          <input class="input" id="loginPassword" type="password" maxlength="64" placeholder="请输入密码" autocomplete="current-password">
+        </div>
+        <div class="login-error" id="loginError"></div>
+        <button class="btn primary login-submit" type="submit">登录中台</button>
+      </form>
+      <div class="login-hint">安全策略：登录状态由服务端会话控制；连续 5 次密码错误将临时锁定 60 秒；高风险操作需登录密码二次确认<br>团长 / 团员请在小程序推客中心「团长中心」查看团队与佣金记录<br>区域代理商请前往 <a href="partner.html" style="color:#e6492d">区域代理工作台</a></div>
+      <div class="login-foot">V2.0 · 按角色分权 · 直连优先 · 聚合补充</div>
+    </div>
+  </div>
+</div>
+<div class="modal-mask" id="confirmModal" onclick="if(event.target===this) closeConfirmModal()">
+  <div class="modal-card">
+    <h3 id="confirmTitle">退出登录</h3>
+    <p id="confirmMsg">退出后需重新输入账号密码；当前页面不会保留。</p>
+    <div class="modal-actions">
+      <button class="btn ghost" onclick="closeConfirmModal()">取消</button>
+      <button class="btn danger-solid" id="confirmOk" onclick="adminLogoutConfirm()">退出登录</button>
+    </div>
+  </div>
+</div>
+<div class="mask-backdrop" id="backdrop"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-h"><h3 id="drawerTitle">详情</h3><button class="x" onclick="closeDrawer()">✕</button></div>
+  <div class="drawer-b" id="drawerBody"></div>
+  <div class="drawer-f" id="drawerFoot"></div>
+</aside>
+<script src="admin-api.js?v=20261223d"></script>
+<script src="app-core.js?v=20261223d"></script>
+<script src="app-pages-a.js?v=20261223d"></script>
+<script src="app-pages-b.js?v=20261223d"></script>
+<script src="app-pages-c.js?v=20261223d"></script>
+<script src="app-pages-d.js?v=20261223d"></script>
+<script src="admin-live.js?v=20261223d"></script>
+<script src="viz.js?v=20261223d"></script>
+<script src="admin-ext-core.js?v=20261223d"></script>
+<script src="admin-ext-roles.js?v=20261223d"></script>
+<script src="admin-ext-emp.js?v=20261223d"></script>
+<script src="admin-ext-accounts.js?v=20261223d"></script>
+<script src="admin-ext-dash.js?v=20261223d"></script>
+<script src="admin-ext-analytics.js?v=20261223d"></script>
+<script src="admin-ext-users.js?v=20261223d"></script>
+</body>
+</html>

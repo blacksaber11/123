@@ -11,6 +11,7 @@ const { hasPerm } = require('./http/permissions');
 const { Router } = require('./http/router');
 const { registerUserRoutes } = require('./routes/user');
 const { registerAdminRoutes } = require('./routes/admin');
+const { registerPartnerRoutes } = require('./routes/partner');
 const { registerWebhookRoutes } = require('./routes/webhooks');
 const auth = require('./services/auth');
 const { ensureDefaults } = require('./services/seed');
@@ -19,6 +20,7 @@ const { AppError, safeJsonParse, clientIp, newId } = require('./util');
 
 const COOKIE_USER = 'cps_sid';
 const COOKIE_ADMIN = 'cps_admin_sid';
+const COOKIE_PARTNER = 'cps_partner_sid';
 
 function parseCookies(req) {
   const out = {};
@@ -83,7 +85,7 @@ function clearCookieHeader(name, cfg) {
 async function createApp(overrides = {}) {
   const config = buildConfig(overrides);
   const store = await createStore(config);
-  await ensureDefaults({ store, config }, { demo: overrides.__demo !== false && !config.isProd });
+  await ensureDefaults({ store, config }, { demo: !config.isProd && (overrides.__demo === true || process.env.SEED_DEMO === 'true' || config.nodeEnv === 'test') });
   if (config.isProd) {
     const admins = await store.list('admin_users');
     if (admins.length === 0) {
@@ -121,6 +123,7 @@ async function createApp(overrides = {}) {
 
   registerUserRoutes(router);
   registerAdminRoutes(router);
+  registerPartnerRoutes(router);
   registerWebhookRoutes(router);
 
   async function handleRequest(req, res) {
@@ -199,13 +202,27 @@ async function createApp(overrides = {}) {
       // admin 允许 httpOnly Cookie 或 Authorization: Bearer；分别按会话集合校验，互不干扰
       const adminToken = cookies[COOKIE_ADMIN] || bearerToken;
       const adminFound = adminToken ? await auth.verifySession(ctx, adminToken, 'admin_sessions', 'adminId', 'admin_users') : null;
+      const partnerToken = cookies[COOKIE_PARTNER] || bearerToken;
+      const partnerFound = partnerToken ? await auth.verifySession(ctx, partnerToken, 'admin_sessions', 'adminId', 'admin_users') : null;
       const userToken = cookies[COOKIE_USER] || bearerToken;
       const userFound = userToken ? await auth.verifySession(ctx, userToken, 'user_sessions', 'userId', 'users') : null;
-      let user = null; let admin = null; let session = null;
+      let user = null; let admin = null; let partner = null; let session = null;
       if (opts.auth === 'admin') {
         if (!adminFound) throw new AppError(401, 'ADMIN_UNAUTHORIZED', '请先登录运营中台');
         admin = adminFound.owner; session = adminFound.session;
+        if (admin.accountType === 'partner') throw new AppError(403, 'FORBIDDEN', '合作伙伴账号无权访问平台管理端');
+        if (admin.mustChangePassword && !opts.allowMustChange) throw new AppError(403, 'MUST_CHANGE_PASSWORD', '首次登录请先修改初始密码');
         if (opts.perm && !hasPerm(admin.role, opts.perm)) throw new AppError(403, 'FORBIDDEN', '当前角色无权限执行该操作');
+      } else if (opts.auth === 'partner') {
+        if (!partnerFound) throw new AppError(401, 'PARTNER_UNAUTHORIZED', '请先登录合作伙伴管理端');
+        partner = partnerFound.owner; session = partnerFound.session;
+        if (partner.accountType !== 'partner') throw new AppError(403, 'FORBIDDEN', '仅合作伙伴账号可访问');
+        if (partner.partnerRole === 'leader' || partner.ownerType === 'leader') throw new AppError(403, 'PARTNER_DEPRECATED', '团长管理端已下线，请在用户端推客中心查看团队、团员与佣金记录');
+        if (partner.status !== 'active') throw new AppError(403, 'PARTNER_DISABLED', '账号已停用');
+        if (partner.expireAt && Number(partner.expireAt) > 0 && Number(partner.expireAt) <= Date.now()) throw new AppError(403, 'PARTNER_EXPIRED', '授权已到期，请续费后继续使用');
+        if (partner.mustChangePassword && !opts.allowMustChange) throw new AppError(403, 'MUST_CHANGE_PASSWORD', '首次登录请先修改初始密码');
+        admin = partner;
+        if (opts.perm && !hasPerm(partner.role, opts.perm)) throw new AppError(403, 'FORBIDDEN', '当前角色无权限执行该操作');
       } else if (opts.auth === 'user') {
         if (!userFound) throw new AppError(401, 'UNAUTHORIZED', '请先登录');
         user = userFound.owner; session = userFound.session;
@@ -248,9 +265,9 @@ async function createApp(overrides = {}) {
         res.setHeader('Set-Cookie', existing ? [].concat(existing, h) : h);
       };
       const h = {
-        ctx, req, res, params, query: Object.fromEntries(url.searchParams.entries()), body, rawBody, meta, user, admin, session,
-        userToken, adminToken, setCookie, clearCookie,
-        getToken: (kind) => (kind === 'admin' ? adminToken : userToken)
+        ctx, req, res, params, query: Object.fromEntries(url.searchParams.entries()), body, rawBody, meta, user, admin, partner, session,
+        userToken, adminToken, partnerToken, setCookie, clearCookie,
+        getToken: (kind) => (kind === 'admin' ? adminToken : kind === 'partner' ? partnerToken : userToken)
       };
       const result = await route.handler(h);
       if (res.writableEnded) return;

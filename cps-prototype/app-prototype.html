@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CPS 聚合返利小程序 · 用户端交互原型 V1.6</title>
+<link rel="stylesheet" href="./app-shell.css">
+<style>
+#phoneMount .tab,#phoneMount .back,#phoneMount .btn,#phoneMount .inv-btn,#phoneMount .cp,
+#phoneMount .p-card,#phoneMount .js-prod,#phoneMount .o-prod,#phoneMount .od-prod,
+#phoneMount .shop-card,#phoneMount .hotel-card,#phoneMount .svc-card,#phoneMount .cp-card,
+#phoneMount .rg-item,#phoneMount .rn-card,#phoneMount .row-item,#phoneMount .act-list-item,
+#phoneMount .act-top,#phoneMount .home-search,#phoneMount .search-box,#phoneMount .s-search-row,
+#phoneMount .cmp-card,#phoneMount .coin-card,#phoneMount .me-card,#phoneMount .tool-card,
+#phoneMount .up-card,#phoneMount .wd-card,#phoneMount .flow-tabs span,#phoneMount .o-tab,
+#phoneMount .scene,#phoneMount .scene-icon,#phoneMount .scene-row {cursor:pointer}
+#phoneMount .btn:hover,#phoneMount .tab:hover,#phoneMount .p-card:hover,#phoneMount .row-item:hover{filter:brightness(.98)}
+.phone-wrap .frame-note{display:none}
+.topbar .tl h1 .pill{font-size:10px;font-weight:600;color:var(--ink2);background:#E9EDF4;border-radius:5px;padding:2px 6px}
+.phone-wrap .frame-cap{margin-bottom:12px}
+</style>
+</head>
+<body class="app-shell">
+<div class="app-frame">
+  <aside class="side">
+    <div class="side-brand">
+      <div class="logo">返</div>
+      <div><b>聚返 · 用户端交互原型</b><span>PRD V1.6 · 35 屏 · 点击侧边栏或手机内热区浏览</span></div>
+    </div>
+    <div class="side-search"><input id="navSearch" type="search" placeholder="搜索页面，例如 团长 / 比价 / 金豆"></div>
+    <nav class="side-nav" id="sideNav"></nav>
+    <div class="side-foot">交互说明：底部 Tab、商品卡片、场景入口、返回按钮、流程按钮可点击；也可用键盘 ← / → 切换上一屏 / 下一屏。</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="tl">
+        <div class="crumb">用户端交互原型 · 微信小程序 375 × 812</div>
+        <h1><span class="badge-screen" id="topNo">1.1</span><span id="topTitle">首页</span><span class="pill" id="topPill"></span></h1>
+      </div>
+      <div class="top-actions">
+        <button class="tbtn" id="btnGuest">未开通视角</button>
+        <button class="tbtn" id="btnPrev">← 上一屏</button>
+        <button class="tbtn" id="btnNext">下一屏 →</button>
+        <a class="tbtn primary" href="./index.html" target="_blank" style="text-decoration:none">静态设计板</a>
+      </div>
+    </header>
+
+    <div class="stage">
+      <div class="phone-stage" id="phoneStage">
+        <div class="phone-wrap" id="phoneWrap"></div>
+        <div class="interact-tip"><b>可交互设备：</b>点击手机内的底部 Tab、商品卡片、场景入口、返回和主要按钮即可跳转对应页面；侧边栏可直接选择全部 35 屏。</div>
+      </div>
+      <aside class="inspector">
+        <div class="insp-card">
+          <div class="insp-eyebrow" id="inspEyebrow">SCREEN 1.1</div>
+          <div class="insp-title" id="inspTitle">首页</div>
+          <div class="insp-note" id="inspNote"></div>
+          <div class="insp-sec">
+            <h5>快捷跳转</h5>
+            <div class="quick-grid" id="quickGrid"></div>
+          </div>
+          <div class="insp-sec">
+            <h5>操作提示</h5>
+            <ul class="insp-tips">
+              <li>点击侧边栏任意页面，手机实时切换。</li>
+              <li>底部 Tab：首页 → 1.1 / 推客中心 → 5.2 / 订单 → 3.1 / 我的 → 6.2。</li>
+              <li>点击手机左上角返回可回到上一屏。</li>
+              <li>顶部“未开通视角”快速切到 1.8 对照双状态规则。</li>
+            </ul>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<script src="./screens-data.js"></script>
+<script>
+(function(){
+  const screens = window.USER_SCREENS || [];
+  const byId = Object.fromEntries(screens.map(s => [s.id, s]));
+  const GROUPS = [
+    { key:'1', name:'01 首页与选品' },
+    { key:'2', name:'02 场景频道' },
+    { key:'3', name:'03 订单与归因' },
+    { key:'4', name:'04 金豆与提现' },
+    { key:'5', name:'05 推客中心与团长' },
+    { key:'6', name:'06 账号与个人中心' }
+  ];
+  const navEl = document.getElementById('sideNav');
+  const phoneWrap = document.getElementById('phoneWrap');
+  const phoneStage = document.getElementById('phoneStage');
+  let currentId = screens.length ? screens[0].id : '1.1';
+  let historyStack = [];
+
+  // ---------- Sidebar ----------
+  function renderNav(filter){
+    const kw = (filter || '').trim().toLowerCase();
+    navEl.innerHTML = GROUPS.map(g => {
+      const items = screens.filter(s => s.id.startsWith(g.key + '.') && (!kw || (s.id + s.title + s.pill).toLowerCase().includes(kw)));
+      if (!items.length) return '';
+      return `<div class="nav-group"><h4>${g.name}</h4>` + items.map(s =>
+        `<div class="nav-item" data-id="${s.id}"><span class="n">${s.id}</span><span class="t">${s.title}</span>${s.pill ? `<span class="pill">${s.pill}</span>` : ''}</div>`
+      ).join('') + '</div>';
+    }).join('');
+    navEl.querySelectorAll('.nav-item').forEach(el => el.addEventListener('click', () => show(el.dataset.id)));
+    markActive();
+  }
+  function markActive(){
+    navEl.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('on', el.dataset.id === currentId));
+    const on = navEl.querySelector('.nav-item.on');
+    if (on) on.scrollIntoView({ block:'nearest' });
+  }
+  document.getElementById('navSearch').addEventListener('input', e => renderNav(e.target.value));
+
+  // ---------- Screen render ----------
+  const QUICK = ['1.1','1.3','3.1','4.1','5.2','5.7','5.8','5.9'];
+  function show(id, opts){
+    opts = opts || {};
+    const s = byId[id];
+    if (!s) return;
+    if (!opts.back && currentId && id !== currentId) historyStack.push(currentId);
+    if (opts.back && historyStack.length) { /* already popped by caller */ }
+    currentId = id;
+    const cap = document.createElement('div');
+    cap.className = 'frame-cap';
+    cap.innerHTML = `<span class="no">${s.id}</span>${s.title}${s.pill ? `<span class="pill ${/新增|Tab/.test(s.pill) ? 'hot' : ''}">${s.pill}</span>` : ''}`;
+    phoneWrap.innerHTML = '';
+    phoneWrap.appendChild(cap);
+    const mount = document.createElement('div');
+    mount.id = 'phoneMount';
+    mount.innerHTML = s.phone;
+    phoneWrap.appendChild(mount);
+
+    document.getElementById('topNo').textContent = s.id;
+    document.getElementById('topTitle').textContent = s.title;
+    const topPill = document.getElementById('topPill');
+    topPill.textContent = s.pill || '';
+    topPill.style.display = s.pill ? '' : 'none';
+    document.getElementById('inspEyebrow').textContent = 'SCREEN ' + s.id;
+    document.getElementById('inspTitle').textContent = s.title;
+    document.getElementById('inspNote').innerHTML = s.note || '（本页无额外设计说明）';
+    renderQuick();
+    markActive();
+    if (location.hash !== '#/' + s.id) history.replaceState(null, '', '#/' + s.id);
+    phoneStage.scrollTop = 0;
+    mount.addEventListener('click', onPhoneClick);
+    window.__screenId = s.id;
+  }
+  function renderQuick(){
+    const grid = document.getElementById('quickGrid');
+    const ids = Array.from(new Set([...QUICK, currentId]));
+    grid.innerHTML = ids.map(id => {
+      const s = byId[id]; if (!s) return '';
+      return `<button data-go="${id}" ${id === currentId ? 'style="border-color:#FFC4A2;color:#E8430C;background:#FFF6EF"' : ''}>${id} ${s.title}</button>`;
+    }).join('');
+    grid.querySelectorAll('button').forEach(b => b.addEventListener('click', () => show(b.dataset.go)));
+  }
+
+  // ---------- In-phone navigation ----------
+  const RULES = [
+    [/^(首页|去首页|回到首页)$/, '1.1'],
+    [/搜索引擎|搜索商品|搜索框|搜一搜/, '1.2'],
+    [/全网比价/, '1.6'],
+    [/全部活动/, '1.5'],
+    [/外卖同店|同店比价/, '2.2'],
+    [/外卖红包|外卖/, '2.1'],
+    [/电商隐藏券|隐藏券/, '2.3'],
+    [/酒店门票/, '2.4'],
+    [/同房型|酒店同店比价|酒店比价/, '2.5'],
+    [/打车加油/, '2.6'],
+    [/话费/, '2.7'],
+    [/电影票/, '2.8'],
+    [/我的金豆|金豆明细|金豆账户|金豆余额/, '4.1'],
+    [/金豆换钱|换钱/, '4.2'],
+    [/提现/, '4.3'],
+    [/实名认证|去实名|实名/, '4.4'],
+    [/推客团长申请|团长申请|申请团长|成为团长/, '5.7'],
+    [/团长中心|我的团队|团队成员/, '5.8'],
+    [/入团确认|确认加入团队|加入团队/, '5.9'],
+    [/推客团长|团长/, '5.7'],
+    [/推客等级|等级详情|三级推客|升级规则/, '5.3'],
+    [/商品转链|转链工具|推广工具|生成链接|复制文案/, '5.4'],
+    [/邀请好友|邀请统计|邀请码|分享小程序卡片/, '5.5'],
+    [/返现规则|分润规则|规则与算例|推客规则|规则说明/, '5.6'],
+    [/开通推客|立即开通|0 元开通/, '5.2'],
+    [/客服与申诉|客服|申诉|工单/, '6.3'],
+    [/登录授权|登录|微信授权/, '6.1'],
+    [/我的订单|全部订单|订单列表/, '3.1'],
+    [/我的/, '6.2'],
+    [/领券|去下单|立即下单|去拼多多|去美团|去淘宝|去京东|复制口令|立即领券|去使用/, '1.7'],
+    [/去逛逛|去选品/, '1.1']
+  ];
+  const CARD_SELECTORS = '.p-card,.js-prod,.o-prod,.od-prod,.shop-card,.hotel-card,.svc-card,.cp-card,.rg-item,.rn-card,.act-list-item,.cmp-card';
+  function matchText(text){
+    const t = (text || '').replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 30) return null;
+    for (const [re, id] of RULES) if (re.test(t)) return id;
+    return null;
+  }
+  function resolveTarget(el){
+    const mount = document.getElementById('phoneMount');
+    let node = el;
+    let depth = 0;
+    while (node && node !== mount && depth < 9) {
+      if (node.nodeType === 1) {
+        const cls = node.classList;
+        if (cls.contains('tab')) {
+          const t = (node.textContent || '').trim();
+          if (t.includes('首页')) return '1.1';
+          if (t.includes('推客')) return (currentId === '1.8' || currentId === '1.9') ? '5.1' : '5.2';
+          if (t.includes('订单')) return '3.1';
+          if (t.includes('我的')) return '6.2';
+        }
+        if (cls.contains('back')) return '__BACK__';
+        // explicit scene cards by text
+        const isClickable = node.matches('.btn,.inv-btn,.cp,.row-item,.scene,.scene-icon,.scene-row,.home-search,.search-box,.s-search-row,.flow-tabs span,.o-tab,.tool-card,.me-card,.coin-card,.up-card,.wd-card,.act-top,' + CARD_SELECTORS);
+        if (isClickable) {
+          const t = (node.textContent || '').replace(/\s+/g, ' ').trim();
+          // scene/action specific first
+          const byText = matchText(t) || matchText(t.split(' ').slice(0, 6).join(' '));
+          if (byText) return byText;
+          if (node.matches('.home-search,.search-box,.s-search-row')) return '1.2';
+          if (node.matches('.act-list-item')) return '1.4';
+          if (node.matches('.hotel-card')) return '2.4';
+          if (node.matches(CARD_SELECTORS)) return '1.3';
+        }
+        // generic short text on non-card nav-like widgets
+        if (node.matches('span,div,b,a,button') && node.children.length <= 3) {
+          const t = (node.textContent || '').replace(/\s+/g, ' ').trim();
+          if (t && t.length <= 10) {
+            if (/^(首页)$/.test(t)) return '1.1';
+            if (/^(订单)$/.test(t)) return '3.1';
+            if (/^(我的)$/.test(t)) return '6.2';
+            if (/^(搜索)$/.test(t)) return '1.2';
+          }
+        }
+      }
+      node = node.parentElement;
+      depth++;
+    }
+    return null;
+  }
+  function onPhoneClick(e){
+    const target = resolveTarget(e.target);
+    if (!target) return;
+    if (target === '__BACK__') { back(); return; }
+    if (target === currentId) return;
+    if (!byId[target]) return;
+    show(target);
+  }
+  function back(){
+    if (!historyStack.length) return;
+    const prev = historyStack.pop();
+    if (byId[prev]) show(prev, { back:true });
+  }
+
+  // ---------- Topbar controls ----------
+  document.getElementById('btnPrev').addEventListener('click', () => step(-1));
+  document.getElementById('btnNext').addEventListener('click', () => step(1));
+  document.getElementById('btnGuest').addEventListener('click', () => show(byId[currentId] && currentId.startsWith('1.') ? '1.9' : '1.8'));
+  function step(d){
+    const idx = screens.findIndex(s => s.id === currentId);
+    const next = screens[(idx + d + screens.length) % screens.length];
+    if (next) show(next.id);
+  }
+  document.addEventListener('keydown', e => {
+    if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === 'ArrowLeft') step(-1);
+    if (e.key === 'ArrowRight') step(1);
+  });
+  window.addEventListener('hashchange', () => {
+    const id = location.hash.replace(/^#\//, '');
+    if (byId[id] && id !== currentId) show(id);
+  });
+
+  // ---------- Init ----------
+  renderNav('');
+  const initial = location.hash.replace(/^#\//, '');
+  show(byId[initial] ? initial : '1.1');
+})();
+</script>
+</body>
+</html>

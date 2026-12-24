@@ -17,7 +17,10 @@ const COLLECTIONS = [
   'dead_letters', 'audit_logs', 'alerts', 'notifications', 'idempotency_keys',
   'unique_keys', 'nonces', 'system_params', 'channel_tests', 'admin_users',
   'admin_sessions', 'locks', 'job_runs', 'record_index', 'review_grants', 'webhook_events', 'webhook_pending', 'channel_defs',
-  'channel_campaigns', 'channel_changes', 'channel_watch_states'
+  'channel_campaigns', 'channel_changes', 'channel_watch_states', 'claims', 'city_catalogs', 'nearby_catalogs',
+  'tier_plans', 'tier_plan_versions', 'tier_payment_info', 'tier_applications', 'region_agents',
+  'employees', 'employee_reports', 'employee_change_requests', 'uploads',
+  'role_fee_orders', 'user_role_history', 'region_agent_events', 'employee_change_logs'
 ];
 
 /**
@@ -34,10 +37,10 @@ const INDEX_DEFS = {
     idNumberHash: { fields: ['idNumberHash'], unique: true },
     leaderStatus: { fields: ['leaderStatus'] }
   },
-  admin_users: { username: { fields: ['username'], unique: true } },
+  admin_users: { username: { fields: ['username'], unique: true }, userId: { fields: ['userId'] } },
   user_sessions: { tokenHash: { fields: ['tokenHash'], unique: true } },
-  admin_sessions: { tokenHash: { fields: ['tokenHash'], unique: true } },
-  teams: { inviteCode: { fields: ['inviteCode'], unique: true } },
+  admin_sessions: { tokenHash: { fields: ['tokenHash'], unique: true }, adminId: { fields: ['adminId'] } },
+  teams: { inviteCode: { fields: ['inviteCode'], unique: true }, leaderId: { fields: ['leaderId'] } },
   orders: {
     buyerId: { fields: ['buyerId'] },
     sharerId: { fields: ['sharerId'] },
@@ -47,7 +50,7 @@ const INDEX_DEFS = {
   profit_flows: { orderId: { fields: ['orderId'] }, userId: { fields: ['userId'] } },
   gold_bean_flows: { userId: { fields: ['userId'] } },
   cash_flows: { userId: { fields: ['userId'] } },
-  withdraws: { userId: { fields: ['userId'] } },
+  withdraws: { userId: { fields: ['userId'] }, outBillNo: { fields: ['outBillNo'] } },
   notifications: { userId: { fields: ['userId'] } },
   user_relations: { inviterId: { fields: ['inviterId'] }, inviteeId: { fields: ['inviteeId'] } },
   webhook_pending: { orderEvents: { fields: ['channelKey', 'upstreamOrderId'] } },
@@ -57,11 +60,21 @@ const INDEX_DEFS = {
   leader_monthly_reviews: { leaderId: { fields: ['leaderId'] } },
   leader_applies: { userId: { fields: ['userId'] } },
   agreement_records: { userId: { fields: ['userId'] } },
+  claims: {
+    userId: { fields: ['userId'] },
+    clickToken: { fields: ['clickToken'] }
+  },
   products: {
     spuKey: { fields: ['spuKey'] },
     storeId: { fields: ['storeId'] },
     roomId: { fields: ['roomId'] }
-  }
+  },
+  tier_plan_versions: { planId: { fields: ['planId'] } },
+  tier_applications: { userId: { fields: ['userId'] }, cityName: { fields: ['cityName'] } },
+  region_agents: { userId: { fields: ['userId'] }, cityCode: { fields: ['cityCode'] } },
+  employees: { phoneHash: { fields: ['phoneHash'] }, ownerId: { fields: ['ownerId'] }, employeeUserId: { fields: ['employeeUserId'] } },
+  employee_reports: { phoneHash: { fields: ['phoneHash'] }, ownerId: { fields: ['ownerId'] }, partnerAccountId: { fields: ['partnerAccountId'] } },
+  employee_change_requests: { employeeId: { fields: ['employeeId'] }, partnerAccountId: { fields: ['partnerAccountId'] } }
 };
 
 const SET = new Set(COLLECTIONS);

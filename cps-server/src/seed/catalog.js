@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 初始商品 / 活动 / 渠道演示数据（与 cps-app 用户端原型一致）。
+ * 初始商品 / 活动 / 渠道演示数据（与 cps-miniprogram 用户端保持一致）。
  * 内部字段 cGrossCents / feeRateBps / netCCents 仅服务端与中台可见，用户端接口不会返回。
  */
 const PRODUCTS = [

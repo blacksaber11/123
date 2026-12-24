@@ -1,0 +1,196 @@
+<view class="page with-bar">
+  <view class="loading" wx:if="{{loading}}">正在加载商品…</view>
+  <view class="state" wx:elif="{{error}}">
+    <view class="state-ic"><icon name="info" color="brand" size="{{46}}" /></view>
+    <view class="state-title">页面暂时无法打开</view>
+    <view class="state-desc">{{error}}</view>
+    <button class="btn" bindtap="loadProduct">重新加载</button>
+  </view>
+
+  <block wx:elif="{{p}}">
+    <view class="container">
+      <view class="pd-gallery {{p.scene === 'ec' ? 'ec-gallery' : ''}}" wx:if="{{p.images.length > 1}}">
+        <swiper class="pd-swiper" indicator-dots="{{true}}" indicator-color="rgba(0,0,0,.15)" indicator-active-color="#FF6A1F" circular="{{true}}">
+          <swiper-item wx:for="{{p.images}}" wx:key="*this">
+            <image class="pd-swiper-img" src="{{item}}" mode="aspectFit" data-src="{{item}}" bindtap="previewImage" />
+          </swiper-item>
+        </swiper>
+        <text class="pd-plat">{{p.platform}}</text>
+      </view>
+      <view class="pd-hero {{p.scene === 'ec' ? 'ec-hero' : ''}}" wx:else style="background:{{p.imageUrl ? '#FFFFFF' : p.bg}}">
+        <image wx:if="{{p.imageUrl}}" class="pd-hero-img" src="{{p.imageUrl}}" mode="widthFix" data-src="{{p.imageUrl}}" bindtap="previewImage" />
+        <text wx:else>{{p.emoji}}</text>
+        <text class="pd-plat">{{p.scene === 'groupbuy' ? p.platform + ' · 到店团购' : p.platform}}</text>
+      </view>
+      <view class="pd-img-tip" wx:if="{{p.imageUrl || p.images.length > 1}}">点击图片可查看大图</view>
+      <view class="pd-title">{{p.title}}</view>
+      <view class="pd-spec" wx:if="{{p.scene !== 'ec'}}">{{p.spec}}{{p.sold ? ' · 已售 ' + p.sold : ''}}</view>
+      <view class="pd-shopline" wx:if="{{p.scene === 'ec' && (p.brand || p.shopName || p.soldText || p.commentsText || p.goodRate)}}">
+        <text wx:if="{{p.brand}}">{{p.brand}}</text>
+        <text wx:if="{{p.shopName}}">{{p.shopName}}</text>
+        <text wx:if="{{p.soldText}}">月销 {{p.soldText}}</text>
+        <text wx:if="{{p.commentsText}}">{{p.commentsText}}条评价</text>
+        <text wx:if="{{p.goodRate}}">{{p.goodRate}}%好评</text>
+      </view>
+      <view class="pd-price-row">
+        <view class="price-line">
+          <text class="price"><text style="font-size:22rpx;font-weight:700">¥</text>{{priceText}}</text>
+          <text class="price-ori" wx:if="{{origPriceText !== priceText}}">¥{{origPriceText}}</text>
+          <text class="pd-coupon-chip" wx:if="{{p.scene === 'ec' && p.couponAmountText}}">券 ¥{{p.couponAmountText}}</text>
+        </view>
+        <text class="badge orange">{{selectedPlatform}}</text>
+      </view>
+      <view class="pd-ref-note" wx:if="{{p.scene === 'groupbuy' || p.scene === 'waimai' || p.scene === 'instant'}}">页面价格为参考价，以实际下单为准；若已有优惠券，价格会更低；金豆按实际付款金额计算。</view>
+      <view class="tip orange" wx:if="{{noRebateNote}}">
+        <icon name="info" color="brand" size="{{26}}" /><text>{{noRebateNote}}</text>
+      </view>
+      <view class="pd-promos" wx:if="{{p.scene === 'ec' && (p.promotionLabels.length || p.purchaseText || p.tags.length)}}">
+        <text class="pd-promo" wx:for="{{p.promotionLabels}}" wx:key="*this">{{item}}</text>
+        <text class="pd-promo soft" wx:if="{{p.purchaseText}}">{{p.purchaseText}}</text>
+        <text class="pd-promo soft" wx:for="{{p.tags}}" wx:key="*this">{{item}}</text>
+      </view>
+
+      <view class="pd-beans" wx:if="{{selfBeans > 0 || shareBeans > 0}}">
+        <view class="pd-beans-row" wx:if="{{selfBeans > 0}}">
+          <view class="pd-beans-l"><b>自购返金豆</b><text>登录即可享有，无需开通推客</text></view>
+          <view class="pd-beans-r"><b>+{{selfBeans}}</b><text>≈ ¥{{selfBeansYuan}}</text></view>
+        </view>
+        <view class="pd-beans-row share" wx:if="{{shareBeans > 0}}">
+          <view class="pd-beans-l">
+            <b>{{shareOpened ? '分享赚金豆' : '开通推客分享赚'}}</b>
+            <text>{{shareOpened ? '好友通过你的分享下单可得' : '0 元开通推客，分享给好友下单可得'}}</text>
+          </view>
+          <view class="pd-beans-r"><b>+{{shareBeans}}</b><text>≈ ¥{{shareBeansYuan}}</text></view>
+        </view>
+        <view class="pd-beans-actions" wx:if="{{shareBeans > 0}}">
+          <button wx:if="{{shareOpened}}" class="btn orange pd-share-btn" open-type="share">分享给好友赚金豆</button>
+          <button wx:else class="btn pd-share-btn pd-share-btn-vivid" bindtap="goPromoter">开通推客，分享赚钱</button>
+        </view>
+        <view class="pd-beans-note">100 金豆 = ¥1.00，金豆可在「我的」兑换；预计值仅供参考，实际以订单完成结算为准。</view>
+      </view>
+      <view class="tip orange" wx:if="{{sceneNote}}">
+        <icon name="info" color="brand" size="{{26}}" /><text>{{sceneNote}}</text>
+      </view>
+      <view class="tip orange" wx:if="{{purchaseNotice}}">
+        <icon name="info" color="brand" size="{{26}}" /><text>{{purchaseNotice}}</text>
+      </view>
+
+      <view class="card" wx:if="{{linkPanel}}">
+        <view class="sec-head" style="margin-top:0"><b>{{linkPanel.title}}</b></view>
+        <view class="small muted" style="line-height:1.7">{{linkPanel.note}}</view>
+        <view class="copy-box" style="margin-top:14rpx" selectable="true" user-select="true">{{linkPanel.url}}</view>
+        <view class="sheet-actions">
+          <button class="btn orange sm" bindtap="openLinkPanel">打开链接</button>
+          <button class="btn soft sm" bindtap="copyLinkPanel">复制链接</button>
+        </view>
+        <view class="small muted">点击「打开链接」直接在小程序内打开页面；如遇微信域名限制无法显示，可复制链接后在微信聊天中点击打开。</view>
+      </view>
+
+      <view class="mt-meta" wx:if="{{p.storeName || p.hotelName || p.distanceText || p.validity || p.rating}}">
+        <text wx:if="{{p.storeName || p.hotelName}}">门店：{{p.storeName || p.hotelName}}</text>
+        <text wx:if="{{p.distanceText}}">距你定位约 {{p.distanceText}}</text>
+        <text wx:if="{{p.validity}}">有效期：{{p.validity}}</text>
+        <text wx:if="{{p.rating}}">评分：{{p.rating}}</text>
+      </view>
+
+      <block wx:if="{{p.scene === 'groupbuy'}}">
+        <view class="sec-head"><b>套餐信息</b><text>以美团页面为准</text></view>
+        <view class="card">
+          <view class="kv"><text class="kv-k">套餐名称</text><text class="kv-v">{{p.title}}</text></view>
+          <view class="kv"><text class="kv-k">品牌</text><text class="kv-v">{{p.brand || '—'}}</text></view>
+          <view class="kv" wx:if="{{p.storeName}}"><text class="kv-k">适用门店</text><text class="kv-v">{{p.storeName}}</text></view>
+          <view class="kv" wx:if="{{p.availablePoiNum > 0}}"><text class="kv-k">门店覆盖</text><text class="kv-v">{{p.availablePoiNum}} 家门店可用{{p.availablePoiCityNum > 0 ? ' · 覆盖 ' + p.availablePoiCityNum + ' 个城市' : ''}}</text></view>
+          <view class="kv"><text class="kv-k">有效期</text><text class="kv-v">{{p.validity || '以美团页面为准'}}</text></view>
+          <view class="kv" wx:if="{{p.rating}}"><text class="kv-k">美团评分</text><text class="kv-v">{{p.rating}}</text></view>
+        </view>
+        <view class="tip">
+          <icon name="info" color="blue" size="{{26}}" />
+          <text>套餐内具体菜品 / 服务明细由美团商家提供，美团联盟接口暂不返回明细清单，请以美团商品页展示为准。</text>
+        </view>
+      </block>
+
+      <!-- 合规：单一平台报价，不做跨平台比较 -->
+      <block wx:if="{{p.scene !== 'groupbuy'}}">
+      <view class="sec-head"><b>当前下单平台</b><text>{{p.scene === 'ec' ? '仅展示所选平台' : '单一平台报价'}}</text></view>
+      <view class="compare-table">
+        <view class="cmp-row best">
+          <view class="cmp-name">
+            <text>{{selectedPlatform}}</text>
+            <text class="badge orange">已选</text>
+          </view>
+          <view class="cmp-price">¥{{priceText}}</view>
+        </view>
+      </view>
+      </block>
+      <view class="tip">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text wx:if="{{p.scene === 'ec'}}">合规提示：各平台商品分开展示，本页仅展示当前所选平台商品，不做跨平台混排与比较；淘宝 / 天猫商品由平台商品页完成下单。</text>
+        <text wx:elif="{{p.scene === 'waimai'}}">外卖套餐按门店与分类展示，价格与优惠以下单页为准。</text>
+        <text wx:else>下单、支付与售后在对应商家平台完成；本页仅提供优惠信息。</text>
+      </view>
+      <button class="btn soft block" style="margin-bottom:19rpx" wx:if="{{p.scene === 'ec'}}" bindtap="backToEc">返回电商列表</button>
+
+      <block wx:if="{{p.scene === 'ec' && (p.couponList.length || p.couponAmountText)}}">
+        <view class="sec-head"><b>优惠券</b><text>{{hideReward ? '领券后下单可享优惠' : '先领券再下单，优惠基础上再返金豆'}}</text></view>
+        <view class="card pd-coupons" wx:if="{{p.couponList.length}}">
+          <view class="pd-coupon" wx:for="{{p.couponList}}" wx:key="index">
+            <view class="pd-cp-amt"><text>¥</text><b>{{item.discountText}}</b></view>
+            <view class="pd-cp-tx">
+              <text>{{item.quotaText ? '满 ¥' + item.quotaText + ' 可用' : '无门槛优惠券'}}</text>
+              <text wx:if="{{item.endText}}">有效期至 {{item.endText}}</text>
+              <text wx:else>以{{p.platform}}领券页为准</text>
+            </view>
+            <text class="pd-cp-tag" wx:if="{{item.best && !item.claimable}}">推荐</text>
+            <text class="pd-cp-used" wx:if="{{item.claimed}}">已领取</text>
+            <button wx:if="{{item.claimable}}" class="pd-cp-btn {{item.claimed ? 'used' : ''}}" size="mini" bindtap="claimCoupon" data-idx="{{index}}">{{item.claimed ? '去使用' : '领券'}}</button>
+            <text class="pd-cp-used" wx:elif="{{!item.claimable}}">下单可用</text>
+          </view>
+          <view class="pd-cp-note" wx:if="{{couponClaimable}}">{{hideReward ? '先点「领券」打开领券页领取；领取后点「去使用」或在「我的领券」点「去使用」下单即可享受优惠。' : '先点「领券」打开领券页领取；领取后点「去使用」或在「我的领券」点「去使用」下单，即可在优惠基础上再返金豆。'}}</view>
+        </view>
+        <view class="card pd-coupon-fallback" wx:if="{{!p.couponList.length && p.couponAmountText}}">
+          <view class="pd-cp-amt"><text>¥</text><b>{{p.couponAmountText}}</b></view>
+          <view class="pd-cp-tx">
+            <text>商品优惠券</text>
+            <text>{{hideReward ? '下单自动抵扣，享受商品优惠' : '下单自动抵扣，优惠基础上再返金豆'}}</text>
+          </view>
+          <button class="pd-cp-btn" size="mini" bindtap="doAction">领券下单</button>
+        </view>
+      </block>
+
+      <block wx:if="{{p.scene === 'ec' && (p.comments || p.goodRate || p.shopRows.length)}}">
+        <view class="sec-head"><b>评价与店铺</b><text>平台实时数据</text></view>
+        <view class="card">
+          <view class="pd-review-top" wx:if="{{p.comments || p.goodRate}}">
+            <view class="pd-rate"><b>{{p.goodRate ? p.goodRate + '%' : '—'}}</b><text>好评率</text></view>
+            <view class="pd-rate"><b>{{p.commentsText || '0'}}</b><text>累计评价</text></view>
+          </view>
+          <view class="kv" wx:if="{{p.shopName}}"><text class="kv-k">店铺</text><text class="kv-v">{{p.shopName}}</text></view>
+          <view class="kv" wx:for="{{p.shopRows}}" wx:key="k"><text class="kv-k">{{item.k}}</text><text class="kv-v">{{item.v}}</text></view>
+        </view>
+      </block>
+
+      <view class="sec-head"><b>本单说明</b><text>以下单页实际规则为准</text></view>
+      <view class="card">
+        <view class="kv" wx:if="{{p.categoryPathText}}"><text class="kv-k">商品分类</text><text class="kv-v">{{p.categoryPathText}}</text></view>
+        <view class="kv" wx:for="{{kvRows}}" wx:key="k">
+          <text class="kv-k">{{item.k}}</text>
+          <text class="kv-v">{{item.v}}</text>
+        </view>
+      </view>
+      <view class="tip">
+        <icon name="shield" color="blue" size="{{26}}" />
+        <text>本平台仅提供优惠信息与导购服务，不参与交易；支付、退款与售后由商家平台提供，订单进度会自动同步到「订单」。</text>
+      </view>
+      <!-- 详情页底部“猜你喜欢”：排除当前商品，展示电商 + 本地生活好物，便于继续下单 -->
+      <ec-reco wx:if="{{p}}" id="ecReco" page-key="product" seed="{{recoSeed}}" exclude-id="{{id}}" />
+    </view>
+
+    <view class="bottom-bar">
+      <view class="bar-info">
+        <b>优惠后 ¥{{priceText}}</b>
+        <text>{{capText}}</text>
+      </view>
+      <button class="btn {{purchaseNotice ? 'soft' : 'orange'}} bar-btn" bindtap="doAction" loading="{{placing}}" disabled="{{placing}}">{{placing ? '正在准备…' : primaryLabel}}</button>
+    </view>
+  </block>
+</view>

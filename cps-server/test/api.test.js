@@ -141,6 +141,18 @@ test('CPS 后端全链路与安全验收', async (t) => {
       MYSQL_POOL_SIZE: '4'
     } : {})
   });
+  // 合规变更：拼多多渠道已从公开端下线，主流程测试商品 p1 改由已接入且合规的美团渠道承载（财务参数保持不变）
+  await app.ctx.store.update('products', 'p1', {
+    platform: '美团', channelKey: 'meituan', channelType: 'direct',
+    compares: [{ platform: '美团', priceCents: 5900, note: '券后价' }]
+  });
+  await app.ctx.store.update('products', 'p2', {
+    platform: '美团', channelKey: 'meituan', channelType: 'direct',
+    compares: [{ platform: '美团', priceCents: 3990, note: '券后价' }]
+  });
+  await app.ctx.store.update('products', 'p25', {
+    platform: '美团', channelKey: 'meituan', channelType: 'direct'
+  });
   const addr = await app.listen(0, '127.0.0.1');
   base = addr.url;
   superAdmin = await loginAdmin('admin', '123456');
@@ -226,10 +238,11 @@ test('CPS 后端全链路与安全验收', async (t) => {
     r = await adminCall(superAdmin, 'POST', '/api/admin/channels/pdd/test', {});
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.ok, true);
-    assert.equal(r.data.mode, 'mock');
+    // 拼多多为待接入渠道：非 live 联调仅返回 sandbox 本地校验，不自动标记 connected
+    assert.equal(r.data.mode, 'sandbox');
     r = await adminCall(superAdmin, 'GET', '/api/admin/channels');
     const pddAfterTest = r.data.find(c => c.key === 'pdd');
-    assert.equal(pddAfterTest.status, 'connected');
+    assert.equal(pddAfterTest.status, 'degraded');
     assert.equal(pddAfterTest.lastTestOk, true);
     // 搜索配置管理与用户端热搜词（不泄露敏感词库）
     r = await adminCall(superAdmin, 'PUT', '/api/admin/search/config', { hotKeywords: ['抽纸', '麦当劳'], maxResults: 20 });
@@ -544,9 +557,9 @@ test('CPS 后端全链路与安全验收', async (t) => {
 
   await t.test('金豆换钱、提现预扣、冻结 / 驳回 / 失败解冻与幂等', async () => {
     const L = users.L;
-    // 团长 L 现有 36+36=72 豆；测试充值 1000 豆以覆盖兑换/提现全流程
+    // 团长 L 现有 36+36=72 豆；测试充值 100000 豆以覆盖兑换/提现全流程（最低提现 100 元）
     const topGrant = await grantFor(financeAdmin, 'beans_adjust', L.user.id);
-    let r = await adminCall(superAdmin, 'POST', '/api/admin/beans/adjust', { userId: L.user.id, direction: 'credit', beans: 1000, reason: '测试充值：覆盖提现流程', approvalNo: 'AP-LEADER-001', reviewGrantId: topGrant });
+    let r = await adminCall(superAdmin, 'POST', '/api/admin/beans/adjust', { userId: L.user.id, direction: 'credit', beans: 100000, reason: '测试充值：覆盖提现流程', approvalNo: 'AP-LEADER-001', reviewGrantId: topGrant });
     assert.equal(r.status, 200, r.text);
     // 兑换 100 豆 = ¥1.00
     r = await userCall(L, 'POST', '/api/beans/exchange', { beans: 100, requestId: 'ex-req-0001' });
@@ -557,28 +570,31 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(same.status, 200);
     assert.equal(same.data.exchangeId, r.data.exchangeId);
     let acc = await userCall(L, 'GET', '/api/beans/account');
-    assert.equal(acc.data.availableBeans, 72 + 1000 - 100);
+    assert.equal(acc.data.availableBeans, 72 + 100000 - 100);
     // 非法金额
     r = await userCall(L, 'POST', '/api/beans/exchange', { beans: 99, requestId: 'ex-req-0002' });
     assert.equal(r.status, 400);
     r = await userCall(L, 'POST', '/api/beans/exchange', { beans: 99999, requestId: 'ex-req-0003' });
     assert.equal(r.status, 400);
+    // 再兑换 20000 豆 → 现金 ¥201，用于后续 ¥100 以上提现流程
+    r = await userCall(L, 'POST', '/api/beans/exchange', { beans: 20000, requestId: 'ex-req-0004b' });
+    assert.equal(r.status, 200, r.text);
     // 提现前置：未实名 / 未勾选税务授权
-    r = await userCall(L, 'POST', '/api/withdraws', { amount: 1, requestId: 'wd-req-bad', taxAgreed: false, rulesAgreed: true });
+    r = await userCall(L, 'POST', '/api/withdraws', { amount: 100, requestId: 'wd-req-bad', taxAgreed: false, rulesAgreed: true });
     assert.equal(r.status, 400);
-    // 正常提现 ¥1（混合模式默认阈值 ¥500 内自动审核通过）
-    r = await userCall(L, 'POST', '/api/withdraws', { amount: 1, requestId: 'wd-req-0001', taxAgreed: true, rulesAgreed: true, payoutMethod: 'wechat' });
+    // 正常提现 ¥100（混合模式默认大额复核阈值 ¥5000 内自动审核通过）
+    r = await userCall(L, 'POST', '/api/withdraws', { amount: 100, requestId: 'wd-req-0001', taxAgreed: true, rulesAgreed: true, payoutMethod: 'wechat' });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.status, 'approved');
     const wdId = r.data.withdrawId;
-    assert.equal(r.data.amountYuan, 1);
-    assert.equal(r.data.netYuan, 1);
-    const again = await userCall(L, 'POST', '/api/withdraws', { amount: 1, requestId: 'wd-req-0001', taxAgreed: true, rulesAgreed: true });
+    assert.equal(r.data.amountYuan, 100);
+    assert.equal(r.data.netYuan, 100);
+    const again = await userCall(L, 'POST', '/api/withdraws', { amount: 100, requestId: 'wd-req-0001', taxAgreed: true, rulesAgreed: true });
     assert.equal(again.status, 200);
     assert.equal(again.data.withdrawId, wdId);
     let cash = await userCall(L, 'GET', '/api/cash/account');
-    assert.equal(cash.data.availableYuan, 0);
-    assert.equal(cash.data.frozenYuan, 1);
+    assert.equal(cash.data.availableYuan, 101);
+    assert.equal(cash.data.frozenYuan, 100);
     // 管理员审核通过 / 打款成功
     let wg = await grantFor(financeAdmin, 'withdraw_pay', wdId);
     r = await adminCall(superAdmin, 'POST', `/api/admin/withdrawals/${wdId}/pay`, { success: true, reviewGrantId: wg });
@@ -586,20 +602,20 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(r.data.status, 'paid');
     cash = await userCall(L, 'GET', '/api/cash/account');
     assert.equal(cash.data.frozenYuan, 0);
-    assert.equal(cash.data.totalWithdrawnYuan, 1);
+    assert.equal(cash.data.totalWithdrawnYuan, 100);
     // 税务台账留存
     const tax = await app.ctx.store.list('tax_records', t => t.userId === L.user.id && t.type === 'withholding');
     assert.equal(tax.length, 1);
-    assert.equal(tax[0].amountCents, 100);
+    assert.equal(tax[0].amountCents, 10000);
     // 切换人工审核，测试驳回 & 打款失败解冻
     let wrGrant = await grantFor(financeAdmin, 'withdraw_rules_update', 'withdraw_rules');
-    r = await adminCall(superAdmin, 'PUT', '/api/admin/withdraw-rules', { approvalMode: 'human', reviewGrantId: wrGrant });
+    r = await adminCall(superAdmin, 'PUT', '/api/admin/withdraw-rules', { approvalMode: 'human', dailyMaxCount: 20, reviewGrantId: wrGrant });
     assert.equal(r.status, 200, r.text);
-    r = await userCall(L, 'POST', '/api/beans/exchange', { beans: 300, requestId: 'ex-req-0004' });
+    r = await userCall(L, 'POST', '/api/beans/exchange', { beans: 30000, requestId: 'ex-req-0004' });
     assert.equal(r.status, 200, r.text);
     cash = await userCall(L, 'GET', '/api/cash/account');
-    assert.equal(cash.data.availableYuan, 3);
-    r = await userCall(L, 'POST', '/api/withdraws', { amount: 2, requestId: 'wd-req-0002', taxAgreed: true, rulesAgreed: true });
+    assert.equal(cash.data.availableYuan, 401);
+    r = await userCall(L, 'POST', '/api/withdraws', { amount: 200, requestId: 'wd-req-0002', taxAgreed: true, rulesAgreed: true });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.status, 'pending');
     const wd2 = r.data.withdrawId;
@@ -609,10 +625,10 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.status, 'rejected');
     cash = await userCall(L, 'GET', '/api/cash/account');
-    assert.equal(cash.data.availableYuan, 3);
+    assert.equal(cash.data.availableYuan, 401);
     assert.equal(cash.data.frozenYuan, 0);
     // 再次申请 → 审核通过 → 打款失败解冻
-    r = await userCall(L, 'POST', '/api/withdraws', { amount: 3, requestId: 'wd-req-0003', taxAgreed: true, rulesAgreed: true });
+    r = await userCall(L, 'POST', '/api/withdraws', { amount: 300, requestId: 'wd-req-0003', taxAgreed: true, rulesAgreed: true });
     assert.equal(r.status, 200, r.text);
     const wd3 = r.data.withdrawId;
     r = await adminCall(superAdmin, 'POST', `/api/admin/withdrawals/${wd3}/approve`, { reason: '通过' });
@@ -622,13 +638,13 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.status, 'failed');
     cash = await userCall(L, 'GET', '/api/cash/account');
-    assert.equal(cash.data.availableYuan, 3);
+    assert.equal(cash.data.availableYuan, 401);
     assert.equal(cash.data.frozenYuan, 0);
     // 打款批次
     wrGrant = await grantFor(financeAdmin, 'withdraw_rules_update', 'withdraw_rules');
     r = await adminCall(superAdmin, 'PUT', '/api/admin/withdraw-rules', { approvalMode: 'hybrid', reviewGrantId: wrGrant });
     assert.equal(r.status, 200);
-    r = await userCall(L, 'POST', '/api/withdraws', { amount: 1, requestId: 'wd-req-0004', taxAgreed: true, rulesAgreed: true });
+    r = await userCall(L, 'POST', '/api/withdraws', { amount: 100, requestId: 'wd-req-0004', taxAgreed: true, rulesAgreed: true });
     assert.equal(r.status, 200, r.text);
     // 批量打款必须显式确认（ids 或 all=true），防误操作
     r = await adminCall(superAdmin, 'POST', '/api/admin/withdraw-batches', {});
@@ -719,20 +735,20 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(r.status, 200);
     assert.ok(r.data.some(v => v.id === placed.orderId && v.couponCode));
     // 渠道回调验签与归因缺失死信
-    const payload = { eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'UP-EXT-001', channel: 'pdd' };
+    const payload = { eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'UP-EXT-001', channel: 'meituan' };
     const raw = JSON.stringify(payload);
     const ts = String(Date.now());
     const nonce = 'wh-nonce-000001';
     const { hmacHex } = require('../src/security/crypto');
     const sign = hmacHex(app.config.webhookSecret, `${ts}\n${nonce}\n${raw}`);
-    let wh = await rawReq('POST', '/api/webhooks/channel/pdd', { rawBody: raw, sign: false, headers: { 'x-timestamp': ts, 'x-nonce': nonce, 'x-signature': sign } });
+    let wh = await rawReq('POST', '/api/webhooks/channel/meituan', { rawBody: raw, sign: false, headers: { 'x-timestamp': ts, 'x-nonce': nonce, 'x-signature': sign } });
     assert.equal(wh.status, 200, wh.text);
     assert.equal(wh.data.ok, true);
     // 重放同一 nonce
-    wh = await rawReq('POST', '/api/webhooks/channel/pdd', { rawBody: raw, sign: false, headers: { 'x-timestamp': ts, 'x-nonce': nonce, 'x-signature': sign } });
+    wh = await rawReq('POST', '/api/webhooks/channel/meituan', { rawBody: raw, sign: false, headers: { 'x-timestamp': ts, 'x-nonce': nonce, 'x-signature': sign } });
     assert.equal(wh.data.duplicate, true);
     // 错签名被拒绝
-    wh = await rawReq('POST', '/api/webhooks/channel/pdd', { rawBody: raw, sign: false, headers: { 'x-timestamp': ts, 'x-nonce': 'wh-nonce-000002', 'x-signature': 'f'.repeat(64) } });
+    wh = await rawReq('POST', '/api/webhooks/channel/meituan', { rawBody: raw, sign: false, headers: { 'x-timestamp': ts, 'x-nonce': 'wh-nonce-000002', 'x-signature': 'f'.repeat(64) } });
     assert.equal(wh.status, 403);
     // 归因缺失进入死信
     r = await adminCall(superAdmin, 'GET', '/api/admin/dead-letters');
@@ -800,7 +816,7 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(B.teamId, null);
     // 历史订单不回溯；此前一笔团内订单退款已按流水冲正 L 的团长管理奖（-36 豆）
     const acc = await userCall(L, 'GET', '/api/beans/account');
-    assert.equal(acc.data.availableBeans, 72 + 1000 - 100 - 300 - 36);
+    assert.equal(acc.data.availableBeans, 72 + 100000 - 100 - 20000 - 30000 - 36);
     const lFlows = await app.ctx.store.list('profit_flows', f => f.userId === L.user.id && f.type === 'leader_award');
     assert.equal(lFlows.length, 2); // 历史发放流水不可修改
     const lRev = await app.ctx.store.list('profit_flows', f => f.userId === L.user.id && f.type === 'reversal');
@@ -815,47 +831,47 @@ test('CPS 后端全链路与安全验收', async (t) => {
     const U4 = await loginUser('user-u4', { nickname: '重复手机号用户' });
     let r = await userCall(U4, 'POST', '/api/auth/phone', { phone: '13800000001', agreed: true });
     assert.equal(r.status, 409);
-    // 管理员双人复核调整金豆：+10000 豆
+    // 管理员双人复核调整金豆：+200000 豆
     const ag = await grantFor(financeAdmin, 'beans_adjust', U3.user.id);
-    r = await adminCall(superAdmin, 'POST', '/api/admin/beans/adjust', { userId: U3.user.id, direction: 'credit', beans: 10000, reason: '并发测试充值', approvalNo: 'AP-CONC-001', reviewGrantId: ag });
+    r = await adminCall(superAdmin, 'POST', '/api/admin/beans/adjust', { userId: U3.user.id, direction: 'credit', beans: 200000, reason: '并发测试充值', approvalNo: 'AP-CONC-001', reviewGrantId: ag });
     assert.equal(r.status, 200, r.text);
     let acc = await userCall(U3, 'GET', '/api/beans/account');
-    assert.equal(acc.data.availableBeans, 10000);
-    // 相同 requestId 并发兑换 10 次：只成功一次、只生成一条兑换记录
-    const sameReq = await Promise.all(Array.from({ length: 10 }, () => userCall(U3, 'POST', '/api/beans/exchange', { beans: 500, requestId: 'ex-conc-same-001' })));
+    assert.equal(acc.data.availableBeans, 200000);
+    // 相同 requestId 并发兑换 10 次（10000 豆 = ¥100）：只成功一次、只生成一条兑换记录
+    const sameReq = await Promise.all(Array.from({ length: 10 }, () => userCall(U3, 'POST', '/api/beans/exchange', { beans: 10000, requestId: 'ex-conc-same-001' })));
     const okSame = sameReq.filter(x => x.status === 200);
     assert.ok(okSame.length >= 1, JSON.stringify(sameReq.map(x => x.status)));
     const exId = okSame[0].data.exchangeId;
     assert.ok(okSame.every(x => x.data.exchangeId === exId));
     acc = await userCall(U3, 'GET', '/api/beans/account');
-    assert.equal(acc.data.availableBeans, 9500);
+    assert.equal(acc.data.availableBeans, 190000);
     const exRecords = await app.ctx.store.findBy('exchange_records', 'userId', U3.user.id);
     assert.equal(exRecords.filter(e => e.requestId === 'ex-conc-same-001').length, 1);
-    // 不同 requestId 并发兑换 1000 豆 × 10：余额 9500 仅能成功 9 次，不得透支
-    const diffReq = await Promise.all(Array.from({ length: 10 }, (_, i) => userCall(U3, 'POST', '/api/beans/exchange', { beans: 1000, requestId: `ex-conc-diff-${String(i).padStart(3, '0')}` })));
+    // 不同 requestId 并发兑换 20000 豆 × 10：余额 190000 仅能成功 9 次，不得透支
+    const diffReq = await Promise.all(Array.from({ length: 10 }, (_, i) => userCall(U3, 'POST', '/api/beans/exchange', { beans: 20000, requestId: `ex-conc-diff-${String(i).padStart(3, '0')}` })));
     const okDiff = diffReq.filter(x => x.status === 200);
     const failDiff = diffReq.filter(x => x.status === 400);
     assert.equal(okDiff.length, 9);
     assert.equal(failDiff.length, 1);
     acc = await userCall(U3, 'GET', '/api/beans/account');
-    assert.equal(acc.data.availableBeans, 500);
+    assert.equal(acc.data.availableBeans, 10000);
     let cash = await userCall(U3, 'GET', '/api/cash/account');
-    assert.equal(cash.data.availableYuan, 5 + 90);
-    // 放开每日次数限制后并发提现：现金 ¥95，10 笔各 ¥30 仅 3 笔成功，不得超提
+    assert.equal(cash.data.availableYuan, 100 + 1800);
+    // 放开每日次数限制后并发提现：现金 ¥1900，10 笔各 ¥120，同一时间仅允许一笔处理中提现，不得重复冻结/超提
     const wrGrant2 = await grantFor(financeAdmin, 'withdraw_rules_update', 'withdraw_rules');
     r = await adminCall(superAdmin, 'PUT', '/api/admin/withdraw-rules', { dailyMaxCount: 20, approvalMode: 'hybrid', reviewGrantId: wrGrant2 });
     assert.equal(r.status, 200, r.text);
-    const wdResults = await Promise.all(Array.from({ length: 10 }, (_, i) => userCall(U3, 'POST', '/api/withdraws', { amount: 30, requestId: `wd-conc-${String(i).padStart(4, '0')}`, taxAgreed: true, rulesAgreed: true })));
+    const wdResults = await Promise.all(Array.from({ length: 10 }, (_, i) => userCall(U3, 'POST', '/api/withdraws', { amount: 120, requestId: `wd-conc-${String(i).padStart(4, '0')}`, taxAgreed: true, rulesAgreed: true })));
     const wdOk = wdResults.filter(x => x.status === 200);
-    const wdFail = wdResults.filter(x => x.status === 400);
-    assert.equal(wdOk.length, 3);
-    assert.equal(wdFail.length, 7);
+    const wdFail = wdResults.filter(x => x.status === 409);
+    assert.equal(wdOk.length, 1);
+    assert.equal(wdFail.length, 9);
     cash = await userCall(U3, 'GET', '/api/cash/account');
-    assert.equal(cash.data.availableYuan, 5);
-    assert.equal(cash.data.frozenYuan, 90);
+    assert.equal(cash.data.availableYuan, 1780);
+    assert.equal(cash.data.frozenYuan, 120);
     const u3Withdraws = (await app.ctx.store.findBy('withdraws', 'userId', U3.user.id)).filter(w => ['pending', 'approved', 'paying', 'paid'].includes(w.status));
-    assert.equal(u3Withdraws.length, 3);
-    assert.equal(u3Withdraws.reduce((sum, w) => sum + w.amountCents, 0), 9000);
+    assert.equal(u3Withdraws.length, 1);
+    assert.equal(u3Withdraws.reduce((sum, w) => sum + w.amountCents, 0), 12000);
     // 并发入账 / 并发退款：只入账一次、只冲正一次
     const u2 = users.u2;
     const u2Before = (await userCall(u2, 'GET', '/api/beans/account')).data.availableBeans;
@@ -947,10 +963,10 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.ok(Array.isArray(r.data));
     // 商品管理：创建 / 校验 / 更新 / 列表与用户端缓存失效
     // 商品佣金/价格参数需财务复核授权，防止运营单人篡改佣金参数套利
-    r = await adminCall(superAdmin, 'POST', '/api/admin/products', { id: 'p_crud_test', title: '回归测试商品 抽纸', scene: 'ec', platform: '拼多多', channelKey: 'pdd', price: 19.9, origPrice: 29.9, cGross: 5, feeRateBps: 1000, netC: 4.5 });
+    r = await adminCall(superAdmin, 'POST', '/api/admin/products', { id: 'p_crud_test', title: '回归测试商品 抽纸', scene: 'ec', platform: '美团', channelKey: 'meituan', price: 19.9, origPrice: 29.9, cGross: 5, feeRateBps: 1000, netC: 4.5 });
     assert.equal(r.status, 400);
     let pg = await grantFor(financeAdmin, 'product_create', 'new_product');
-    r = await adminCall(superAdmin, 'POST', '/api/admin/products', { id: 'p_crud_test', title: '回归测试商品 抽纸', scene: 'ec', platform: '拼多多', channelKey: 'pdd', price: 19.9, origPrice: 29.9, cGross: 5, feeRateBps: 1000, netC: 4.5, reviewGrantId: pg });
+    r = await adminCall(superAdmin, 'POST', '/api/admin/products', { id: 'p_crud_test', title: '回归测试商品 抽纸', scene: 'ec', platform: '美团', channelKey: 'meituan', price: 19.9, origPrice: 29.9, cGross: 5, feeRateBps: 1000, netC: 4.5, reviewGrantId: pg });
     assert.equal(r.status, 200, r.text);
     r = await adminCall(superAdmin, 'POST', '/api/admin/products', { title: 'NaN 价格测试', price: 'abc', channelKey: 'pdd' });
     assert.equal(r.status, 400);
@@ -1077,7 +1093,7 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(r.data.series.length, 3);
     r = await adminCall(superAdmin, 'GET', '/api/admin/reports/channels', null, { query: { groupBy: 'channel' } });
     assert.equal(r.status, 200, r.text);
-    assert.ok(Array.isArray(r.data) && r.data.some(x => x.key === 'pdd'));
+    assert.ok(Array.isArray(r.data) && r.data.some(x => x.key === 'meituan'));
     r = await adminCall(superAdmin, 'GET', '/api/admin/reports/channels', null, { query: { groupBy: 'product' } });
     assert.equal(r.status, 200, r.text);
     assert.ok(Array.isArray(r.data) && r.data.some(x => x.key === 'p1'));
@@ -1095,7 +1111,7 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.ok(u3row);
     r = await adminCall(superAdmin, 'GET', `/api/admin/users/${u3row.id}`);
     assert.equal(r.status, 200, r.text);
-    assert.equal(r.data.stats.withdraws >= 3, true);
+    assert.equal(r.data.stats.withdraws >= 1, true);
     assert.ok(Array.isArray(r.data.recentOrders));
     r = await adminCall(superAdmin, 'GET', '/api/admin/products', null, { query: { page: '1', pageSize: '5', keyword: '抽纸' } });
     assert.equal(r.status, 200, r.text);
@@ -1163,18 +1179,17 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(r.data.coupon, 0);
     assert.equal(r.data.hasCoupon, false);
     assert.ok(r.data.estimateBeans > 0 && r.data.estimateAmount > 0);
-    // 粘贴已接入平台链接：识别平台与商品 ID，返回已接入匹配及无券返利提示
+    // 粘贴拼多多链接：合规下线渠道，识别平台与商品 ID 但不返回任何匹配与返利
     r = await rawReq('POST', '/api/search/lookup', { token: users.u1.token, body: { text: '【拼多多】心相印抽纸 24 包 https://mobile.yangkeduo.com/goods.html?goods_id=123456789' }, sign: false });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.sourcePlatform, '拼多多');
     assert.equal(r.data.platformKey, 'pdd');
     assert.equal(r.data.itemId, '123456789');
-    assert.equal(r.data.connected, true);
-    assert.equal(r.data.supported, true);
-    assert.ok(r.data.matches.length >= 1);
-    assert.ok(r.data.matches.every(m => m.price != null && !m.pending));
-    assert.ok(r.data.matches[0].estimateBeans > 0);
-    assert.ok(r.data.note.includes('佣金返利'));
+    assert.equal(r.data.connected, false);
+    assert.equal(r.data.supported, false);
+    assert.equal(r.data.reason, 'platform_not_connected');
+    assert.equal(r.data.matches.length, 0);
+    assert.ok(r.data.note.includes('暂未接入'));
     // 粘贴未接入平台链接：明确拦截且不返回虚假返利
     r = await rawReq('POST', '/api/search/lookup', { body: { text: '【淘宝】心相印抽纸 24 包 https://item.taobao.com/item.htm?id=987654321' }, sign: false });
     assert.equal(r.status, 200, r.text);
@@ -1189,10 +1204,57 @@ test('CPS 后端全链路与安全验收', async (t) => {
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.reason, 'keyword_search');
     assert.ok(r.data.matches.length >= 1);
-    // 比价仅包含已接入平台，不包含待接入平台
+    // 比价仅包含已接入合规平台且仅展示单一平台，不含拼多多等下线 / 待接入平台
     r = await rawReq('GET', '/api/compare?type=spu&key=SPU-TISSUE-XXY-24', { sign: false });
     assert.equal(r.status, 200, r.text);
-    assert.ok(r.data.items.every(p => !p.pending && p.platform === '拼多多'));
+    assert.ok(r.data.items.length <= 1);
+    assert.ok(r.data.items.every(p => !p.pending && p.platform === '美团'));
+  });
+
+  await t.test('查返利：粘贴链接直接给出有没有返利与预计金豆', async () => {
+    const now = Date.now();
+    const base = {
+      id: 'lp_test_deal_1', scene: 'groupbuy', platform: '美团', channelKey: 'meituan', channelType: 'direct',
+      title: '查返利测试团购套餐', spec: '', priceCents: 1990, origPriceCents: 3990, couponCents: 2000,
+      cGrossCents: 800, feeRateBps: 0, otherDeductCents: 0, netCCents: 800,
+      imageUrl: '', category: '到餐', sold: '', groupbuy: true, platformItemId: '987654321',
+      source: 'channel_sync', status: 'active', createdAt: now, updatedAt: now
+    };
+    await app.ctx.store.insert('products', 'lp_test_deal_1', base);
+    try {
+      // 精确命中：直接告诉用户有返利、预计返多少金豆
+      let r = await rawReq('POST', '/api/search/lookup', { token: users.u1.token, body: { text: 'https://www.meituan.com/deal/987654321.html' }, sign: false });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.data.sourcePlatform, '美团');
+      assert.equal(r.data.itemId, '987654321');
+      assert.equal(r.data.verdict, 'has_rebate');
+      assert.equal(r.data.hasRebate, true);
+      assert.ok(/有返利/.test(r.data.summary) && /金豆/.test(r.data.summary));
+      assert.equal(r.data.matches.length, 1);
+      assert.equal(r.data.matches[0].id, 'lp_test_deal_1');
+      assert.ok(r.data.matches[0].estimateBeans > 0);
+      assert.equal(r.data.matches[0].rebateAvailable, true);
+      // 未登录查询：也能判断“有没有返利”，但不返回金额
+      r = await rawReq('POST', '/api/search/lookup', { body: { text: 'https://www.meituan.com/deal/987654321.html' }, sign: false });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.data.verdict, 'has_rebate');
+      assert.equal(r.data.hasRebate, true);
+      assert.ok(/登录后/.test(r.data.summary));
+      assert.equal(r.data.matches[0].estimateBeans, undefined);
+      // 未收录商品：不返回虚假匹配或返利结论
+      r = await rawReq('POST', '/api/search/lookup', { token: users.u1.token, body: { text: 'https://www.meituan.com/deal/111111.html' }, sign: false });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.data.verdict, 'not_found');
+      assert.equal(r.data.hasRebate, null);
+      assert.equal(r.data.matches.length, 0);
+      // 不支持的链接：不按平台名乱匹配
+      r = await rawReq('POST', '/api/search/lookup', { body: { text: 'https://example.com/item/123' }, sign: false });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.data.verdict, 'need_text');
+      assert.equal(r.data.matches.length, 0);
+    } finally {
+      await app.ctx.store.remove('products', 'lp_test_deal_1');
+    }
   });
 
   await t.test('CPS 回调乱序补处理、渠道独立密钥与可配置字段映射、邀请循环绑定防护', async () => {
@@ -1201,20 +1263,20 @@ test('CPS 后端全链路与安全验收', async (t) => {
     let r = await userCall(u1, 'POST', '/api/click', { productId: 'p1' });
     assert.equal(r.status, 200, r.text);
     const ct1 = r.data.clickToken;
-    r = await postWebhook('pdd', { eventType: 'order_refund', status: 'REFUNDED', upstreamOrderId: 'UP-REV-001', reason: '乱序退款' });
+    r = await postWebhook('meituan', { eventType: 'order_refund', status: 'REFUNDED', upstreamOrderId: 'UP-REV-001', reason: '乱序退款' });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.deferred, true);
-    r = await postWebhook('pdd', { eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'UP-REV-001', clickToken: ct1, productId: 'p1' });
+    r = await postWebhook('meituan', { eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'UP-REV-001', clickToken: ct1, productId: 'p1' });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.action, 'created');
-    let order = (await app.ctx.store.findBy('orders', 'channelOrder', ['pdd', 'UP-REV-001']))[0];
+    let order = (await app.ctx.store.findBy('orders', 'channelOrder', ['meituan', 'UP-REV-001']))[0];
     assert.ok(order);
     assert.equal(order.status, 'refunded');
     // 同事件重放（新 nonce）仍按事件幂等拒绝重复处理
-    const dup = await postWebhook('pdd', { eventType: 'order_refund', status: 'REFUNDED', upstreamOrderId: 'UP-REV-001', reason: '乱序退款' });
+    const dup = await postWebhook('meituan', { eventType: 'order_refund', status: 'REFUNDED', upstreamOrderId: 'UP-REV-001', reason: '乱序退款' });
     assert.equal(dup.data.duplicate, true);
     // 终态订单收到迟到核销回调：忽略，不回退状态
-    const stale = await postWebhook('pdd', { eventType: 'order_receipt', status: 'RECEIVED', upstreamOrderId: 'UP-REV-001' });
+    const stale = await postWebhook('meituan', { eventType: 'order_receipt', status: 'RECEIVED', upstreamOrderId: 'UP-REV-001' });
     assert.equal(stale.status, 200, stale.text);
     assert.equal(stale.data.action, 'ignored');
     order = await app.ctx.store.get('orders', order.id);
@@ -1222,11 +1284,11 @@ test('CPS 后端全链路与安全验收', async (t) => {
     // 2) 核销回调先于下单回调：订单创建后自动推进到待审核
     r = await userCall(u1, 'POST', '/api/click', { productId: 'p1' });
     const ct2 = r.data.clickToken;
-    r = await postWebhook('pdd', { eventType: 'order_receipt', status: 'RECEIVED', upstreamOrderId: 'UP-RCP-001' });
+    r = await postWebhook('meituan', { eventType: 'order_receipt', status: 'RECEIVED', upstreamOrderId: 'UP-RCP-001' });
     assert.equal(r.data.deferred, true);
-    r = await postWebhook('pdd', { eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'UP-RCP-001', clickToken: ct2, productId: 'p1' });
+    r = await postWebhook('meituan', { eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'UP-RCP-001', clickToken: ct2, productId: 'p1' });
     assert.equal(r.status, 200, r.text);
-    const order2 = (await app.ctx.store.findBy('orders', 'channelOrder', ['pdd', 'UP-RCP-001']))[0];
+    const order2 = (await app.ctx.store.findBy('orders', 'channelOrder', ['meituan', 'UP-RCP-001']))[0];
     assert.ok(order2);
     assert.equal(order2.status, 'pending_review');
     // 3) 渠道独立回调密钥 + 字段映射配置（以沙箱渠道 taobao 验证，不影响 pdd 交易）

@@ -1,0 +1,32 @@
+/* 推客中心补充样式 */
+.pk-benefit { display: flex; gap: 20rpx; padding: 19rpx 0; border-bottom: 1rpx dashed #EEF1F5; align-items: center; }
+.pk-benefit:last-child { border-bottom: 0; }
+/* 名片卡内收益与邀请信息 */
+.pk-extra { margin-top: 22rpx; padding-top: 16rpx; border-top: 1rpx solid rgba(255, 255, 255, .14); position: relative; z-index: 1; }
+.pke-row { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; font-size: 23rpx; color: rgba(255, 255, 255, .62); line-height: 1.6; padding: 7rpx 0; }
+.pke-row b { color: #fff; font-weight: 700; font-size: 24rpx; }
+.pke-row b.code { color: #FFE1B8; background: rgba(255, 255, 255, .12); padding: 5rpx 16rpx; border-radius: 999rpx; font-size: 22rpx; }
+.pk-benefit .flex1 b { display: block; font-size: 24rpx; font-weight: 650; color: #191D26; }
+.pk-benefit .flex1 .small { margin-top: 2rpx; line-height: 1.5; }
+.doc-scroll { max-height: 620rpx; margin-top: 16rpx; }
+.doc-p { font-size: 23rpx; color: #4E5663; line-height: 1.8; margin-bottom: 14rpx; }
+
+/* 招商合作（区域代理 / 团长） */
+.rc-card { padding: 22rpx 24rpx; }
+.rc-head { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
+.rc-title { display: block; font-size: 27rpx; font-weight: 700; color: #191D26; }
+.rc-price { display: flex; align-items: baseline; gap: 8rpx; white-space: nowrap; }
+.rc-price b { font-size: 32rpx; }
+.rc-ori { color: #9AA3B2; font-size: 22rpx; text-decoration: line-through; }
+.rc-benefits { margin: 10rpx 0 6rpx; }
+.rc-benefit { font-size: 23rpx; color: #4E5663; line-height: 1.75; }
+.rc-plan { margin-top: 14rpx; padding: 16rpx 18rpx; background: #FFF9F4; border-radius: 16rpx; }
+.rc-plan-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8rpx; }
+.rc-plan-top b { font-size: 25rpx; }
+.rc-plan-row { display: flex; justify-content: space-between; gap: 20rpx; font-size: 22rpx; color: #4E5663; line-height: 1.75; }
+.rc-plan-row text:first-child { color: #8A93A3; flex-shrink: 0; }
+.rc-plan-row text:last-child { text-align: right; }
+.rc-cond-list { text-align: right; }
+.rc-cond-list view { line-height: 1.75; }
+.rc-note { font-size: 21rpx; color: #8A93A3; line-height: 1.7; margin-top: 12rpx; }
+.rc-contact { padding: 20rpx 24rpx; margin-top: 4rpx; }

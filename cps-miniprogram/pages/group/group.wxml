@@ -1,0 +1,112 @@
+<view class="page {{bounce ? 'lm-bounce' : ''}}">
+  <view class="grp-head">
+    <view class="grp-title">{{name}}</view>
+    <view class="grp-count">{{brandMode ? total + ' 个大牌合集' : total + ' 个可选'}}</view>
+  </view>
+  <view class="brand-tip" wx:if="{{brand}}">全国连锁通用券 · 以实际下单为准，若已有优惠券，价格会更低{{brandDeal ? ' · 大牌在线点单不返金豆' : ''}}</view>
+  <view class="brand-tip" wx:if="{{brandMode && !brand}}">全国连锁大牌通用券 · 点击品牌查看全部套餐</view>
+  <view class="pill-tabs" wx:if="{{brandMode && platforms.length > 1}}">
+    <view class="pill {{platform === item ? 'on' : ''}}" wx:for="{{platforms}}" wx:key="*this" data-value="{{item}}" bindtap="switchPlatform">{{item}}</view>
+  </view>
+  <view class="loading" wx:if="{{loading}}">正在加载精选优惠…</view>
+  <block wx:elif="{{brandMode}}">
+    <!-- 大牌推荐：一个品牌一个窗口，点进去只展示该品牌商品 -->
+    <view class="brand-grid" wx:if="{{brands.length}}">
+      <view class="brand-win" wx:for="{{brands}}" wx:key="name" data-brand="{{item.name}}" bindtap="openBrand">
+        <view class="bw-logo">
+          <image class="bw-img bw-logo-img" src="{{item.logo}}" mode="aspectFit" lazy-load="{{true}}" />
+        </view>
+        <view class="bw-name">{{item.name}}</view>
+        <view class="bw-deal" wx:if="{{item.dealLabel}}">{{item.dealLabel}}</view>
+        <view class="bw-count">{{item.count}} 个套餐券</view>
+        <view class="bw-beans" wx:if="{{item.beansText}}">{{item.beansText}}</view>
+      </view>
+    </view>
+    <view wx:else class="empty">
+      <view class="empty-ic"><icon name="store" color="muted" size="{{44}}" /></view>
+      <b class="empty-title">暂无大牌优惠</b>
+      <span class="empty-desc">下拉刷新后再试试</span>
+    </view>
+    <!-- 猜你喜欢：本地生活各种团购（按当前定位城市/附近推荐） -->
+    <block wx:if="{{reco.length}}">
+      <view class="sec-head"><b>猜你喜欢</b><text>本地生活团购 · {{recoTotal}} 个可选</text></view>
+      <view class="home-grid">
+        <view class="hg-card" wx:for="{{reco}}" wx:key="rid" data-id="{{item.id}}" bindtap="openProduct">
+          <view class="hg-pic" style="background:{{item.scene === 'ec' && item.imageUrl ? '#FFFFFF' : item.bg}}">
+            <image wx:if="{{item.imageUrl}}" class="hg-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+            <text wx:else class="hg-emoji">{{item.emoji}}</text>
+            <text class="hg-saved" wx:if="{{item.saved}}">券 ¥{{item.saved}}</text>
+          </view>
+          <view class="hg-info">
+            <view class="hg-store" wx:if="{{item.storeName}}">{{item.storeName}}</view>
+            <view class="hg-title">{{item.title}}</view>
+            <view class="hg-spec" wx:if="{{item.metaText}}">{{item.metaText}}</view>
+            <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+              <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+              <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+            </view>
+            <view class="hg-after" wx:if="{{item.afterText}}">{{item.afterText}}</view>
+            <view class="hg-bottom">
+              <view class="hg-price"><text class="rmb">¥</text>{{item.price}}</view>
+              <text class="hg-ori" wx:if="{{item.hasSave}}">¥{{item.origPrice}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+      <view class="end-note {{(loadingMore || recoFeedLoading) ? 'lm-loading' : ''}}" wx:if="{{reco.length}}">
+        <view wx:if="{{loadingMore || recoFeedLoading}}" class="lm-spinner"></view>
+        <text wx:else>{{recoDone ? '已经到底啦～' : '上拉加载更多团购'}}</text>
+      </view>
+    </block>
+  </block>
+  <block wx:else>
+    <!-- 品牌官方点餐优先（如肯德基品牌 CPS），点击先看详情再领券 -->
+    <view class="brand-deal" wx:if="{{brandDeal}}" data-id="{{brandDeal.id}}" bindtap="openBrandDeal">
+      <view class="bd-ic">
+        <image wx:if="{{brandDeal.logo}}" class="bd-logo" src="{{brandDeal.logo}}" mode="aspectFit" />
+        <text wx:else class="bd-emoji">{{brandDeal.emoji}}</text>
+      </view>
+      <view class="bd-tx">
+        <text class="bd-tag">官方在线点单</text>
+        <b>{{brandDeal.brand}} · 在线点餐</b>
+        <text>{{brandDeal.desc}} · 点开看详情再领券，建议先去品牌小程序比价</text>
+      </view>
+      <button class="btn xs orange" catchtap="openBrandDeal" data-id="{{brandDeal.id}}">去点餐</button>
+    </view>
+    <view class="sec-head" wx:if="{{brandDeal && items.length}}"><b>更多到店团购可选</b><text>{{total}} 个可选</text></view>
+    <view class="home-grid" wx:if="{{items.length}}">
+      <view class="hg-card" wx:for="{{items}}" wx:key="rid" data-id="{{item.id}}" bindtap="openProduct">
+        <view class="hg-pic" style="background:{{item.bg}}">
+          <image wx:if="{{item.imageUrl}}" class="hg-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+          <text wx:else class="hg-emoji">{{item.emoji}}</text>
+          <text class="hg-saved" wx:if="{{item.saved}}">券 ¥{{item.saved}}</text>
+        </view>
+        <view class="hg-info">
+          <view class="hg-store" wx:if="{{item.storeName}}">{{item.storeName}}</view>
+          <view class="hg-title">{{item.title}}</view>
+          <view class="hg-spec" wx:if="{{item.metaText}}">{{item.metaText}}</view>
+          <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+            <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+            <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+          </view>
+          <view class="hg-after" wx:if="{{item.afterText}}">{{item.afterText}}</view>
+          <view class="hg-bottom">
+            <view class="hg-price"><text class="rmb">¥</text>{{item.price}}</view>
+            <text class="hg-ori" wx:if="{{item.hasSave}}">¥{{item.origPrice}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+    <view wx:else class="empty">
+      <view class="empty-ic"><icon name="store" color="muted" size="{{44}}" /></view>
+      <b class="empty-title">暂无商品</b>
+      <span class="empty-desc">下拉刷新后再试试</span>
+    </view>
+    <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{items.length && items.length < total}}">
+      <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+      <text wx:else>上拉加载更多</text>
+    </view>
+  </block>
+  <!-- 列表展示完后向下承接“猜你喜欢”（电商 + 本地生活混排），无限下滑；大牌总览页已改用本地生活团购猜你喜欢 -->
+  <ec-reco wx:if="{{!loading && !brandMode}}" id="ecReco" page-key="groupbuy" seed="{{recoSeed}}" />
+</view>

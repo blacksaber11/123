@@ -8,7 +8,7 @@
  * - 所有真实上游调用均受 LIVE_CHANNEL_CALLS 开关约束（由管理端/定时任务判断）。
  */
 const crypto = require('node:crypto');
-const { decryptField } = require('../security/crypto');
+const { decryptField, encryptField } = require('../security/crypto');
 const { getAdapter, resolveEndpoint, describeAdapter } = require('./channelAdapters');
 const jutuikeSync = require('./jutuikeSync');
 
@@ -83,47 +83,161 @@ async function findLocalOrder(ctx, key, orderSn) {
   return (list && list[0]) || null;
 }
 
-async function findClick(ctx, norm) {
-  const tokenRaw = String(norm.clickToken || '').trim();
+/** 点击日志是否属于指定渠道（渠道隔离：严禁跨渠道复用点击记录做归因） */
+function isClickInChannel(click, key) {
+  return !!(click && key && String(click.channelKey || '') === String(key));
+}
+
+async function findClick(ctx, key, norm) {
+  if (!key) return null;
+  const pickLatest = (list) => {
+    const hit = (list || []).filter((c) => isClickInChannel(c, key));
+    if (!hit.length) return null;
+    return hit.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+  };
+  // 上游可能回传单个 sid、逗号分隔多个 sid 或 sidList 数组，逐个拆分尝试匹配
   const tokenCandidates = [];
-  if (tokenRaw) {
-    tokenCandidates.push(tokenRaw);
+  const sidCandidates = [];
+  const addCandidate = (arr, raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return;
+    if (!arr.includes(s)) arr.push(s);
     try {
-      const decoded = decodeURIComponent(tokenRaw);
-      if (decoded && decoded !== tokenRaw) tokenCandidates.push(decoded);
+      const decoded = decodeURIComponent(s);
+      if (decoded && decoded !== s && !arr.includes(decoded)) arr.push(decoded);
     } catch {}
+  };
+  for (const raw of [norm.clickToken, norm.sid]) {
+    for (const piece of String(raw || '').split(/[\s,;|]+/)) {
+      addCandidate(tokenCandidates, piece);
+      addCandidate(sidCandidates, piece);
+    }
   }
   for (const token of tokenCandidates) {
     const c = await ctx.store.get('click_logs', token);
-    if (c) return c;
+    if (isClickInChannel(c, key)) return c;
   }
   if (tokenCandidates.length) {
-    const byToken = await ctx.store.list('click_logs', (c) => tokenCandidates.includes(c.clickToken));
-    if (byToken.length) return byToken.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+    const byToken = await ctx.store.list('click_logs', (c) =>
+      isClickInChannel(c, key) && (
+        tokenCandidates.includes(c.clickToken) ||
+        tokenCandidates.includes(String(c.exclusiveCode || '')) ||
+        tokenCandidates.includes(String(c.copyCode || '')) ||
+        tokenCandidates.includes(String(c.tpwd || ''))
+      )
+    );
+    if (byToken.length) return pickLatest(byToken);
   }
-  const sid = String(norm.sid || '').trim();
-  if (sid) {
+  for (const sid of sidCandidates) {
     const direct = await ctx.store.get('click_logs', sid);
-    if (direct) return direct;
-    const list = await ctx.store.list('click_logs', (c) => c.sid === sid || c.clickToken === sid);
-    if (list.length) return list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+    if (isClickInChannel(direct, key)) return direct;
+    const list = await ctx.store.list('click_logs', (c) => isClickInChannel(c, key) && (c.sid === sid || c.clickToken === sid));
+    if (list.length) return pickLatest(list);
+    if (/^[a-zA-Z0-9]{12,}$/.test(sid)) {
+      const fuzzy = await ctx.store.list('click_logs', (c) =>
+        isClickInChannel(c, key) && (
+          (c.sid && String(c.sid).startsWith(sid)) || (c.clickToken && String(c.clickToken).startsWith(sid))
+        )
+      );
+      if (fuzzy.length) return pickLatest(fuzzy);
+    }
+  }
+  // 专属码 / 口令 / 自定义带参码归因：平台回传或用户订单携带 code 时按码回溯点击日志
+  const codes = [];
+  for (const raw of [norm.exclusiveCode, norm.copyCode, norm.code, norm.tpwd, norm.token]) {
+    const s = String(raw || '').trim();
+    if (!s) continue;
+    codes.push(s);
+    try {
+      const decoded = decodeURIComponent(s);
+      if (decoded && decoded !== s) codes.push(decoded);
+    } catch {}
+  }
+  if (codes.length) {
+    const directHit = [];
+    for (const code of codes) {
+      const c = await ctx.store.get('click_logs', code);
+      if (isClickInChannel(c, key)) directHit.push(c);
+    }
+    if (directHit.length) return pickLatest(directHit);
+    const list = await ctx.store.list('click_logs', (c) =>
+      isClickInChannel(c, key) && (
+        codes.includes(String(c.exclusiveCode || '')) ||
+        codes.includes(String(c.copyCode || '')) ||
+        codes.includes(String(c.tpwd || '')) ||
+        (c.sid && codes.includes(String(c.sid))) ||
+        (c.clickToken && codes.includes(String(c.clickToken)))
+      )
+    );
+    if (list.length) return pickLatest(list);
   }
   return null;
+}
+
+/**
+ * 兜底自动归因：上游订单未回传 sid/clickToken（或回传值无法匹配）时，
+ * 按「订单支付/创建时间前 24 小时内」该渠道的最近有效点击匹配，优先平台特征匹配，避免订单被丢弃。
+ */
+async function findFallbackClick(ctx, key, norm) {
+  let ts = Date.parse(norm && (norm.payTime || norm.createTime || '')) || Date.now();
+  if (!Number.isFinite(ts)) ts = Date.now();
+  const minTs = ts - 24 * 3600000;
+  const maxTs = ts + 5 * 60000;
+  const clicks = await ctx.store.list('click_logs', (c) => c
+    && c.channelKey === key && c.userId && !c.shareOnly
+    && Number(c.createdAt) >= minTs && Number(c.createdAt) <= maxTs);
+  if (!clicks.length) return null;
+  const recent = clicks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const pick = (list) => list.find((c) => Number(c.createdAt) <= ts + 60000) || list[0] || null;
+  const text = `${(norm && norm.title) || ''} ${(norm && norm.productRef) || ''}`;
+  const hints = ['美团', '京东', '淘宝', '拼多多', '抖音', '饿了么', '唯品会'];
+  const hint = hints.find((p) => text.includes(p));
+  if (hint) {
+    const byPlatform = pick(recent.filter((c) => String(c.platform || '').includes(hint)));
+    if (byPlatform) return byPlatform;
+  }
+  return pick(recent);
+}
+
+async function resolveDeadLetters(ctx, key, orderSn, orderId) {
+  try {
+    const dlId = 'dlq_ch_' + crypto.createHash('sha256').update(`${key}:${orderSn}`).digest('hex').slice(0, 32);
+    const dl = await ctx.store.get('dead_letters', dlId);
+    if (dl && dl.status !== 'resolved') {
+      const ts = Date.now();
+      await ctx.store.update('dead_letters', dlId, {
+        status: 'resolved', resolvedAt: ts, resolvedOrderId: orderId || null,
+        resolution: 'channel_order_synced', updatedAt: ts
+      }, { expectedVersion: dl._v });
+    }
+  } catch { /* 死信状态回写失败不影响订单同步 */ }
 }
 
 async function resolveProduct(ctx, key, click, norm) {
   if (click && click.productId) {
     const p = await ctx.store.get('products', click.productId);
-    if (p) return p;
+    // 渠道隔离：点击关联的商品必须属于当前渠道（仅兼容历史无 channelKey 的商品，建单后会回写渠道）
+    if (p && (!p.channelKey || String(p.channelKey) === String(key))) return p;
   }
   if (norm.productRef) {
-    const list = await ctx.store.list('products', (p) => p.channelKey === key && (
-      String(p.id) === String(norm.productRef) ||
-      String(p.itemId || '') === String(norm.productRef) ||
-      String(p.externalId || '') === String(norm.productRef) ||
-      String(p.productId || '') === String(norm.productRef)
-    ));
-    if (list.length) return list[0];
+    const ref = String(norm.productRef);
+    // 精确点查 + 平台商品 ID 生成列索引查询，避免为匹配单个订单商品整表加载全部商品
+    const directIds = [ref, `${key}_${ref}`];
+    for (const id of directIds) {
+      try {
+        const p = await ctx.store.get('products', id);
+        if (p && p.channelKey === key) return p;
+      } catch (e) { /* 忽略单条点查异常 */ }
+    }
+    for (const field of ['platformItemId', 'itemId', 'skuId']) {
+      try {
+        const r = await ctx.store.query('products', {
+          where: { channelKey: key, [field]: ref, status: 'active' }, limit: 1, offset: 0, skipCount: true
+        });
+        const hit = (r && r.items && r.items[0]) || null;
+        if (hit) return hit;
+      } catch (e) { /* 字段不存在时忽略，继续尝试其他字段 */ }
+    }
   }
   return null;
 }
@@ -147,36 +261,79 @@ async function recordDeadLetter(ctx, key, norm, error) {
       await tx.insert('dead_letters', dlId, { ...doc, retries: 0, status: 'pending', nextRetryAt: null, createdAt: now });
     }
   });
+  if (/ATTRIBUTION/i.test(String(error || ''))) {
+    try {
+      const ordersSvc = require('../services/orders');
+      const open = await ctx.store.list('alerts', (a) => a.refId === norm.orderSn && a.status === 'open');
+      if (!open.length) {
+        await ordersSvc.createAlert(ctx.store, {
+          level: 'error',
+          title: '订单归因失败：未匹配到点击记录',
+          detail: `${key} 渠道订单 ${norm.orderSn} 无法匹配用户点击（sid=${norm.sid || '空'}），已进入待归因队列，请到管理端处理`,
+          refId: norm.orderSn
+        });
+      }
+    } catch (e) { /* 告警写入失败不影响死信记录 */ }
+  }
+}
+
+/**
+ * 本地生活/团购订单页面价可能与平台实付不同：佣金未回传时按实付金额等比例估算净佣金，
+ * 确保预估金豆基于实际付款金额；后续渠道回传真实佣金时仍以真实佣金覆盖。
+ */
+function estimateNetCommissionByPaid(order, product, targetPayCents) {
+  const targetPay = Number(targetPayCents) || 0;
+  if (!(targetPay > 0)) return 0;
+  const baseNet = Number(order && order.netCCents) || 0;
+  const basePay = Number(order && order.payAmountCents) || Number(product && product.priceCents) || 0;
+  if (baseNet > 0 && basePay > 0) return Math.max(0, Math.round(baseNet * targetPay / basePay));
+  const rate = Number(product && product.commissionRate) || 0;
+  if (rate > 0) return Math.max(0, Math.round(targetPay * rate / 100));
+  return Math.max(0, baseNet);
 }
 
 async function createOrderFromUpstream(ctx, key, channelName, norm, click, now) {
   const ordersSvc = require('../services/orders');
+  if (click && click.channelKey && String(click.channelKey) !== String(key)) return { error: 'CLICK_CHANNEL_MISMATCH' };
   const product = await resolveProduct(ctx, key, click, norm);
   if (!product) return { error: 'PRODUCT_NOT_FOUND' };
+  if (product.channelKey && String(product.channelKey) !== String(key)) return { error: 'PRODUCT_CHANNEL_MISMATCH' };
   if (click.productId && click.productId !== product.id) return { error: 'CLICK_PRODUCT_MISMATCH' };
   const buyer = await ctx.store.get('users', click.userId);
   if (!buyer) return { error: 'BUYER_NOT_FOUND' };
   const reqId = `${key.slice(0, 6)}_` + crypto.createHash('sha256').update(`${key}:${norm.orderSn}`).digest('hex').slice(0, 30);
   const res = await ordersSvc.placeOrder(ctx, buyer, {
-    productId: product.id, clickToken: click.clickToken, requestId: reqId
-  }, {}, { internal: true });
+    productId: product.id, clickToken: click.clickToken || click.sid || click.id, requestId: reqId
+  }, {}, { internal: true, allowInactiveProduct: !!(click.productId && click.productId === product.id) });
   const fresh = await ctx.store.get('orders', res.orderId);
   if (fresh) {
     const payCents = norm.payCents > 0 ? norm.payCents : (fresh.payAmountCents || 0);
     const commission = Math.max(0, Number(norm.commissionCents) || 0);
+    // 上游刚同步时佣金可能尚未结算（返回 0）：按实付金额估算净佣金，待 pending_settle/settled 再以真实佣金覆盖
+    let commissionPatch = {};
+    let payEstimateNote = '';
+    if (commission > 0) {
+      commissionPatch = { cGrossCents: commission, feeRateBps: 0, otherDeductCents: 0, netCCents: commission };
+    } else {
+      const estNet = estimateNetCommissionByPaid(fresh, product, payCents);
+      if (estNet > 0 && estNet !== fresh.netCCents) {
+        commissionPatch = { cGrossCents: estNet, feeRateBps: 0, otherDeductCents: 0, netCCents: estNet };
+        payEstimateNote = `；按实付 ¥${(payCents / 100).toFixed(2)} 估算佣金`;
+      }
+    }
     await ctx.store.update('orders', fresh.id, {
+      // 渠道隔离：直连渠道订单固定归属当前渠道，避免历史商品 channelKey 缺失时串到聚推客
+      channelKey: key,
+      channelType: 'direct',
       upstreamOrderId: norm.orderSn,
       upstreamStatus: norm.statusText || norm.status,
       upstreamSyncedAt: now,
       productTitle: String(norm.title || fresh.productTitle || product.title || '').slice(0, 160),
-      platform: channelName || fresh.platform || '合作平台',
+      platform: (fresh.platform && fresh.platform !== '合作平台' ? fresh.platform : null) || product.platform || channelName || '合作平台',
       payAmountCents: payCents,
-      cGrossCents: commission,
-      feeRateBps: 0,
-      otherDeductCents: 0,
-      netCCents: commission,
+      ...commissionPatch,
       savedCents: Math.max(0, (norm.orderCents || payCents) - payCents),
-      timeline: [...(fresh.timeline || []), { status: 'paid', label: '上游订单已同步', at: now, note: `${channelName || key} 上游单号 ${norm.orderSn}` }],
+      timeline: [...(fresh.timeline || []), { status: 'paid', label: '上游订单已同步', at: now, note: `${channelName || key} 上游单号 ${norm.orderSn}${payEstimateNote}` }],
       updatedAt: now
     }, { expectedVersion: fresh._v });
   }
@@ -187,6 +344,22 @@ async function progressOrder(ctx, orderId, norm, key, now) {
   const ordersSvc = require('../services/orders');
   let fresh = await ctx.store.get('orders', orderId);
   if (!fresh) return { action: 'missing' };
+  // 平台实付金额可能随订单同步更新（团购/外卖实付与页面参考价不同）：先同步实付金额，再按实付重算佣金与金豆
+  const prevPay = Number(fresh.payAmountCents) || 0;
+  const nextPay = Number(norm.payCents) > 0 ? Number(norm.payCents) : prevPay;
+  const payChanged = nextPay > 0 && nextPay !== prevPay;
+  if (payChanged) {
+    await ctx.store.update('orders', fresh.id, {
+      payAmountCents: nextPay,
+      savedCents: Math.max(0, (Number(norm.orderCents) || nextPay) - nextPay),
+      timeline: [...(fresh.timeline || []), {
+        status: fresh.status, label: '上游实付金额已更新', at: now,
+        note: `实付 ¥${(nextPay / 100).toFixed(2)}${Number(norm.orderCents) > 0 ? ' · 订单金额 ¥' + (Number(norm.orderCents) / 100).toFixed(2) : ''}`
+      }],
+      updatedAt: now
+    }, { expectedVersion: fresh._v });
+    fresh = await ctx.store.get('orders', fresh.id);
+  }
   if (norm.status === 'invalid') {
     if (!['refunded', 'reversed'].includes(fresh.status)) {
       await ordersSvc.refundOrder(ctx, {
@@ -198,6 +371,20 @@ async function progressOrder(ctx, orderId, norm, key, now) {
     return { action: 'noop' };
   }
   if (norm.status === 'pending_settle' || norm.status === 'settled') {
+    // 以渠道订单同步返回的实际佣金作为分润基数回写订单；
+    // 实际佣金缺失/为 0 时，若实付金额发生变化，按最新实付金额重算预估佣金（避免继续用页面价估算金豆）
+    const actualCommission = Number(norm.commissionCents);
+    let commissionToApply = Number.isFinite(actualCommission) && actualCommission > 0 ? actualCommission : 0;
+    if (!commissionToApply && payChanged && prevPay > 0) {
+      const oldNet = Number(fresh.netCCents) || 0;
+      if (oldNet > 0) commissionToApply = Math.max(1, Math.round(oldNet * nextPay / prevPay));
+    }
+    if (commissionToApply > 0) {
+      await ordersSvc.applyActualCommission(ctx, fresh.id, {
+        cGrossCents: commissionToApply, feeRateBps: 0, otherDeductCents: 0, netCCents: commissionToApply
+      }, { source: `channel_sync:${key}${actualCommission > 0 ? '' : ':pay_estimate'}`, ref: norm.orderSn, nowMs: now });
+      fresh = await ctx.store.get('orders', fresh.id);
+    }
     if (fresh.status === 'paid') {
       await ordersSvc.confirmReceipt(ctx, null, fresh.id, { verify: true, actor: SYSTEM_ACTOR }, {});
       fresh = await ctx.store.get('orders', fresh.id);
@@ -209,7 +396,7 @@ async function progressOrder(ctx, orderId, norm, key, now) {
         // 上游已结算 = 平台已收到渠道推广费，方可发放金豆
         const sr = await ordersSvc.settleOrderInternal(ctx, fresh.id, {
           force: true, actor: SYSTEM_ACTOR, nowMs: now, channelReceived: true,
-          channelReceivedCents: norm.commissionCents, channelSettleRef: `${key}:${norm.orderSn}`
+          channelReceivedCents: fresh.netCCents != null ? fresh.netCCents : norm.commissionCents, channelSettleRef: `${key}:${norm.orderSn}`
         });
         if (sr && sr.ok) return { action: 'settled' };
         return { action: 'settle_failed', error: (sr && (sr.error || sr.reason)) || 'SETTLE_FAILED' };
@@ -235,36 +422,70 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
   const endpoint = opts.endpoint || resolveEndpoint(adapter, config);
   const channelName = opts.channelName || (channel && channel.name) || adapter.name;
   const now = opts.nowMs || Date.now();
+  const isTaobao = key === 'taobao';
+  // 淘宝推广者授权自动续期：无 session 或临近过期（24 小时有效期）时先刷新并回写加密配置
+  if (isTaobao && config.refreshToken && (
+    !config.sessionKey ||
+    (Number(config.sessionExpiresAt) > 0 && Date.now() >= Number(config.sessionExpiresAt) - TAOBAO_SESSION_REFRESH_MARGIN_MS)
+  )) {
+    await refreshTaobaoSession(ctx, channel, config, opts);
+  }
+  let taobaoSessionRefreshed = false;
 
   const windowMinutes = Math.max(5, Math.min(360, Number(opts.windowMinutes || (ctx.config && ctx.config.channelSyncWindowMinutes) || 60)));
-  const windowMs = windowMinutes * 60000;
-  const maxWindows = Math.max(1, Math.min(24, Number(opts.maxWindows || (ctx.config && ctx.config.channelSyncMaxWindows) || 4)));
+  const maxWindowMs = Number(adapter.maxWindowMs) > 0 ? Number(adapter.maxWindowMs) : windowMinutes * 60000;
+  const windowMs = Math.min(windowMinutes * 60000, maxWindowMs);
+  const manualStart = Number(opts.rangeStartMs) > 0 ? Number(opts.rangeStartMs) : 0;
+  const manualEnd = Number(opts.rangeEndMs) > 0 ? Math.min(Number(opts.rangeEndMs), now) : 0;
+  const manual = !!(manualStart && manualEnd && manualEnd > manualStart);
+  const maxWindows = Math.max(1, Math.min(manual ? 48 : 24, Number(opts.maxWindows || (ctx.config && ctx.config.channelSyncMaxWindows) || 12)));
   const pageSize = Math.max(1, Math.min(100, Number(opts.pageSize || (ctx.config && ctx.config.channelSyncPageSize) || 50)));
   const maxPages = Math.max(1, Math.min(10, Number(opts.maxPages) || 5));
 
   const storedChannel = channel && channel.key ? await ctx.store.get('channels', channel.key) : null;
   const cursorRaw = (channel && channel.lastOrderCursorMs) || (storedChannel && storedChannel.lastOrderCursorMs) || null;
   let cursor;
-  if (cursorRaw && cursorRaw > now - 86400000) {
+  if (manual) {
+    cursor = manualStart;
+  } else if (cursorRaw && cursorRaw > now - 86400000) {
     cursor = cursorRaw - 60000;
   } else {
-    cursor = now - windowMs;
+    // 游标缺失或过旧：回补 maxWindows 个窗口，避免中间时段订单被永久跳过
+    cursor = now - windowMs * maxWindows;
   }
-  cursor = Math.max(cursor, now - windowMs * maxWindows);
-  cursor = Math.min(cursor, now - 1000);
+  if (!manual) {
+    cursor = Math.max(cursor, now - windowMs * maxWindows);
+    cursor = Math.min(cursor, now - 1000);
+  }
+  const endLimit = manual ? manualEnd : now;
 
   let windows = 0;
   let pagesFetched = 0;
   let fetched = 0;
   const rawOrders = [];
-  while (cursor < now && windows < maxWindows) {
-    const end = Math.min(cursor + windowMs, now);
+  while (cursor < endLimit && windows < maxWindows) {
+    const end = Math.min(cursor + windowMs, endLimit);
     let page = 1;
     do {
-      const res = await adapter.fetchOrders.call(adapter, {
+      const fetchPage = () => adapter.fetchOrders.call(adapter, {
         config, channel, startMs: cursor, endMs: end, page, pageSize, endpoint,
         fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs
       });
+      let res = null;
+      try {
+        res = await fetchPage();
+      } catch (e) {
+        const msg = String((e && e.message) || e || '');
+        const invalidSession = !!(e && (e.code === 'INVALID_SESSION' || /invalid[\s-]?session|sessionkey.*(过期|非法)/i.test(msg)));
+        // 授权过期（Invalid session）：用 refreshToken 自动刷新一次并重试，避免订单同步中断
+        if (isTaobao && invalidSession && config.refreshToken && !taobaoSessionRefreshed) {
+          taobaoSessionRefreshed = true;
+          await refreshTaobaoSession(ctx, channel, config, opts);
+          res = await fetchPage();
+        } else {
+          throw e;
+        }
+      }
       pagesFetched += 1;
       const items = (res && Array.isArray(res.items)) ? res.items : [];
       fetched += items.length;
@@ -283,6 +504,7 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
   let confirmed = 0;
   let settled = 0;
   let refunded = 0;
+  let autoAttributed = 0;
   const seen = new Set();
 
   for (const raw of rawOrders) {
@@ -299,7 +521,12 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
         if (norm.status === 'invalid') invalidSkipped += 1;
         continue;
       }
-      const click = await findClick(ctx, norm);
+      let click = await findClick(ctx, key, norm);
+      let usedFallback = false;
+      if (!click || !click.userId || click.shareOnly) {
+        const fb = await findFallbackClick(ctx, key, norm);
+        if (fb && fb.userId && !fb.shareOnly) { click = fb; usedFallback = true; }
+      }
       let err = null;
       if (!click || !click.userId || click.shareOnly) {
         err = 'ATTRIBUTION_MISSING';
@@ -307,7 +534,12 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
         try {
           const res = await createOrderFromUpstream(ctx, key, channelName, norm, click, now);
           if (res.error) err = res.error;
-          else { local = await ctx.store.get('orders', res.orderId); created += 1; }
+          else {
+            local = await ctx.store.get('orders', res.orderId);
+            created += 1;
+            if (usedFallback) autoAttributed += 1;
+            await resolveDeadLetters(ctx, key, norm.orderSn, res.orderId);
+          }
         } catch (e) {
           err = e.message || 'ORDER_CREATE_FAILED';
         }
@@ -320,6 +552,7 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
       matched += 1;
     } else {
       matched += 1;
+      await resolveDeadLetters(ctx, key, norm.orderSn, local.id);
       try {
         const fresh = await ctx.store.get('orders', local.id);
         if (fresh) {
@@ -346,7 +579,7 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
     }
   }
 
-  if (channel && channel.key) {
+  if (channel && channel.key && !opts.skipCursorUpdate) {
     await ctx.store.transaction(async (tx) => {
       const fresh = await tx.get('channels', channel.key);
       if (fresh) await tx.update('channels', channel.key, { lastOrderCursorMs: cursor, updatedAt: Date.now() }, { expectedVersion: fresh._v });
@@ -355,8 +588,92 @@ async function syncChannelOrders(ctx, channel, opts = {}) {
 
   return {
     channelKey: key, windows, pagesFetched, fetched, matched, unmatched, invalidSkipped,
-    created, confirmed, settled, refunded, cursor
+    created, confirmed, settled, refunded, autoAttributed, cursor
   };
+}
+
+const TAOBAO_OAUTH_TOKEN_URL = 'https://oauth.taobao.com/token';
+const TAOBAO_SESSION_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+/**
+ * 淘宝联盟 OAuth 推广者授权续期：用 refreshToken 换新 access_token / refresh_token，
+ * 加密回写渠道配置（sessionKey / refreshToken / 过期时间），返回更新后的明文 token 供本次调用重试。
+ * 仅刷新淘宝授权，不改变任何订单/归因数据；刷新失败时抛错由调用方明确提示。
+ */
+async function refreshTaobaoSession(ctx, channel, config, opts = {}) {
+  if (!config) throw new Error('淘宝联盟渠道配置为空，无法刷新授权');
+  if (!config.refreshToken) throw new Error('淘宝联盟未配置 refreshToken，无法刷新推广者授权');
+  if (!config.appKey || !config.appSecret) throw new Error('淘宝联盟缺少 appKey / appSecret，无法刷新授权');
+  const fetchImpl = opts.fetchImpl || ctx.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== 'function') throw new Error('当前运行环境不支持 fetch，无法刷新淘宝授权');
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    client_id: config.appKey,
+    client_secret: config.appSecret,
+    refresh_token: config.refreshToken,
+    view: 'json'
+  });
+  let json = null;
+  try {
+    const res = await fetchImpl(TAOBAO_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString()
+    });
+    const txt = res && typeof res.text === 'function' ? await res.text() : '';
+    try { json = txt ? JSON.parse(txt) : null; } catch { json = null; }
+    if (!res || res.ok === false || !json || !json.access_token) {
+      const reason = (json && (json.error_description || json.error || json.msg)) || `HTTP ${res && res.status}`;
+      throw new Error(`淘宝授权刷新失败：${reason}`);
+    }
+  } catch (e) {
+    if (e && /^淘宝授权刷新失败/.test(e.message || '')) throw e;
+    if (e && e.name === 'AbortError') throw new Error('淘宝授权刷新失败：请求超时');
+    throw new Error(`淘宝授权刷新失败：${(e && e.message) || e}`);
+  }
+  const now = Date.now();
+  const sessionKey = String(json.access_token);
+  const refreshToken = String(json.refresh_token || config.refreshToken);
+  const expiresIn = Number(json.expires_in) > 0 ? Number(json.expires_in) : 86400;
+  const reExpiresIn = Number(json.re_expires_in) > 0 ? Number(json.re_expires_in) : 0;
+  config.sessionKey = sessionKey;
+  config.refreshToken = refreshToken;
+  config.sessionUpdatedAt = now;
+  config.sessionExpiresAt = now + expiresIn * 1000;
+  if (reExpiresIn) config.refreshTokenExpiresAt = now + reExpiresIn * 1000;
+  if (channel && channel.key && ctx.store) {
+    const fieldKey = ctx.config && ctx.config.fieldKey;
+    await ctx.store.transaction(async (tx) => {
+      const fresh = await tx.get('channels', channel.key);
+      if (!fresh) return;
+      const rawCfg = (fresh.config && typeof fresh.config === 'object') ? fresh.config : {};
+      const nextCfg = {
+        ...rawCfg,
+        sessionKey: fieldKey ? encryptField(sessionKey, fieldKey) : sessionKey,
+        refreshToken: fieldKey ? encryptField(refreshToken, fieldKey) : refreshToken,
+        sessionUpdatedAt: now,
+        sessionExpiresAt: config.sessionExpiresAt,
+        refreshTokenExpiresAt: config.refreshTokenExpiresAt || 0,
+        lastSessionRefreshAt: now
+      };
+      await tx.update('channels', channel.key, { config: nextCfg, lastAuthRefreshAt: now, updatedAt: now }, { expectedVersion: fresh._v });
+    });
+  }
+  return {
+    refreshed: true,
+    sessionKey,
+    refreshToken,
+    sessionUpdatedAt: config.sessionUpdatedAt,
+    sessionExpiresAt: config.sessionExpiresAt,
+    refreshTokenExpiresAt: config.refreshTokenExpiresAt || 0
+  };
+}
+
+const DEFAULT_JD_ELITE_IDS = [1, 3, 4, 10, 2, 8, 9];
+
+function parseEliteIds(raw) {
+  if (Array.isArray(raw)) return raw.map(Number).filter(n => Number.isInteger(n) && n > 0);
+  return String(raw || '').split(/[,\s]+/).map(Number).filter(n => Number.isInteger(n) && n > 0);
 }
 
 /** 拉取并同步单个直连渠道的在售商品（直连优先、减少聚合抽佣补位类目） */
@@ -366,63 +683,235 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
   if (!adapter || typeof adapter.fetchProducts !== 'function' || typeof adapter.normalizeProduct !== 'function') {
     return { channelKey: key, skipped: true, reason: 'NO_PRODUCT_ADAPTER', pages: 0, fetched: 0, upserted: 0, skippedItems: 0 };
   }
+  // 京东：按多个精选资源位（eliteId）合并拉取，扩大商品覆盖；跨资源位按商品 id 去重后一次性落库
+  if (key === 'jd' && !opts.singleElite && (opts.multiElite || opts.eliteIds)) {
+    const ids = parseEliteIds(opts.eliteIds).length ? parseEliteIds(opts.eliteIds) : DEFAULT_JD_ELITE_IDS;
+    const deferWrites = opts.deferWrites === true;
+    const aggregate = {
+      channelKey: key, pages: 0, fetched: 0, upserted: 0, skippedItems: 0, filtered: 0,
+      pendingWrites: [], byElite: {}
+    };
+    const byId = new Map();
+    for (const eliteId of ids) {
+      try {
+        const r = await syncChannelProducts(ctx, channel, {
+          ...opts, multiElite: false, eliteIds: null, singleElite: true, deferWrites: true,
+          configOverride: { ...(opts.configOverride || {}), eliteId }
+        });
+        aggregate.pages += r.pages || 0;
+        aggregate.fetched += r.fetched || 0;
+        aggregate.skippedItems += r.skippedItems || 0;
+        aggregate.filtered += r.filtered || 0;
+        aggregate.byElite[eliteId] = { pages: r.pages || 0, fetched: r.fetched || 0, items: (r.pendingWrites || []).length };
+        for (const w of (r.pendingWrites || [])) byId.set(w.id, w);
+      } catch (e) {
+        aggregate.byElite[eliteId] = { error: (e && e.message) || String(e) };
+      }
+    }
+    const writes = Array.from(byId.values());
+    if (deferWrites) {
+      aggregate.pendingWrites = writes;
+    } else {
+      const applied = await applyProductWrites(ctx, writes);
+      aggregate.upserted = applied.upserted || 0;
+      aggregate.skipped = applied.skipped || 0;
+    }
+    return aggregate;
+  }
   const config = { ...plainChannelConfig(ctx, channel), ...(opts.configOverride || {}) };
   const missing = (adapter.requiredFields || []).filter((f) => !(config[f] || config[f] === 0));
   if (missing.length) throw new Error(`渠道 ${key} 缺少必要配置：${missing.join('、')}`);
   const endpoint = opts.endpoint || resolveEndpoint(adapter, config);
   const pageSize = Math.max(1, Math.min(100, Number(opts.pageSize) || 20));
-  const maxPages = Math.max(1, Math.min(10, Number(opts.maxPages) || 2));
+  const maxPages = Math.max(1, Math.min(150, Number(opts.maxPages) || 2));
+  const delayMs = Math.max(0, Math.min(2000, Number(opts.delayMs) || 0));
   const now = opts.nowMs || Date.now();
   const platform = adapter.productPlatform || (channel && channel.shortName) || key;
   let pages = 0;
   let fetched = 0;
   let upserted = 0;
   let skippedItems = 0;
+  let filtered = 0;
   let page = 1;
+  let searchId = opts.searchId || '';
   const seen = new Set();
+  // 上游明确标记「已下架 / 不可售」的商品 externalId：供同城目录同步把本地旧商品一并下架
+  const unavailableIds = [];
+  const deferWrites = opts.deferWrites === true;
+  const pendingWrites = [];
+  const idPrefix = String(opts.idPrefix || '').trim();
+  const maxDistanceKm = Number(opts.maxDistanceKm) > 0 ? Number(opts.maxDistanceKm) : 0;
+  const allowedScenes = Array.isArray(opts.allowedScenes) && opts.allowedScenes.length ? new Set(opts.allowedScenes) : null;
+  const meta = {
+    scene: opts.scene || '', city: opts.city || '',
+    platform: opts.platform, bizLine: opts.bizLine
+  };
   while (page <= maxPages) {
-    const res = await adapter.fetchProducts.call(adapter, {
-      config, page, pageSize, endpoint, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs
-    });
+    let res = null;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        res = await adapter.fetchProducts.call(adapter, {
+          config, page, pageSize, endpoint, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, searchText: opts.searchText || '',
+          platform: opts.platform, bizLine: opts.bizLine, listTopiId: opts.listTopiId, cityId: opts.cityId,
+          latitude: opts.latitude, longitude: opts.longitude, sortField: opts.sortField, ascDescOrder: opts.ascDescOrder,
+          searchId: searchId || undefined, multipleSupplyList: opts.multipleSupplyList, businessAreaId: opts.businessAreaId
+        });
+        break;
+      } catch (e) {
+        lastErr = e;
+        // 淘宝联盟等接口翻页超过上限会返回 50001（无结果）：视为已到末页正常结束，不重试也不报错
+        if (e && (String(e.code) === '50001' || /无结果/.test(String(e.message || '')))) {
+          res = { items: [], hasMore: false, noResult: true };
+          break;
+        }
+        if (attempt < 3) await new Promise(r => setTimeout(r, 350 * attempt));
+      }
+    }
+    if (!res) throw lastErr || new Error('上游商品接口请求失败');
+    if (res.noResult) break;
     pages = page;
     const items = (res && Array.isArray(res.items)) ? res.items : [];
     fetched += items.length;
+    let newOnPage = 0;
     for (const raw of items) {
       let norm = null;
-      try { norm = adapter.normalizeProduct.call(adapter, raw); } catch { norm = null; }
-      if (!norm || !norm.externalId || !norm.title) { skippedItems += 1; continue; }
+      try { norm = adapter.normalizeProduct.call(adapter, raw, meta); } catch { norm = null; }
+      if (!norm || !norm.externalId) { skippedItems += 1; continue; }
+      if (norm.unavailable) {
+        if (!seen.has(norm.externalId)) { seen.add(norm.externalId); unavailableIds.push(String(norm.externalId)); }
+        continue;
+      }
+      if (!norm.title) { skippedItems += 1; continue; }
       if (seen.has(norm.externalId)) continue;
       seen.add(norm.externalId);
-      const id = `${key}_${norm.externalId}`.slice(0, 80);
-      const existing = await ctx.store.get('products', id);
+      newOnPage += 1;
+      const scene = norm.scene || meta.scene || adapter.productScene || 'ec';
+      if (allowedScenes && !allowedScenes.has(scene)) { filtered += 1; continue; }
+      const sceneLimit = opts.maxDistanceByScene && Number(opts.maxDistanceByScene[scene]);
+      const limitKm = sceneLimit > 0 ? sceneLimit : maxDistanceKm;
+      if (limitKm && norm.distanceKm != null && Number.isFinite(Number(norm.distanceKm)) && Number(norm.distanceKm) > limitKm) { filtered += 1; continue; }
+      const id = `${key}_${idPrefix ? idPrefix + '_' : ''}${norm.externalId}`.slice(0, 80);
       const priceCents = Math.max(0, Number(norm.priceCents) || 0);
       const commissionCents = Math.max(0, Number(norm.commissionCents) || 0);
       const common = {
-        scene: adapter.productScene || 'ec',
+        scene,
         platform, channelKey: key, channelType: (channel && channel.type) || 'direct',
-        title: norm.title, spec: norm.spec || '直连同步 · 以原平台页面为准',
+        title: norm.title, spec: norm.spec || (scene === 'ec' ? '' : '优惠套餐 · 以商家页面为准'),
         priceCents,
         origPriceCents: Math.max(priceCents, Number(norm.origPriceCents) || 0),
         couponCents: Math.max(0, Number(norm.couponCents) || 0),
         cGrossCents: commissionCents, feeRateBps: 0, otherDeductCents: 0, netCCents: commissionCents,
         imageUrl: norm.imageUrl || '', category: norm.category || '', sold: norm.sold || '',
-        platformItemId: String(norm.externalId), spuKey: `${key.toUpperCase()}-${norm.externalId}`,
+        brand: norm.brand || '', storeName: norm.storeName || '', rating: norm.rating || '',
+        images: Array.isArray(norm.images) ? norm.images.slice(0, 8) : [],
+        categoryPath: Array.isArray(norm.categoryPath) ? norm.categoryPath.slice(0, 4) : [],
+        shopName: norm.shopName || norm.storeName || '',
+        shop: norm.shop && typeof norm.shop === 'object' ? norm.shop : null,
+        comments: Number(norm.comments) || 0,
+        goodRate: Number(norm.goodRate) || 0,
+        couponList: Array.isArray(norm.couponList) ? norm.couponList.slice(0, 4) : [],
+        promotionLabels: Array.isArray(norm.promotionLabels) ? norm.promotionLabels.slice(0, 4) : [],
+        purchasePriceCents: Number(norm.purchasePriceCents) || 0,
+        thresholdPriceCents: Number(norm.thresholdPriceCents) || 0,
+        commissionRate: Number(norm.commissionRate) || 0,
+        materialUrl: norm.materialUrl || '', itemId: norm.itemId || '', skuId: norm.skuId || '',
+        tags: Array.isArray(norm.tags) ? norm.tags.slice(0, 4) : [],
+        validity: norm.validity || '', pkgSpec: norm.pkgSpec || '',
+        availablePoiNum: Number(norm.availablePoiNum) || 0,
+        availablePoiCityNum: Number(norm.availablePoiCityNum) || 0,
+        city: norm.city || meta.city || '',
+        // 距离仅在按用户真实坐标同步的附近网格中展示；城市中心同步得到的距离仅用于同城筛选，不展示给用户，避免与美团小程序定位距离不一致
+        distanceKm: opts.nearbyGrid ? (norm.distanceKm == null ? null : Number(norm.distanceKm)) : null,
+        distanceText: opts.nearbyGrid ? (norm.distanceText || '') : '',
+        deliveryFeeCents: Number(norm.deliveryFeeCents) || 0,
+        deliveryDuration: Number(norm.deliveryDuration) || 0,
+        minOrderCents: Number(norm.minOrderCents) || 0,
+        groupbuy: scene === 'groupbuy',
+        catalogScope: opts.nearbyGrid ? 'nearby' : 'city',
+        nearbyGrid: opts.nearbyGrid || '',
+        platformItemId: String(norm.skuId || norm.externalId), spuKey: `${key.toUpperCase()}-${norm.externalId}`,
+        tbkClickUrl: norm.tbkClickUrl || '', tbkCouponUrl: norm.tbkCouponUrl || '',
         source: 'channel_sync', updatedAt: now
       };
+      if (norm.platformNum) common.mirrorPlatform = norm.platformNum;
+      if (norm.bizLineNum) common.mirrorBizLine = norm.bizLineNum;
+      if (deferWrites) {
+        pendingWrites.push({ id, common });
+        continue;
+      }
+      const existing = await ctx.store.get('products', id);
       if (existing) {
         if (existing.status === 'deleted' || existing.manual) continue;
         await ctx.store.update('products', id, common, { expectedVersion: existing._v });
       } else {
         await ctx.store.insert('products', id, {
-          id, ...common, emoji: '🛍️', tags: ['直连同步'], status: 'active', createdAt: now
+          id, ...common, emoji: '🛍️', tags: (common.tags && common.tags.length ? common.tags : ['直连同步']), status: 'active', createdAt: now
         });
       }
       upserted += 1;
     }
-    if (!res || !res.hasMore || items.length === 0) break;
+    if (!res || !res.hasMore || items.length === 0 || newOnPage === 0) break;
+    // searchId 作为会话标识透传（多业务供给翻页期间通常保持不变），按 pageNo 翻页；
+    // 本页没有新商品（newOnPage=0）时停止，避免上游忽略分页导致重复拉取同一页
+    const nextSearchId = res.searchId || '';
+    if (nextSearchId) searchId = nextSearchId;
+    if (delayMs) await new Promise(r => setTimeout(r, delayMs));
     page += 1;
   }
-  return { channelKey: key, pages, fetched, upserted, skippedItems };
+  return { channelKey: key, pages, fetched, upserted, skippedItems, filtered, pendingWrites, unavailableIds };
+}
+
+/** 批量落库商品写入（分批事务）：供同城目录/直连商品一次同步多路供给后统一提交，避免超大单事务长时间锁表影响线上请求 */
+async function applyProductWrites(ctx, items, batchSize = 300, opts = {}) {
+  if (!Array.isArray(items) || items.length === 0) return { upserted: 0, skipped: 0 };
+  const size = Math.max(50, Math.min(500, Number(batchSize) || 300));
+  // 批量写入之间留出磁盘空闲窗口：云盘写入带宽有限，全量同步持续写满会导致线上搜索查询被 IO 拖到十几秒
+  const pauseMs = Math.max(0, Math.min(3000, Number(opts.pauseMs) || 0));
+  let upserted = 0;
+  let skipped = 0;
+  for (let i = 0; i < items.length; i += size) {
+    const batch = items.slice(i, i + size);
+    if (pauseMs > 0 && i > 0) await new Promise(r => setTimeout(r, pauseMs));
+    if (typeof ctx.store.bulkUpsert === 'function') {
+      // 批量多行写入：商品表单条插入需维护 20+ 个索引，逐条写入单城需数分钟，批量写入可缩短到秒级
+      const r = await ctx.store.bulkUpsert('products', batch.map(item => ({
+        id: item.id,
+        patch: item.common,
+        insert: () => ({
+          ...item.common, emoji: '🛍️', tags: (item.common.tags && item.common.tags.length ? item.common.tags : ['直连同步']), status: 'active', createdAt: item.common.updatedAt || Date.now()
+        })
+      })), {
+        skipExisting: (d) => d.status === 'deleted' || d.manual,
+        // 同一商品会在多个关键词/榜单/距离排序供给里重复出现：内容未变化时跳过写入，避免重复更新放大写压力
+        unchanged: (ex, patch) => ex.status === 'active'
+          && ex.title === patch.title && ex.priceCents === patch.priceCents
+          && ex.origPriceCents === patch.origPriceCents && ex.couponCents === patch.couponCents
+          && ex.cGrossCents === patch.cGrossCents && ex.sold === patch.sold
+          && ex.imageUrl === patch.imageUrl && ex.rating === patch.rating
+          && ex.distanceKm === patch.distanceKm && ex.city === patch.city,
+        lockExisting: false
+      });
+      upserted += Number(r.upserted || 0);
+      skipped += Number(r.skipped || 0);
+      continue;
+    }
+    await ctx.store.transaction(async (tx) => {
+      for (const item of batch) {
+        const existing = await tx.get('products', item.id);
+        if (existing) {
+          if (existing.status === 'deleted' || existing.manual) { skipped += 1; continue; }
+          await tx.update('products', item.id, item.common, { expectedVersion: existing._v });
+        } else {
+          await tx.insert('products', item.id, {
+            id: item.id, ...item.common, emoji: '🛍️', tags: (item.common.tags && item.common.tags.length ? item.common.tags : ['直连同步']), status: 'active', createdAt: item.common.updatedAt || Date.now()
+          });
+        }
+        upserted += 1;
+      }
+    });
+  }
+  return { upserted, skipped };
 }
 
 /** 同步单个渠道（聚推客走活动+订单，直连渠道走订单适配器，可选同步商品） */
@@ -471,9 +960,16 @@ module.exports = {
   describeChannel,
   syncChannelOrders,
   syncChannelProducts,
+  applyProductWrites,
   syncChannel,
   syncAllChannels,
   plainChannelConfig,
+  refreshTaobaoSession,
   findClick,
-  getAdapter
+  resolveProduct,
+  getAdapter,
+  findLocalOrder,
+  createOrderFromUpstream,
+  progressOrder,
+  recordDeadLetter
 };

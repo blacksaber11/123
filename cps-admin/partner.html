@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN" class="no-auth">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>算利聚合 · 区域代理工作台</title>
+<link rel="stylesheet" href="styles.css?v=20261223d">
+<script>
+try { if (!sessionStorage.getItem('cps_partner_has_session')) document.documentElement.classList.add('no-auth'); } catch (e) { document.documentElement.classList.add('no-auth'); }
+</script>
+</head>
+<body>
+<div class="p-login" id="pLogin">
+  <div class="login-wrap">
+    <div class="login-side">
+      <div class="login-brand" style="margin-bottom:0">
+        <div class="brand-mark lg">代</div>
+        <div><b style="color:#fff">算利聚合 · 区域代理工作台</b><small style="color:rgba(255,255,255,.5)">REGIONAL AGENT CONSOLE</small></div>
+      </div>
+      <h3>经营你的授权城市<br>看清每一笔员工贡献与佣金</h3>
+      <p>区域代理商专属工作台：城市年度 KPI、本城市全部团长与全部用户、员工报备与贡献、区域代理津贴与提现，一站式掌握。</p>
+      <div class="login-feats">
+        <div class="login-feat"><i>城</i><span>城市年度净佣金 KPI 进度与续费折扣资格实时可见</span></div>
+        <div class="login-feat"><i>员</i><span>报备本组织员工，查看员工消费 / 拓展贡献与订单明细</span></div>
+        <div class="login-feat"><i>提</i><span>与小程序共用余额与提现记录，提现需登录密码二次确认</span></div>
+      </div>
+    </div>
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-mark lg">代</div>
+        <div><b>区域代理商登录</b><small>账号由平台开通 · 首次登录需修改密码</small></div>
+      </div>
+      <h2>欢迎回来</h2>
+      <p class="login-sub">仅可查看和管理本区域代理组织数据</p>
+      <form id="pLoginForm" autocomplete="off">
+        <div class="login-field"><label>账号</label><input class="input" id="pAccount" maxlength="64" placeholder="请输入区域代理账号" autocomplete="username"></div>
+        <div class="login-field"><label>密码</label><input class="input" id="pPassword" type="password" maxlength="64" placeholder="请输入密码" autocomplete="current-password"></div>
+        <div class="login-error" id="pLoginError"></div>
+        <button class="btn primary login-submit" type="submit">登录工作台</button>
+      </form>
+      <div class="login-hint">团长 / 团员请在小程序推客中心「团长中心」查看团队、团员下级与佣金记录<br>平台管理员入口请前往 <a href="admin-prototype.html" style="color:#e6492d">平台管理端</a></div>
+    </div>
+  </div>
+</div>
+
+<div class="app" id="pApp">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-mark">代</div>
+      <div><b>区域代理工作台</b><small>REGIONAL AGENT CONSOLE</small></div>
+    </div>
+    <nav class="side-nav" id="pTabs"></nav>
+    <div class="p-org-card" id="pOrgCard"></div>
+    <div class="side-foot">仅展示本区域代理组织数据<br>提现与小程序共用余额 · 密码二次确认</div>
+  </aside>
+  <div class="p-main">
+    <header class="p-top">
+      <div class="crumb" id="pCrumb"></div>
+      <div class="p-right">
+        <span class="role-chip" id="pWho">—</span>
+        <button class="logout-btn" onclick="PSetTab('password')">修改密码</button>
+        <button class="logout-btn" onclick="PLogout()">退出</button>
+      </div>
+    </header>
+    <main class="content" id="pContent"><div class="notice blue">加载中…</div></main>
+  </div>
+</div>
+
+<script src="admin-api.js?v=20261223d"></script>
+<script src="viz.js?v=20261223d"></script>
+<script src="partner-app.js?v=20261223d"></script>
+</body>
+</html>

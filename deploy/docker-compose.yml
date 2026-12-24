@@ -1,0 +1,39 @@
+# 本地/测试环境依赖服务：MySQL 8 + Redis 7
+# 启动：docker compose -f deploy/docker-compose.yml up -d
+# 生产建议使用云数据库 MySQL（主备高可用）与云 Redis，并开启自动备份。
+version: '3.8'
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: cps-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: change-me-root-password
+      MYSQL_DATABASE: cps_platform
+      MYSQL_USER: cps_app
+      MYSQL_PASSWORD: change-me-app-password
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max_connections=300
+      - --innodb_buffer_pool_size=1G
+      - --slow_query_log=1
+      - --long_query_time=0.5
+    ports:
+      - "3306:3306"
+    volumes:
+      - cps-mysql-data:/var/lib/mysql
+      - ../cps-server/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+  redis:
+    image: redis:7-alpine
+    container_name: cps-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - cps-redis-data:/data
+volumes:
+  cps-mysql-data:
+  cps-redis-data:

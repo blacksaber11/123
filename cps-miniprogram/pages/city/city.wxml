@@ -1,0 +1,64 @@
+<view class="city-page">
+  <view class="city-search">
+    <view class="cs-box">
+      <icon name="search" color="muted" size="{{28}}" />
+      <input class="cs-input" placeholder="搜索省 / 市 / 区，例如 江苏 / 南京 / 鼓楼" value="{{kw}}" bindinput="onKwInput" confirm-type="search" />
+      <text wx:if="{{kw}}" class="cs-clear" bindtap="clearKw">清空</text>
+    </view>
+  </view>
+
+  <!-- 当前定位 -->
+  <view class="loc-card" bindtap="useCurrentLocation">
+    <view class="loc-ic"><icon name="mapPin" color="brand" size="{{32}}" /></view>
+    <view class="loc-tx">
+      <b>使用当前定位</b>
+      <text>自动匹配最近城市与所在街道{{currentLabel ? ' · 当前：' + currentLabel : ''}}</text>
+    </view>
+    <text class="loc-btn">{{locating ? '定位中…' : '重新定位'}}</text>
+  </view>
+
+  <!-- 搜索结果 -->
+  <block wx:if="{{kw}}">
+    <view class="city-sec-title">搜索结果（{{hits.length}}）</view>
+    <scroll-view scroll-y="{{true}}" class="hit-list">
+      <view class="hit-item" wx:for="{{hits}}" wx:key="key" data-index="{{index}}" bindtap="pickHit">
+        <view class="hit-tx">
+          <b>{{item.label}}</b>
+          <text>{{item.province}}{{item.district ? ' · ' + item.city : ''}}</text>
+        </view>
+        <text wx:if="{{!item.supported}}" class="hit-tag">暂未开通</text>
+        <icon wx:else name="chev" color="muted" size="{{22}}" />
+      </view>
+      <view wx:if="{{!hits.length}}" class="hit-empty">未找到匹配的省 / 市 / 区，请换个关键词试试</view>
+    </scroll-view>
+  </block>
+
+  <!-- 省市区三级联动 -->
+  <block wx:else>
+    <view class="city-sec-title">热门城市</view>
+    <view class="hot-grid">
+      <view class="hot-item {{item.supported ? '' : 'off'}}" wx:for="{{hotCities}}" wx:key="city" data-city="{{item.city}}" bindtap="pickHot">
+        <text>{{item.city}}</text>
+        <text wx:if="{{!item.supported}}" class="hot-tag">暂未开通</text>
+      </view>
+    </view>
+    <view class="city-sec-title">全部城市 / 区县 <text class="cst-sub">已选：{{pick.province}} · {{pick.city}}{{pick.district ? ' · ' + pick.district : ''}}</text></view>
+    <view class="cascade">
+      <scroll-view scroll-y="{{true}}" class="col col-province">
+        <view class="col-item {{provinceIndex === index ? 'on' : ''}}" wx:for="{{provinces}}" wx:key="*this" data-index="{{index}}" bindtap="selectProvince">{{item}}</view>
+      </scroll-view>
+      <scroll-view scroll-y="{{true}}" class="col col-city">
+        <view class="col-item {{cityIndex === index ? 'on' : ''}} {{item.supported ? '' : 'off'}}" wx:for="{{cities}}" wx:key="city" data-index="{{index}}" bindtap="selectCity">
+          <text>{{item.city}}</text>
+          <text wx:if="{{!item.supported}}" class="col-tag">暂未开通</text>
+        </view>
+      </scroll-view>
+      <scroll-view scroll-y="{{true}}" class="col col-district">
+        <view class="col-item {{districtIndex === index ? 'on' : ''}}" wx:for="{{districts}}" wx:key="*this" data-index="{{index}}" bindtap="selectDistrict">{{item}}</view>
+      </scroll-view>
+    </view>
+    <view class="city-confirm">
+      <button class="btn block" bindtap="confirmPick">定位到 {{pick.city}}{{pick.district ? ' · ' + pick.district : ''}}</button>
+    </view>
+  </block>
+</view>

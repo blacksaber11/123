@@ -1,0 +1,5 @@
+{
+  "usingComponents": {
+    "ec-reco": "/components/ec-reco/ec-reco"
+  }
+}

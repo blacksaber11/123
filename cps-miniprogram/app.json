@@ -1,0 +1,48 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/scene/scene",
+    "pages/search/search",
+    "pages/product/product",
+    "pages/orders/orders",
+    "pages/promoter/promoter",
+    "pages/mine/mine",
+    "pages/sub/sub",
+    "pages/activity/activity",
+    "pages/team-join/team-join",
+    "pages/share/share",
+    "pages/relogin/relogin",
+    "pages/jump/jump",
+    "pages/webview/webview",
+    "pages/city/city",
+    "pages/group/group",
+    "pages/benefits/benefits",
+    "pages/rebate/rebate",
+    "pages/about/about",
+    "pages/role-intro/role-intro",
+    "pages/role-apply/role-apply",
+    "pages/role-status/role-status",
+    "pages/notifications/notifications",
+    "pages/region-agent/region-agent"
+  ],
+  "window": {
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "算利聚合",
+    "backgroundColor": "#F4F6F9",
+    "backgroundColorTop": "#FFF3E8",
+    "backgroundColorBottom": "#F4F6F9"
+  },
+  "usingComponents": {
+    "icon": "/components/icon/icon"
+  },
+  "permission": {
+    "scope.userLocation": {
+      "desc": "用于定位到你所在街道，展示附近的到店团购、外卖与酒店门票优惠"
+    }
+  },
+  "requiredPrivateInfos": ["getLocation"],
+  "lazyCodeLoading": "requiredComponents",
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}

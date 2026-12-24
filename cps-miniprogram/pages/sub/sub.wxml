@@ -1,0 +1,849 @@
+<view class="page sub-page {{type === 'settings' ? 'settings-page' : ''}}">
+  <view class="loading" wx:if="{{loading}}">正在加载{{title}}…</view>
+
+  <view class="empty" wx:elif="{{employeeBlocked}}">
+    <view class="empty-ic"><icon name="user" color="muted" size="{{48}}" /></view>
+    <b class="empty-title">员工账号</b>
+    <span class="empty-desc">员工账号不展示佣金、返利、金豆、提现与推广信息；消费与拓展贡献由所属组织统一结算。</span>
+    <button class="btn soft" bindtap="goOrders">查看我的订单</button>
+  </view>
+
+  <block wx:elif="{{!loggedIn}}">
+    <view class="empty">
+      <view class="empty-ic"><icon name="user" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">请先登录</b>
+      <span class="empty-desc">登录后可查看{{title}}与相关账户信息</span>
+      <button class="btn" bindtap="loginNow" loading="{{acting}}" disabled="{{acting}}">微信一键登录</button>
+    </view>
+  </block>
+
+  <block wx:else>
+    <!-- 我的领券 -->
+    <block wx:if="{{type === 'claims'}}">
+      <view class="card" style="display:flex;text-align:center;padding:24rpx 8rpx">
+        <view style="flex:1;border-right:1rpx solid #EEF1F5"><b style="font-size:32rpx">{{claimStats.total}}</b><view class="small muted">累计领券</view></view>
+        <view style="flex:1;border-right:1rpx solid #EEF1F5"><b style="font-size:32rpx">{{claimStats.ordered + claimStats.completed}}</b><view class="small muted">已下单</view></view>
+        <view style="flex:1"><b style="font-size:32rpx;color:#E8430C">¥{{claimStats.rebateYuan}}</b><view class="small muted">累计返利</view></view>
+      </view>
+      <view class="tip" style="margin-bottom:19rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>在本平台领券 / 转链都会记录到你的账户；点「去使用」可回到商品或活动页下单，订单回传后自动更新为已下单、已完成或已退款。</text>
+      </view>
+      <view style="display:flex;gap:12rpx;flex-wrap:wrap;margin-bottom:16rpx">
+        <text class="badge {{claimFilter === '' ? 'orange' : ''}}" data-filter="" bindtap="setClaimFilter">全部</text>
+        <text class="badge {{claimFilter === 'claimed' ? 'orange' : ''}}" data-filter="claimed" bindtap="setClaimFilter">已领券</text>
+        <text class="badge {{claimFilter === 'ordered' ? 'orange' : ''}}" data-filter="ordered" bindtap="setClaimFilter">已下单</text>
+        <text class="badge {{claimFilter === 'completed' ? 'orange' : ''}}" data-filter="completed" bindtap="setClaimFilter">已完成</text>
+        <text class="badge {{claimFilter === 'refunded' ? 'orange' : ''}}" data-filter="refunded" bindtap="setClaimFilter">已退款</text>
+      </view>
+      <view class="order-card" wx:for="{{claims}}" wx:key="id">
+        <view class="oc-top"><text>{{item.platform}} · {{item.modeLabel}}</text><text class="badge {{item.statusCls}}">{{item.statusLabel}}</text></view>
+        <view class="oc-mid">
+          <view class="oc-pic" style="background:#FFF3EA">券</view>
+          <view class="oc-tx"><b>{{item.title}}</b><span>{{item.subText}}</span></view>
+        </view>
+        <view class="oc-bottom">
+          <text class="muted">返利：<b class="orange">¥{{item.rebateYuan}}</b><text wx:if="{{item.orderNo}}"> · 订单 {{item.orderNo}}</text></text>
+          <button class="btn xs orange" catchtap="useClaim" data-id="{{item.id}}">去使用</button>
+        </view>
+      </view>
+      <view wx:if="{{!claims.length}}" class="empty">
+        <view class="empty-ic"><icon name="ticket" color="muted" size="{{48}}" /></view>
+        <b class="empty-title">还没有领券记录</b>
+        <span class="empty-desc">在首页或商品页点击领券 / 去下单后，会自动记录到这里</span>
+      </view>
+    </block>
+
+    <!-- 推广订单 -->
+    <block wx:elif="{{type === 'promo-orders'}}">
+      <view wx:if="{{!opened}}">
+        <view class="empty">
+          <view class="empty-ic"><icon name="megaphone" color="muted" size="{{48}}" /></view>
+          <b class="empty-title">开通推客后可查看推广订单</b>
+          <span class="empty-desc">好友通过你的分享链接下单后，会在这里单独展示</span>
+          <button class="btn" bindtap="goOpenPromoter">去推客中心</button>
+        </view>
+      </view>
+      <block wx:else>
+        <view class="card" style="display:flex;text-align:center;padding:24rpx 8rpx">
+          <view style="flex:1;border-right:1rpx solid #EEF1F5"><b style="font-size:32rpx">{{orders.length}}</b><view class="small muted">推广订单</view></view>
+          <view style="flex:1;border-right:1rpx solid #EEF1F5"><b style="font-size:32rpx;color:#E8430C">{{orderPendingBeans}}</b><view class="small muted">待结算金豆</view></view>
+          <view style="flex:1"><b style="font-size:32rpx">{{orderSettledBeans}}</b><view class="small muted">已返利金豆</view></view>
+        </view>
+        <view class="tip" style="margin-bottom:19rpx">
+          <icon name="info" color="blue" size="{{26}}" />
+          <text>这里只展示好友通过你的专属链接下单的分享单，进度由对应平台自动同步；你自己下单的订单在底部「订单」查看。</text>
+        </view>
+        <view class="order-card" wx:for="{{orders}}" wx:key="id" data-id="{{item.id}}" bindtap="openOrder">
+          <view class="oc-top"><text>{{item.platform}} · 分享单 · {{item.buyerText}}下单</text><text class="badge {{item.statusCls}}">{{item.status}}</text></view>
+          <view class="oc-mid">
+            <view class="oc-pic" style="background:#EEF4FF">📦</view>
+            <view class="oc-tx"><b>{{item.title}}</b><span>{{item.orderNo ? '单号 ' + item.orderNo + ' · ' : ''}}实付 ¥{{item.payAmount}} · {{item.timeText}}</span></view>
+          </view>
+          <view class="oc-bottom">
+            <text class="muted">分享佣金：<b class="orange">{{item.shareBeans}} 金豆</b> ≈ ¥{{item.shareYuan}}</text>
+            <text class="muted">查看进度 ›</text>
+          </view>
+        </view>
+        <view wx:if="{{!orders.length}}" class="empty">
+          <view class="empty-ic"><icon name="megaphone" color="muted" size="{{48}}" /></view>
+          <b class="empty-title">还没有推广订单</b>
+          <span class="empty-desc">去「推客中心 → 商品转链」生成专属链接分享给好友</span>
+        </view>
+        <button class="btn soft" bindtap="goTool">去商品转链</button>
+      </block>
+    </block>
+
+    <!-- 我的金豆 -->
+    <block wx:elif="{{type === 'wallet'}}">
+      <view class="wallet-hero">
+        <view class="wh-label">{{oweBeans > 0 ? '可用金豆（当前欠豆）' : '可用金豆'}}</view>
+        <view class="wh-big">{{beans}}<small>金豆</small></view>
+        <view class="wh-sub">≈ ¥{{beansYuan}} · 100 金豆 = ¥1.00 · 最低 100 整数金豆起换</view>
+        <view wx:if="{{oweBeans > 0}}" class="wh-sub" style="color:#FFE3C2">欠豆 {{oweBeans}} 金豆，后续入账将自动抵扣</view>
+        <view class="wh-actions">
+          <button class="primary" bindtap="goExchange">金豆换钱</button>
+          <button bindtap="goWithdraw">去提现</button>
+        </view>
+      </view>
+      <view class="wallet-stats">
+        <view><b>{{beanPending}}</b><span>待结算金豆</span></view>
+        <view><b>{{beanTotal}}</b><span>累计获得</span></view>
+        <view><b>{{beanExchanged}}</b><span>累计兑换</span></view>
+        <view><b>¥{{cashYuan}}</b><span>现金余额</span></view>
+      </view>
+      <view class="sec-head"><b>金豆明细</b><text>共 {{beanFlows.length}} 条</text></view>
+      <view style="display:flex;gap:12rpx;flex-wrap:wrap;margin-bottom:16rpx">
+        <text class="badge {{beanFlowFilter === item.key ? 'orange' : ''}}" wx:for="{{beanFlowFilters}}" wx:key="key" data-key="{{item.key}}" bindtap="setFlowFilter">{{item.label}}</text>
+        <text class="badge {{beanFlowRange === '30' ? 'orange' : ''}}" data-range="30" bindtap="setFlowRange">近30天</text>
+        <text class="badge {{beanFlowRange === '' ? 'orange' : ''}}" data-range="" bindtap="setFlowRange">全部时间</text>
+      </view>
+      <view class="card">
+        <block wx:if="{{beanFlows.length}}">
+          <view class="tx-row" wx:for="{{beanFlows}}" wx:key="id">
+            <view class="tx-ic" style="background:{{item.delta >= 0 ? '#FFF5E2' : '#F1F3F7'}};color:{{item.delta >= 0 ? '#C07B0A' : '#7C8594'}}">
+              <icon name="{{item.delta >= 0 ? 'coin' : 'exchange'}}" color="{{item.delta >= 0 ? 'goldDeep' : 'ink2'}}" size="{{30}}" />
+            </view>
+            <view class="tx-tx">
+              <b>{{item.title}}</b>
+              <span>{{item.timeText}}{{item.refText ? ' · ' + item.refText : ''}} · {{item.statusText}}</span>
+              <span wx:if="{{item.noteText}}">{{item.noteText}}</span>
+              <span>{{item.balanceText ? '余额 ' + item.balanceText + ' 金豆 · ' : ''}}流水号 {{item.id}}</span>
+            </view>
+            <view class="tx-amt {{item.delta >= 0 ? 'in' : 'out'}}">{{item.delta >= 0 ? '+' : ''}}{{item.delta}}<text class="st">金豆</text></view>
+          </view>
+        </block>
+        <view wx:else class="small muted" style="text-align:center;padding:34rpx 0">{{beanFlowFilter || beanFlowRange ? '该筛选条件下暂无金豆明细' : '暂无金豆明细，对应平台订单完成且结算到账后入账'}}</view>
+      </view>
+      <view class="comp-bar">
+        <icon name="shield" color="gray" size="{{24}}" />
+        <text>金豆是平台返利记账：对应平台订单完成、过售后期且平台实际收到对应联盟结算款后才入账；入账后可兑换现金并申请提现。退款将按实际所得冲正，余额不足时形成负金豆。</text>
+      </view>
+    </block>
+
+    <!-- 金豆换钱 -->
+    <block wx:elif="{{type === 'exchange'}}">
+      <view class="wallet-hero">
+        <view class="wh-label">可用金豆</view>
+        <view class="wh-big">{{beans}}<small>金豆</small></view>
+        <view class="wh-sub">100 金豆 = ¥1.00 · 最低 100 金豆起换</view>
+      </view>
+      <view class="card">
+        <view class="form-item">
+          <label>兑换金豆数量</label>
+          <input class="input" type="number" value="{{exchangeInput}}" placeholder="输入金豆数量，最低 100" bindinput="onExchangeInput" />
+        </view>
+        <view style="display:flex;gap:14rpx;margin-bottom:19rpx">
+          <button class="btn soft xs" data-n="100" bindtap="fillExchange">100</button>
+          <button class="btn soft xs" data-n="500" bindtap="fillExchange">500</button>
+          <button class="btn soft xs" data-n="1000" bindtap="fillExchange">1000</button>
+          <button class="btn soft xs" data-n="all" bindtap="fillExchange">全部</button>
+        </view>
+        <view class="small muted" style="margin-bottom:12rpx">仅支持整数金豆，单次最低 100 金豆；100 金豆 = ¥1.00{{beans < 100 ? '（当前可用 ' + beans + ' 金豆，暂不足起换）' : ''}}</view>
+        <view class="kv-row"><text>预计到账现金</text><b class="orange">¥{{exchangeOut}}</b></view>
+        <view class="kv-row"><text>现金余额（当前）</text><b>¥{{cashYuan}}</b></view>
+      </view>
+      <button class="btn" bindtap="doExchange" loading="{{acting}}" disabled="{{acting}}">确认兑换</button>
+      <view class="tip" style="margin-top:19rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>金豆换钱后转入现金可用余额，可申请提现；兑换后不可撤回，退款冲正时优先扣减金豆。</text>
+      </view>
+    </block>
+
+    <!-- 提现 -->
+    <block wx:elif="{{type === 'withdraw'}}">
+      <view class="wd-hero">
+        <view class="flex1">
+          <view class="wh-label">可提现现金余额</view>
+          <view class="wh-big">¥{{cashYuan}}</view>
+          <view class="wh-sub">提现中 ¥{{frozenYuan}} · 到账方式 {{wdRules.payoutText}}</view>
+        </view>
+        <button class="btn soft sm" bindtap="goExchange">金豆换钱</button>
+      </view>
+      <view wx:if="{{!realNameVerified}}" class="tip orange wp-guide">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>提现前需完成实名认证</text>
+        <button class="btn sm" style="margin:0" bindtap="goRealname">去实名</button>
+      </view>
+      <view wx:if="{{cashYuan < 1}}" class="tip orange wp-guide">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>现金余额不足 ¥1，需先将已入账金豆换钱{{beans >= 100 ? '（可用 ' + beans + ' 金豆）' : ''}}</text>
+        <button class="btn sm" style="margin:0" bindtap="goExchange">去换钱</button>
+      </view>
+      <view class="card">
+        <view class="form-item">
+          <label>提现金额（元）</label>
+          <input class="input" type="digit" value="{{withdrawInput}}" placeholder="输入提现金额" bindinput="onWithdrawInput" />
+        </view>
+        <view style="display:flex;gap:14rpx;margin-bottom:19rpx">
+          <button class="btn soft xs" data-n="10" bindtap="fillWithdraw">¥10</button>
+          <button class="btn soft xs" data-n="100" bindtap="fillWithdraw">¥100</button>
+          <button class="btn soft xs" data-n="500" bindtap="fillWithdraw">¥500</button>
+          <button class="btn soft xs" data-n="1000" bindtap="fillWithdraw">¥1000</button>
+          <button class="btn soft xs" data-n="all" bindtap="fillWithdraw">全部提现</button>
+        </view>
+        <view class="kv-row"><text>预扣税额（试算）</text><b>¥{{withdrawTax}}</b></view>
+        <view class="kv-row"><text>预计到账</text><b class="orange">¥{{withdrawNet}}</b></view>
+      </view>
+      <view class="card" style="margin-bottom:19rpx">
+        <view class="kv-row"><text>可提现金额</text><b>¥{{cashYuan}}</b></view>
+        <view class="kv-row"><text>最低 / 单次最高</text><b>¥{{wdRules.min}} / ¥{{wdRules.max}}</b></view>
+        <view class="kv-row"><text>每日次数</text><b>今日已申请 {{withdrawDayCount}} / {{wdRules.daily}} 次</b></view>
+        <view class="kv-row"><text>手续费</text><b>{{wdRules.feeRate > 0 ? (wdRules.feeRate / 100) + '%' : '0（免手续费）'}}</b></view>
+        <view class="kv-row"><text>个税说明</text><b>预扣税额试算，以实际申报为准</b></view>
+        <view class="kv-row"><text>到账方式</text><b>{{wdRules.payoutText}}</b></view>
+      </view>
+      <view class="check-row" bindtap="toggleAgree" style="margin:4rpx 0 19rpx">
+        <view class="check {{withdrawAgree ? 'on' : ''}}"><icon name="check" color="white" size="{{22}}" /></view>
+        <text class="small">我已阅读并同意《税务授权》与提现规则，确认到账方式为{{wdRules.payoutText}}</text>
+      </view>
+      <button class="btn" bindtap="doWithdraw" loading="{{acting}}" disabled="{{acting}}">提交提现申请</button>
+      <view class="tip" style="margin-top:19rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>仅可将已入账金豆兑换的现金余额申请提现；提现前需完成实名认证（开通推客非必需）；最低提现 ¥{{wdRules.min}}、单次上限 ¥{{wdRules.max}}、每日最多 {{wdRules.daily}} 次；手续费 {{wdRules.feeRate > 0 ? (wdRules.feeRate / 100) + '%' : '0（免手续费）'}}；预扣税额按劳务报酬累计预扣法试算，以实际打款与申报为准；打款失败将解冻退回可用余额。</text>
+      </view>
+      <view class="sec-head"><b>提现记录</b></view>
+      <view class="card">
+        <block wx:if="{{withdraws.length}}">
+          <view class="tx-row" wx:for="{{withdraws}}" wx:key="id">
+            <view class="tx-ic" style="background:#EAF2FF;color:#2F7BFF"><icon name="bank" color="blue2" size="{{30}}" /></view>
+            <view class="tx-tx">
+              <b>提现 ¥{{item.amount}}</b>
+              <span>{{item.timeText}} · {{item.statusText}}{{item.net ? ' · 实付 ¥' + item.net + '（预扣税 ¥' + item.tax + '）' : ''}}</span>
+              <span wx:if="{{item.paidText}}">到账时间 {{item.paidText}}</span>
+              <span wx:if="{{item.reasonText}}">原因：{{item.reasonText}}</span>
+            </view>
+            <text class="badge {{item.statusCls}}">{{item.statusText}}</text>
+            <button wx:if="{{item.canCancel}}" class="btn soft xs" catchtap="cancelWithdraw" data-id="{{item.id}}">撤销</button>
+          </view>
+        </block>
+        <view wx:else class="small muted" style="text-align:center;padding:30rpx 0">暂无提现记录</view>
+      </view>
+    </block>
+
+    <!-- 实名认证 -->
+    <block wx:elif="{{type === 'realname'}}">
+      <view class="card" style="text-align:center;padding:38rpx 26rpx">
+        <view class="order-status-ic" style="background:#F1EDFF;color:#7C5CFC"><icon name="idcard" color="purple" size="{{52}}" /></view>
+        <b style="display:block;margin-top:11rpx;font-size:28rpx">{{realNameVerified ? '已完成实名认证' : '完成实名认证'}}</b>
+        <view class="small muted" style="margin-top:6rpx">{{realNameVerified ? ('姓名：' + (realNameMask || '已认证')) : '用于开通推客、提现收款与个税申报，信息加密存储'}}</view>
+      </view>
+      <block wx:if="{{realNameVerified}}">
+        <view class="tip green"><icon name="shield" color="teal" size="{{26}}" /><text>实名信息已通过核验。如需修改请联系客服。</text></view>
+      </block>
+      <block wx:else>
+        <view class="card">
+          <view class="form-item"><label>真实姓名</label><input class="input" value="{{realNameInput}}" placeholder="请输入真实姓名" bindinput="onRealNameInput" /></view>
+          <view class="form-item"><label>身份证号</label><input class="input" value="{{idInput}}" placeholder="请输入 18 位身份证号" maxlength="18" bindinput="onIdInput" /></view>
+          <view class="small muted">我们仅在身份核验、提现与税务申报时使用你的实名信息。</view>
+        </view>
+        <button class="btn" bindtap="submitRealname" loading="{{acting}}" disabled="{{acting}}">提交认证</button>
+        <view class="tip" style="margin-top:19rpx"><icon name="shield" color="blue" size="{{26}}" /><text>实名信息仅用于身份核验、提现收款与个税申报，平台加密存储并严格保密。</text></view>
+      </block>
+    </block>
+
+    <!-- 推客等级 -->
+    <block wx:elif="{{type === 'levels'}}">
+      <view wx:if="{{!opened}}">
+        <view class="empty">
+          <view class="empty-ic"><icon name="medal" color="muted" size="{{48}}" /></view>
+          <b class="empty-title">开通推客后可查看等级成长</b>
+          <span class="empty-desc">0 元开通，等级按有效订单与到账金豆自动升级</span>
+          <button class="btn" bindtap="goOpenPromoter">0 元开通推客</button>
+        </view>
+      </view>
+      <block wx:else>
+        <view class="card" style="display:flex;align-items:center;gap:22rpx">
+          <view style="width:86rpx;height:86rpx;border-radius:50%;background:linear-gradient(135deg,#FFB02E,#FF6A1F);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:31rpx">{{levelShort}}</view>
+          <view class="flex1">
+            <b style="font-size:28rpx">{{levelName}}</b>
+            <view class="small muted">{{isLeader ? '推客团长 · 团内订单额外奖励' : '普通推客 · 自购返现 + 分享佣金'}}</view>
+          </view>
+        </view>
+        <view class="level-card {{level === item.lv ? 'cur' : ''}}" wx:for="{{levels}}" wx:key="lv">
+          <view class="lc-top">
+            <b>{{item.name}}</b>
+            <text class="badge orange" wx:if="{{level === item.lv}}">当前等级</text>
+            <text class="badge green" wx:elif="{{level > item.lv}}">已达成</text>
+            <text class="badge" wx:else>待升级</text>
+          </view>
+          <view class="lc-grid">
+            <view class="lc-box"><span>自购返现</span><b>{{item.selfR}}</b></view>
+            <view class="lc-box"><span>分享佣金</span><b>{{item.shareR}}</b></view>
+            <view class="lc-box"><span>加团分享</span><b>{{item.teamShareR}}</b></view>
+          </view>
+          <view class="lc-cond">升级条件：{{item.cond}}</view>
+        </view>
+        <view class="foot-note"><icon name="info" color="gray" size="{{24}}" /><text>100 金豆 = ¥1.00；具体返现金额以下单页展示及订单最终结算为准。{{levelsUpgradeNote}}</text></view>
+        <view class="tip" style="margin-bottom:19rpx">
+          <icon name="info" color="blue" size="{{26}}" />
+          <text>自购返现所有登录用户均可享，开通推客或加入团队后不变；分享佣金需开通推客，等级越高分享佣金越高，加入团队更有优势；团长对团内其他成员的订单另有额外奖励（本人购买或直接分享不重复享受）。具体返佣口径属于平台内部规则，不对外公示。</text>
+        </view>
+        <button class="btn ghost" bindtap="goRules">查看返现说明</button>
+      </block>
+    </block>
+
+    <!-- 商品转链工具 -->
+    <block wx:elif="{{type === 'tool'}}">
+      <view wx:if="{{!opened}}">
+        <view class="empty">
+          <view class="empty-ic"><icon name="link" color="muted" size="{{48}}" /></view>
+          <b class="empty-title">开通推客后可解锁转链工具</b>
+          <span class="empty-desc">开通后可生成专属分享链接，好友下单获得分享佣金</span>
+          <button class="btn" bindtap="goOpenPromoter">0 元开通推客</button>
+        </view>
+      </view>
+      <block wx:else>
+        <view class="tip" style="margin-bottom:19rpx">
+          <icon name="info" color="blue" size="{{26}}" />
+          <text>选择商品生成专属分享链接，好友通过你的链接下单后可获得分享佣金；仅对支持记录分享的商品开放。</text>
+        </view>
+        <view class="tool-item" wx:for="{{toolProducts}}" wx:key="id">
+          <view class="ti-pic" style="background:{{item.bg}}">
+            <image wx:if="{{item.imageUrl}}" class="ti-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+            <text wx:else>{{item.emoji}}</text>
+          </view>
+          <view class="ti-tx"><b>{{item.title}}</b><span>{{item.storeName ? item.storeName + ' · ' : ''}}券后 ¥{{item.price}} · 分享成交按等级获得佣金</span></view>
+          <button class="btn xs" data-id="{{item.id}}" bindtap="doPromote" loading="{{acting}}">转链</button>
+        </view>
+        <view wx:if="{{!toolProducts.length}}" class="small muted" style="text-align:center;padding:34rpx 0">暂无可转链商品</view>
+        <view class="comp-bar">
+          <icon name="shield" color="gray" size="{{24}}" />
+          <text>分享链接仅用于分享记录与优惠展示，不自动写入剪切板；预估金额以最终结算为准。</text>
+        </view>
+      </block>
+    </block>
+
+    <!-- 邀请好友 -->
+    <block wx:elif="{{type === 'invite'}}">
+      <view wx:if="{{!opened}}">
+        <view class="empty">
+          <view class="empty-ic"><icon name="team" color="muted" size="{{48}}" /></view>
+          <b class="empty-title">开通推客后可邀请好友</b>
+          <span class="empty-desc">邀请仅用于等级统计，不按人头计酬</span>
+          <button class="btn" bindtap="goOpenPromoter">0 元开通推客</button>
+        </view>
+      </view>
+      <block wx:else>
+        <view class="pk-hero pro">
+          <view class="pk-top">
+            <view class="pk-av"><icon name="team" color="white" size="{{36}}" /></view>
+            <view class="pk-nm"><b>邀请好友</b><span>邀请仅用于等级统计与成长，不产生人头奖励</span></view>
+          </view>
+          <view class="pk-stats">
+            <view><span>直邀有效用户</span><b>{{validInvitees}}</b></view>
+            <view><span>我的等级</span><b>{{levelShort}}</b></view>
+          </view>
+        </view>
+        <view class="card">
+          <view class="small muted" style="margin-bottom:9rpx">我的邀请码</view>
+          <view style="display:flex;align-items:center;justify-content:space-between">
+            <b style="font-size:40rpx;letter-spacing:6rpx">{{inviteCode || '—'}}</b>
+            <button class="btn soft xs" style="margin:0" bindtap="copyInviteCode">复制邀请码</button>
+          </view>
+          <view class="divider"></view>
+          <view class="small muted">好友打开你的小程序邀请卡片并绑定后，将计入直邀人数；仅用于等级统计。</view>
+          <view style="display:flex;gap:14rpx;margin-top:19rpx">
+            <button class="btn sm" style="margin:0" open-type="share">转发邀请卡片</button>
+            <button class="btn soft sm" style="margin:0" bindtap="copyInvitePath">复制邀请路径</button>
+          </view>
+        </view>
+        <view class="tip" style="margin-bottom:19rpx">
+          <icon name="info" color="blue" size="{{26}}" />
+          <text>加入团队需要由团长在微信里发送「团队邀请小程序卡片」，你点击卡片后才能进入入团确认页；不能在推客中心自行加入。</text>
+        </view>
+        <view class="sec-head"><b>已邀请好友</b><text>{{inviteItems.length}} 人</text></view>
+        <view class="card">
+          <block wx:if="{{inviteItems.length}}">
+            <view class="tx-row" wx:for="{{inviteItems}}" wx:key="index">
+              <view class="tx-ic" style="background:#F1EDFF;color:#6544E8"><icon name="user" color="purple" size="{{30}}" /></view>
+              <view class="tx-tx"><b>{{item.name}}</b><span>{{item.timeText ? item.timeText + ' ' : ''}}绑定 · {{item.valid ? '已完成首单' : '待首单'}}</span></view>
+              <text class="badge {{item.valid ? 'green' : 'orange'}}">{{item.valid ? '有效' : '待激活'}}</text>
+            </view>
+          </block>
+          <view wx:else class="small muted" style="text-align:center;padding:28rpx 0">还没有邀请记录</view>
+        </view>
+        <view class="tip">
+          <icon name="info" color="blue" size="{{26}}" />
+          <text>邀请关系用于等级统计（直邀有效用户）；不按人头计酬。团队邀请另由团长发起，好友需打开链接确认后加入。</text>
+        </view>
+      </block>
+    </block>
+
+    <!-- 返现说明 -->
+    <block wx:elif="{{type === 'rules'}}">
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>返现怎么到账</b></view>
+        <view class="small" style="color:#4E5663;line-height:1.8">商品页会直接展示本单预计返现金额与金豆，无需自己换算。对应平台订单完成且平台收到对应联盟结算款后，金豆自动到账；100 金豆 = ¥1.00，可「金豆换钱」后提现。不同商品、品类与活动对应的返现金额可能不同，以下单页展示与最终结算为准。</view>
+      </view>
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>自购、分享与各角色返利来源</b></view>
+        <view class="rule-list">
+          <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx"><b>用户返利：</b>以下统一以用户拿到的返利为 1 作为基准；所有用户（普通用户 / 推客 / 团长 / 区域代理）通过本平台专属链接自购均可获得返利金豆。</text></view>
+          <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx"><b>推客分享返佣：</b>仅已开通推客（含团长 / 区域代理）分享给好友下单可享，按推客等级约为用户返利的 44% / 56% / 67%（Lv1 / Lv2 / Lv3），等级越高返佣越高；好友本人同时享用户返利。</text></view>
+          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx"><b>团长管理津贴：</b>团内团员自购或团员分享产生的订单，团长额外获得约为用户返利的 11%；团长本人购买或本人分享不重复发放。</text></view>
+          <view class="rule-item"><text class="rule-no">4</text><text class="rule-tx"><b>区域代理津贴：</b>授权城市内本地生活（到店团购、外卖、闪购等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算，约为用户返利的 10%～18%；代理本人购买或分享不发放，代理兼团长时同一订单只发区域代理津贴、不重复发团长津贴。</text></view>
+          <view class="rule-item"><text class="rule-no">5</text><text class="rule-tx"><b>单层分享：</b>每单仅一层分享关系，不设二级 / 三级分佣——A 分享给 B、B 再分享给 C 时，C 的订单只归属 B，A 不再获得分佣。</text></view>
+        </view>
+      </view>
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>不返利场景与返还上限</b></view>
+        <view class="small" style="color:#4E5663;line-height:1.8">
+          <b>不返利场景（整单不返金豆，也不计团长 / 区域代理津贴）：</b>外卖 / 团购使用领取的通用优惠券（红包 / 神券 / 券包等）下单、软件会员购买、电影票下单、大牌在线点单；其他场景正常返利。
+          <b>返还上限：</b>平台按订单类型控制单笔返还总额，确保平台留存必要的技术服务与运营成本；具体返利与津贴金额以商品页展示及订单最终结算为准。
+          <b>团队关系：</b>入团需通过团长分享的小程序卡片确认，同一时间只属于一个团，加入团队不收取任何费用；团员与团长绑定长期有效，不因一段时间未下单自动解除；每个团长或个人账号只隶属于一个区域代理。平台不设多级分销、不按人头计酬、不收取入门费。
+        </view>
+      </view>
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>联盟合规与透明公示</b></view>
+        <view class="small" style="color:#4E5663;line-height:1.8">
+          <b>返利来源：</b>返利来自美团联盟、淘宝联盟、京东联盟等官方推广佣金；平台留存必要的技术服务与运营成本后，其余按规则发放给用户 / 推客，不宣传“零抽成”“全网最高”。
+          <b>分平台展示：</b>不同平台商品分开展示、不混放、不做跨平台比价；未接入平台不展示。
+          <b>淘宝联盟：</b>不提供淘宝 / 天猫商品链接或关键词搜索，仅展示精选商品并通过官方淘口令前往淘宝下单。
+          <b>拼多多多多进宝：</b>规则禁止返利渠道提供返现功能、描述及商品搜索，故平台不展示拼多多商品。
+          <b>禁止行为：</b>刷单、虚假交易、套现、机器点击、劫持流量、诱导点击 / 分享、代购转售、篡改推广位参数等。
+        </view>
+      </view>
+      <view class="foot-note"><icon name="info" color="gray" size="{{24}}" /><text>不同商品返现金额不同，页面仅展示预计返现金额与金豆，不展示内部结算口径；展示金额仅供示意，以订单最终结算为准。</text></view>
+      <view class="tip" style="margin-bottom:19rpx"><icon name="shield" color="blue" size="{{26}}" /><text>禁止绝对化收益承诺；页面展示的预估金额均以最终结算为准。退款 / 售后将按各角色实际所得分别冲正。</text></view>
+      <button class="btn ghost" bindtap="goOpenPromoter">返回推客中心</button>
+    </block>
+
+    <!-- 团长招募：支持在线提交申请，平台审核并确认收款后开通权限并设置有效期；完整规则放在本页 -->
+    <block wx:elif="{{type === 'leader-apply'}}">
+      <block wx:if="{{isLeader}}">
+        <view class="empty">
+          <view class="empty-ic"><icon name="crown" color="brand" size="{{48}}" /></view>
+          <b class="empty-title">你已开通团长中心</b>
+          <span class="empty-desc">可在「我的团队」查看团队总业绩、我的业绩与团员情况</span>
+          <button class="btn" bindtap="goTeamCenter">进入我的团队</button>
+        </view>
+      </block>
+      <block wx:else>
+        <view class="card" wx:if="{{leaderApply}}">
+          <view class="lv-top">
+            <view>
+              <b style="font-size:28rpx">{{leaderApply.name}}</b>
+              <view class="small muted">有效期 {{leaderApply.periodDays}} 天 · 在线申请，平台审核确认收款后开通</view>
+            </view>
+            <view class="lv-price">
+              <b class="orange">¥{{leaderApply.promoPriceYuan ? leaderApply.promoPriceYuan : leaderApply.priceYuan}}</b>
+              <span wx:if="{{leaderApply.promoPriceYuan}}" class="lv-ori">¥{{leaderApply.priceYuan}}</span>
+            </view>
+          </view>
+          <view class="tip orange" style="margin-top:12rpx">
+            <icon name="info" color="brand" size="{{26}}" />
+            <text>{{leaderApply.contactNote}}</text>
+          </view>
+        </view>
+        <view class="card" wx:if="{{leaderApply}}">
+          <b style="font-size:26rpx">团长优势</b>
+          <view class="kv" wx:for="{{leaderApply.benefits}}" wx:key="*this">
+            <text class="kv-k" style="flex:1">· {{item}}</text>
+          </view>
+        </view>
+        <view class="card" wx:if="{{!leaderApply}}">
+          <view class="flex1"><b style="font-size:28rpx">团长招募</b><view class="small muted">在线申请 · 平台审核确认收款后开通并设置有效期</view></view>
+          <text class="badge orange">在线申请</text>
+        </view>
+        <view class="sec-head"><b>开通流程</b></view>
+        <view class="tree-menu" style="padding-bottom:0">
+          <view class="tree-row" bindtap="goLeaderApplyOnline">
+            <view class="tree-ic" style="background:#FFF3EA"><icon name="idcard" color="orange" size="{{32}}" /></view>
+            <view class="tree-tx"><b>1. 在线提交团长申请</b><span>填写申请信息与手机号/微信号，方便平台审核与联系</span></view>
+            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+          </view>
+          <view class="tree-row" bindtap="goLeaderApplyOnline">
+            <view class="tree-ic" style="background:#EAF2FF"><icon name="shield" color="blue2" size="{{32}}" /></view>
+            <view class="tree-tx"><b>2. 平台审核资质</b><span>平台在后台查看申请并通过手机号或微信号联系你</span></view>
+            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+          </view>
+          <view class="tree-row" bindtap="goLeaderApplyOnline">
+            <view class="tree-ic" style="background:#E7F8F1"><icon name="headset" color="teal" size="{{32}}" /></view>
+            <view class="tree-tx"><b>3. 付款并上传凭证</b><span>按申请页付款说明完成付款，上传付款凭证等待平台确认收款</span></view>
+            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+          </view>
+          <view class="tree-row" bindtap="goLeaderApplyOnline">
+            <view class="tree-ic" style="background:#F1EDFF"><icon name="team" color="purple" size="{{32}}" /></view>
+            <view class="tree-tx"><b>4. 开通团长并管理团队</b><span>平台确认收款后开通团长权限并设置有效期，可进入「我的团队」邀请团员</span></view>
+            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+          </view>
+        </view>
+        <button class="btn block" style="margin-top:24rpx" bindtap="goLeaderApplyOnline">在线申请团长</button>
+        <button class="btn" style="margin-top:16rpx" bindtap="openContact">联系客服咨询</button>
+        <block wx:if="{{leaderApply && leaderApply.rulesItems && leaderApply.rulesItems.length}}">
+          <view class="sec-head"><b>分佣规则说明</b></view>
+          <view class="card">
+            <view class="rule-list">
+              <view class="rule-item" wx:for="{{leaderApply.rulesItems}}" wx:key="index">
+                <text class="rule-no">{{index + 1}}</text>
+                <text class="rule-tx">{{item}}</text>
+              </view>
+            </view>
+          </view>
+        </block>
+        <view class="comp-bar">
+          <icon name="shield" color="gray" size="{{24}}" />
+          <text>团长权限由平台审核并确认收款后开通，资格不得转让、售卖；具体费用、有效期与奖励政策以申请页说明及协议为准。</text>
+        </view>
+      </block>
+    </block>
+
+    <!-- 团长中心（用户端集成：团员、团员下级、团员佣金、团长管理津贴金豆、佣金记录、提现） -->
+    <block wx:elif="{{type === 'leader-center'}}">
+      <block wx:if="{{!isLeader}}">
+        <view class="empty">
+          <view class="empty-ic"><icon name="crown" color="muted" size="{{48}}" /></view>
+          <b class="empty-title">你还不是推客团长</b>
+          <span class="empty-desc">在线提交团长申请并经平台确认收款开通后，即可查看团队与团员情况</span>
+          <button class="btn" bindtap="goLeaderApply">了解团长开通</button>
+        </view>
+      </block>
+      <block wx:elif="{{leaderData}}">
+        <view class="pk-hero leader">
+          <view class="pk-top">
+            <view class="pk-av"><icon name="crown" color="white" size="{{38}}" /></view>
+            <view class="pk-nm"><b>{{leaderData.teamName}}</b><span>团长 · {{leaderData.qualified ? '本月已达标' : '本月考核中'}}</span></view>
+            <text class="pk-lv">团长</text>
+          </view>
+          <view class="pk-stats">
+            <view><span>团员人数</span><b>{{leaderData.teamCount}}<small>人</small></b></view>
+            <view><span>团员下级</span><b>{{leaderData.teamDownlineCount}}<small>人</small></b></view>
+            <view><span>本月团队订单</span><b>{{leaderData.monthOrders}}<small>/ {{leaderData.monthTarget}}</small></b></view>
+          </view>
+          <view class="leader-meta">
+            <view class="lm-row"><text>我的金豆（可兑换提现）</text><b>{{leaderData.beans}} 金豆 ≈ ¥{{leaderData.beansYuan}}</b></view>
+            <view class="lm-row"><text>团长管理津贴（已入账 / 待结算）</text><b>{{leaderData.awardSettledBeans}} / {{leaderData.awardPendingBeans}} 金豆</b></view>
+            <view class="lm-row"><text>累计团长管理津贴</text><b>{{leaderData.awardTotalBeans}} 金豆</b></view>
+          </view>
+        </view>
+        <view class="pk-note">本月达标进度：团队有效订单 {{leaderData.monthOrders}} / {{leaderData.monthTarget}} 单（{{leaderData.qualified ? '已达标' : '考核中'}}）。团长仅可查看本团团员、团员下级与佣金记录，不展示其他团队及平台数据。</view>
+
+        <view class="card" style="display:flex;align-items:center;gap:12rpx">
+          <button class="btn xs soft" style="margin:0;flex:1" bindtap="goWithdraw">提现（¥{{leaderData.cashYuan}}）</button>
+          <button class="btn xs soft" style="margin:0;flex:1" data-type="wallet" bindtap="goSub">金豆明细</button>
+          <button class="btn xs soft" style="margin:0;flex:1" data-type="levels" bindtap="goSub">我的等级</button>
+        </view>
+
+        <view class="card" style="display:flex;align-items:center;gap:20rpx" bindtap="goTeamCenter">
+          <view class="tree-ic" style="background:#E7F8F1"><icon name="team" color="teal" size="{{34}}" /></view>
+          <view class="flex1"><b style="font-size:26rpx">我的团队总业绩与排名</b><view class="small muted">查看团队总业绩、我的业绩与团员业绩排名</view></view>
+          <text class="badge orange">查看 ›</text>
+        </view>
+        <view class="card" style="display:flex;align-items:center;gap:20rpx">
+          <view class="tree-ic" style="background:#FFF3EA"><icon name="megaphone" color="orange" size="{{34}}" /></view>
+          <view class="flex1"><b style="font-size:26rpx">邀请好友入团</b><view class="small muted">生成团队邀请，好友确认后成为团员</view></view>
+          <button class="btn xs" style="margin:0" bindtap="inviteTeam" loading="{{acting}}">生成邀请</button>
+        </view>
+
+        <view class="sec-head"><b>我的团员</b><text>共 {{leaderData.members.length}} 人 · 仅展示本团脱敏数据</text></view>
+        <view class="card" wx:if="{{leaderData.members.length}}">
+          <block wx:for="{{leaderData.members}}" wx:key="index">
+            <view class="member-row" style="padding-bottom:10rpx">
+              <view class="m-av" style="background:#F1EDFF;color:#6B4EE6;font-weight:700;font-size:26rpx">{{item.shortName}}</view>
+              <view class="m-tx"><b>{{item.name}}</b><span>Lv{{item.level}} 团员 · 订单 {{item.orders}} 单 · 团员佣金 ¥{{item.commission}} · 下级 {{item.downlineCount}} 人</span></view>
+              <text class="badge {{item.orders >= 10 ? 'green' : 'orange'}}">{{item.orders >= 10 ? '活跃' : '本月'}}</text>
+            </view>
+            <view class="down-box" wx:if="{{item.downlines.length}}">
+              <view class="small muted" style="margin-bottom:4rpx">团员下级</view>
+              <view class="down-row" wx:for="{{item.downlines}}" wx:for-item="d" wx:key="index">
+                <text>{{d.name}} · Lv{{d.level}}</text>
+                <text style="color:{{d.valid ? '#00A36C' : '#9AA3B2'}}">{{d.valid ? '有效' : '待生效'}}{{d.timeText ? ' · ' + d.timeText : ''}}</text>
+              </view>
+            </view>
+            <view wx:else class="small muted" style="margin:0 0 18rpx 76rpx">暂无团员下级</view>
+          </block>
+        </view>
+        <view wx:else class="card small muted" style="text-align:center;padding:32rpx 0">还没有团员，生成邀请分享给好友吧</view>
+        <view class="small muted" style="padding:0 8rpx 18rpx;line-height:1.65">团员佣金为该团员订单产生的返利汇总；团长管理津贴由平台按规则结算入团长金豆账户。团长不可查看团员手机号、实名、地址等敏感信息。</view>
+
+        <view class="sec-head"><b>佣金记录</b><text>按收益来源分类 · 共 {{leaderFlows.length}} 笔</text></view>
+        <scroll-view scroll-x class="flow-cats">
+          <text wx:for="{{leaderFlowCats}}" wx:key="key" class="badge {{leaderFlowCat === item.key ? 'orange' : ''}}" data-cat="{{item.key}}" bindtap="setLeaderFlowCat">{{item.label}}</text>
+        </scroll-view>
+        <view class="card" wx:if="{{leaderFlows.length}}">
+          <view class="tx-row" wx:for="{{leaderFlows}}" wx:key="id">
+            <view class="tx-ic" style="background:{{item.positive ? '#E7F8F1' : '#FFF1EE'}};color:{{item.positive ? '#00A36C' : '#E8430C'}}">
+              <icon name="{{item.cat === 'leader_award' ? 'crown' : (item.positive ? 'coin' : 'clock')}}" color="{{item.positive ? 'teal' : 'brand'}}" size="{{30}}" />
+            </view>
+            <view class="tx-tx"><b>{{item.title}}</b><span>{{item.timeText}} · 已入账</span></view>
+            <view class="tx-amt {{item.positive ? 'in' : ''}}" style="{{item.positive ? '' : 'color:#E8430C'}}">{{item.deltaText}}<text class="st">金豆</text></view>
+          </view>
+        </view>
+        <view wx:else class="card small muted" style="text-align:center;padding:30rpx 0">暂无佣金记录</view>
+        <view class="tip orange"><icon name="info" color="brand" size="{{26}}" /><text>团长管理津贴按团内有效订单结算入团长金豆账户，可在金豆明细查看、兑换并申请提现；退款 / 售后对应奖励自动冲正。</text></view>
+      </block>
+    </block>
+
+    <!-- 我的团队（团长与团员共用：团队总业绩、我的业绩、我的排名、团员榜单） -->
+    <block wx:elif="{{type === 'team-center'}}">
+      <block wx:if="{{!teamData}}">
+        <view class="empty">
+          <view class="empty-ic"><icon name="team" color="muted" size="{{48}}" /></view>
+          <b class="empty-title">还没有加入团队</b>
+          <span class="empty-desc">团长发送团队邀请给你，打开后点击同意即可加入团队；加入后与团长的绑定关系长期有效。</span>
+          <button class="btn soft" bindtap="goLeaderApply">了解团长开通</button>
+        </view>
+      </block>
+      <block wx:else>
+        <view class="pk-hero leader">
+          <view class="pk-top">
+            <view class="pk-av"><icon name="team" color="white" size="{{38}}" /></view>
+            <view class="pk-nm"><b>{{teamData.teamName}}</b><span>{{teamData.role === 'leader' ? '我是团长' : '团长：' + teamData.leaderNickname}} · 共 {{teamData.memberCount}} 名团员</span></view>
+            <text class="pk-lv">{{teamData.role === 'leader' ? '团长' : '团员'}}</text>
+          </view>
+          <view class="pk-stats">
+            <view><span>团队总订单</span><b>{{teamData.teamOrders}}<small>单</small></b></view>
+            <view><span>团队总业绩</span><b>¥{{teamData.teamGmvYuan}}</b></view>
+            <view><span>{{teamData.role === 'leader' ? '我的身份' : '我的排名'}}</span><b>{{teamData.role === 'leader' ? '团长' : (teamData.myRank ? '第 ' + teamData.myRank + ' 名' : '—')}}</b></view>
+          </view>
+          <view class="leader-meta">
+            <view class="lm-row"><text>我的有效订单</text><b>{{teamData.myOrders}} 单</b></view>
+            <view class="lm-row"><text>我的业绩</text><b>¥{{teamData.myGmvYuan}}</b></view>
+            <view class="lm-row" wx:if="{{teamData.role === 'member'}}"><text>我在团队中的排名</text><b>第 {{teamData.myRank || '-'}} 名 / 共 {{teamData.totalMembers}} 人</b></view>
+            <view class="lm-row" wx:if="{{teamData.joinedText}}"><text>{{teamData.role === 'leader' ? '开通时间' : '入团时间'}}</text><b>{{teamData.joinedText}}</b></view>
+          </view>
+        </view>
+        <view class="pk-note">{{teamData.bindingNote}}</view>
+
+        <block wx:if="{{teamData.role === 'leader'}}">
+          <view class="card" style="display:flex;align-items:center;gap:20rpx">
+            <view class="tree-ic" style="background:#FFF3EA"><icon name="megaphone" color="orange" size="{{34}}" /></view>
+            <view class="flex1"><b style="font-size:26rpx">邀请好友加入团队</b><view class="small muted">发送邀请链接给好友，打开后点击同意即可加入团队</view></view>
+            <button class="btn xs" style="margin:0" bindtap="inviteTeam" loading="{{acting}}">发送邀请</button>
+          </view>
+          <view class="card" style="display:flex;align-items:center;gap:12rpx">
+            <button class="btn xs soft" style="margin:0;flex:1" bindtap="goLeaderCenter">团长中心</button>
+            <button class="btn xs soft" style="margin:0;flex:1" data-type="promo-orders" bindtap="goSub">推广订单</button>
+            <button class="btn xs soft" style="margin:0;flex:1" data-type="wallet" bindtap="goSub">金豆明细</button>
+          </view>
+        </block>
+
+        <view class="sec-head"><b>团员业绩排名</b><text>按有效订单数排序 · 昵称已脱敏</text></view>
+        <view class="card" wx:if="{{teamData.leaderboard.length}}">
+          <view class="member-row" wx:for="{{teamData.leaderboard}}" wx:key="rank">
+            <view class="m-av" style="background:{{item.isMe ? '#FFF3EA' : '#F1EDFF'}};color:{{item.isMe ? '#FF7A1A' : '#6B4EE6'}};font-weight:700;font-size:24rpx">{{item.rank}}</view>
+            <view class="m-tx"><b>{{item.nickname}}{{item.isMe ? '（我）' : ''}}</b><span>Lv{{item.level}} · 有效订单 {{item.orders}} 单</span></view>
+            <text class="badge {{item.isMe ? 'orange' : ''}}">{{item.isMe ? '我的排名' : '第 ' + item.rank + ' 名'}}</text>
+          </view>
+        </view>
+        <view wx:else class="card small muted" style="text-align:center;padding:32rpx 0">还没有团员加入，{{teamData.role === 'leader' ? '点击上方「发送邀请」邀请好友吧' : '暂无排名数据'}}</view>
+        <view class="small muted" style="padding:0 8rpx 18rpx;line-height:1.65">团队总业绩与我的业绩按团队有效订单（已支付、待结算、已结算等未退款订单）统计；排名仅按有效订单数排序，不展示其他团员手机号、实名信息与个人佣金明细。</view>
+        <button wx:if="{{teamData.role === 'member'}}" class="btn ghost block" style="margin-bottom:24rpx" bindtap="leaveTeamInTeamCenter" loading="{{acting}}">退出当前团队</button>
+      </block>
+    </block>
+
+    <!-- 设置 -->
+    <block wx:elif="{{type === 'settings'}}">
+      <view class="sec-head" style="margin-top:2rpx"><b>账号与授权</b></view>
+      <view class="tree-menu" style="padding-bottom:0">
+        <view class="tree-row" bindtap="pickCity">
+          <view class="tree-ic" style="background:#E7F8F1"><icon name="mapPin" color="teal" size="{{32}}" /></view>
+          <view class="tree-tx"><b>位置与授权</b><span>{{city}} · 点击管理授权</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" bindtap="phoneAuthTip">
+          <view class="tree-ic" style="background:#FFF3EA"><icon name="phone" color="orange" size="{{32}}" /></view>
+          <view class="tree-tx"><b>手机号授权</b><span>{{phoneText ? phoneText : '未授权，点击进行微信手机号授权'}}</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" bindtap="goRealname">
+          <view class="tree-ic" style="background:#EAF2FF"><icon name="idcard" color="blue2" size="{{32}}" /></view>
+          <view class="tree-tx"><b>实名认证</b><span>{{realNameVerified ? '已实名 · 可开通推客与提现' : '未实名 · 用于开通推客、提现收款与个税申报'}}</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+      </view>
+
+      <view class="sec-head"><b>通用设置</b></view>
+      <view class="tree-menu" style="padding-bottom:0">
+        <view class="set-row">
+          <view class="tree-ic" style="background:#F1EDFF"><icon name="user" color="purple" size="{{32}}" /></view>
+          <view class="tree-tx"><b>推荐画像</b><span>由实名认证资料同步，用于优化推荐；不支持手动修改</span></view>
+        </view>
+        <view class="set-row">
+          <view class="tree-ic" style="background:#E7F8F1"><icon name="shield" color="teal" size="{{32}}" /></view>
+          <view class="tree-tx"><b>本地缓存</b><span>账号数据仅按账号隔离缓存在本机，退出登录即清除</span></view>
+        </view>
+      </view>
+      <view class="tip orange"><icon name="info" color="brand" size="{{26}}" /><text>推荐画像由实名认证资料同步，用于改善推荐并避开明显不合适的品类；有浏览记录后以实际点击偏好为主。</text></view>
+
+      <view class="sec-head"><b>隐私与协议</b></view>
+      <view class="tree-menu" style="padding-bottom:0">
+        <view class="tree-row" data-name="用户协议" bindtap="openDoc">
+          <view class="tree-ic" style="background:#EAF2FF"><icon name="doc" color="blue2" size="{{32}}" /></view>
+          <view class="tree-tx"><b>用户协议</b><span>算利聚合服务使用规则</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" data-name="隐私政策" bindtap="openDoc">
+          <view class="tree-ic" style="background:#E7F8F1"><icon name="shield" color="teal" size="{{32}}" /></view>
+          <view class="tree-tx"><b>隐私政策</b><span>位置、手机号等信息如何被使用</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" data-name="推客协议" bindtap="openDoc">
+          <view class="tree-ic" style="background:#F1EDFF"><icon name="book" color="purple" size="{{32}}" /></view>
+          <view class="tree-tx"><b>推客协议</b><span>推客返利、等级与违规处理规则</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" data-name="平台合规说明" bindtap="openDoc">
+          <view class="tree-ic" style="background:#FFF3EA"><icon name="shield" color="orange" size="{{32}}" /></view>
+          <view class="tree-tx"><b>平台合规说明</b><span>各联盟推广规范 · 分平台展示 · 返利透明公示</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+      </view>
+
+      <view class="sec-head"><b>帮助与关于</b></view>
+      <view class="tree-menu" style="padding-bottom:0">
+        <view class="tree-row" bindtap="goService">
+          <view class="tree-ic" style="background:#EAF2FF"><icon name="headset" color="blue2" size="{{32}}" /></view>
+          <view class="tree-tx"><b>客服与申诉</b><span>返利 / 提现问题反馈 · 提交工单</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" bindtap="goAbout">
+          <view class="tree-ic" style="background:#F1F3F7"><icon name="info" color="ink2" size="{{32}}" /></view>
+          <view class="tree-tx"><b>关于算利聚合</b><span>版本 v{{appVersion}} · 软件介绍与功能介绍</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+      </view>
+
+      <button class="btn ghost danger-text" style="margin-top:24rpx" bindtap="logoutNow">退出登录</button>
+      <view class="mine-foot">算利聚合 · 让每一次下单更省一点</view>
+    </block>
+
+    <!-- 客服与申诉 -->
+    <block wx:elif="{{type === 'service'}}">
+      <view class="sec-head" style="margin-top:0"><b>常见问题</b></view>
+      <view class="card" style="padding:24rpx 26rpx" wx:for="{{faqs}}" wx:key="index">
+        <b style="font-size:25rpx">{{item[0]}}</b>
+        <view class="small muted" style="margin-top:8rpx;line-height:1.7">{{item[1]}}</view>
+      </view>
+      <view class="sec-head"><b>提交返利工单</b></view>
+      <view class="card">
+        <view class="form-item">
+          <label>问题类型</label>
+          <picker mode="selector" range="{{ticketTypes}}" value="{{ticketTypeIndex}}" bindchange="onTicketType">
+            <view class="input" style="display:flex;align-items:center;justify-content:space-between">
+              <text>{{ticketTypes[ticketTypeIndex]}}</text>
+              <icon name="chev" color="gray" size="{{22}}" />
+            </view>
+          </picker>
+        </view>
+        <view class="form-item">
+          <label>问题描述</label>
+          <textarea class="input" style="height:170rpx;padding-top:16rpx" value="{{ticketDesc}}" placeholder="请描述遇到的问题，例如订单号、金额、时间等（仅平台返利相关问题）" bindinput="onTicketDesc" />
+        </view>
+        <button class="btn" bindtap="submitTicket" loading="{{acting}}" disabled="{{acting}}">提交工单</button>
+      </view>
+      <view class="sec-head"><b>我的工单</b><text>{{tickets.length}} 条</text></view>
+      <view class="card">
+        <block wx:if="{{tickets.length}}">
+          <view class="tx-row" style="align-items:flex-start" wx:for="{{tickets}}" wx:key="id">
+            <view class="tx-ic" style="background:#EAF2FF;color:#3B7BFF"><icon name="headset" color="blue2" size="{{30}}" /></view>
+            <view class="tx-tx">
+              <b>{{item.title}}</b>
+              <span>{{item.desc}} · {{item.timeText}}</span>
+              <span wx:if="{{item.reply}}" style="display:block;margin-top:6rpx;color:#3B7BFF">客服回复：{{item.reply}}</span>
+            </view>
+            <text class="badge {{item.statusCls}}">{{item.status}}</text>
+          </view>
+        </block>
+        <view wx:else class="small muted" style="text-align:center;padding:28rpx 0">暂无工单</view>
+      </view>
+      <view class="tip">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>工单仅受理平台返利、金豆、提现与账号问题；商品交易、退款与售后请前往对应平台处理。客服工作时间 09:00–21:00。</text>
+      </view>
+    </block>
+  </block>
+
+  <!-- 弹层：协议 -->
+  <view class="sheet-mask" wx:if="{{docSheet}}" bindtap="closeDoc"></view>
+  <view class="sheet" wx:if="{{docSheet}}">
+    <view class="sheet-title">{{docSheet.name}}</view>
+    <scroll-view scroll-y class="doc-scroll">
+      <view class="doc-p" wx:for="{{docSheet.paragraphs}}" wx:key="index">{{item}}</view>
+    </scroll-view>
+    <view class="sheet-actions"><button class="btn ghost" bindtap="closeDoc">关闭</button></view>
+  </view>
+
+  <!-- 弹层：推广订单详情 -->
+  <view class="sheet-mask" wx:if="{{orderSheet}}" bindtap="closeOrder"></view>
+  <view class="sheet" wx:if="{{orderSheet}}">
+    <view class="sheet-title">推广订单</view>
+    <view class="sheet-sub">{{orderSheet.platform}} · 好友通过你的专属链接下单</view>
+    <view class="sheet-card">
+      <view class="kv" wx:if="{{orderSheet.orderNo}}"><text class="kv-k">订单号</text><text class="kv-v">{{orderSheet.orderNo}}</text></view>
+      <view class="kv"><text class="kv-k">商品</text><text class="kv-v">{{orderSheet.title}}</text></view>
+      <view class="kv"><text class="kv-k">买家</text><text class="kv-v">{{orderSheet.buyerText}}</text></view>
+      <view class="kv"><text class="kv-k">好友实付</text><text class="kv-v">¥{{orderSheet.payAmount}}</text></view>
+      <view class="kv"><text class="kv-k">订单状态</text><text class="kv-v">{{orderSheet.status}}</text></view>
+      <view class="kv"><text class="kv-k">分享佣金（预计）</text><text class="kv-v orange">{{orderSheet.shareBeans}} 金豆 ≈ ¥{{orderSheet.shareYuan}}，以最终结算为准</text></view>
+      <view class="kv"><text class="kv-k">下单时间</text><text class="kv-v">{{orderSheet.timeText}}</text></view>
+    </view>
+    <view class="tip"><icon name="info" color="blue" size="{{26}}" /><text>进度由对应平台自动同步；退款 / 售后将按实际所得冲正。</text></view>
+    <view class="sheet-actions"><button class="btn ghost" bindtap="closeOrder">关闭</button></view>
+  </view>
+
+  <!-- 弹层：团长入驻联系客服 -->
+  <view class="sheet-mask" wx:if="{{contactSheet}}" bindtap="closeContact"></view>
+  <view class="sheet" wx:if="{{contactSheet}}">
+    <view class="sheet-title">联系客服 · 团长入驻</view>
+    <view class="sheet-sub">在线客服 · 每天 09:00–21:00</view>
+    <view class="chat-box">
+      <view class="chat-time">今天 09:41</view>
+      <view class="chat-msg left">
+        <view class="chat-av">客</view>
+        <view class="chat-bubble">你好，想了解团长入驻吗？团长入驻需要联系客服办理，我会先说明入驻费用，以及团长这边的返利政策。</view>
+      </view>
+      <view class="chat-msg right"><view class="chat-bubble me">我想了解团长入驻，费用和返利怎么算？</view></view>
+      <view class="chat-msg left">
+        <view class="chat-av">客</view>
+        <view class="chat-bubble">团长由平台联系客服付费后人工开通并设置有效期；团内团员自购或团员分享产生的订单，团长可在团员现有返利之外额外获得团长管理津贴（团长本人购买或本人分享不重复发放）；团员自购与分享返利按平台现有规则结算。具体费用、有效期与政策以客服说明及协议为准。</view>
+      </view>
+      <view class="chat-msg left">
+        <view class="chat-av">客</view>
+        <view class="chat-bubble">你当前是 {{opened ? levelName : '未开通推客'}}。如果确认了解费用与返利规则，可以添加平台运营微信，运营同事会帮你核对条件并办理入驻。</view>
+      </view>
+    </view>
+    <view class="sheet-card">
+      <view class="kv"><text class="kv-k">平台运营微信</text><text class="kv-v">suanli-service</text></view>
+      <view class="kv"><text class="kv-k">在线客服</text><text class="kv-v">每天 09:00–21:00</text></view>
+      <view class="kv"><text class="kv-k">入驻办理</text><text class="kv-v">客服核实条件后人工开通</text></view>
+    </view>
+    <view class="sheet-actions">
+      <button class="btn" bindtap="copyWechat">复制平台运营微信</button>
+      <button class="btn ghost" bindtap="closeContact">我知道了</button>
+    </view>
+  </view>
+
+  <!-- 弹层：团队邀请 -->
+  <view class="sheet-mask" wx:if="{{teamInvite}}" bindtap="closeTeamInvite"></view>
+  <view class="sheet" wx:if="{{teamInvite}}">
+    <view class="sheet-title">邀请加入团队</view>
+    <view class="sheet-sub">团队「{{teamInvite.teamName}}」· 邀请码 {{teamInvite.inviteCode}}</view>
+    <view class="tip"><icon name="info" color="blue" size="{{26}}" /><text>好友打开你的团队邀请卡片并确认后加入团队；同一用户同一时间只能加入一个团，锁定期 30 天，入团不收费。</text></view>
+    <view class="sheet-actions">
+      <button class="btn" bindtap="shareTeamInvite">转发团队邀请给好友</button>
+      <button class="btn ghost" bindtap="closeTeamInvite">关闭</button>
+    </view>
+  </view>
+</view>

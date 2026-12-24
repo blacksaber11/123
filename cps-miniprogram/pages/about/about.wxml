@@ -1,0 +1,52 @@
+<view class="page about-page">
+  <view class="container about-wrap">
+    <view class="about-hero">
+      <view class="about-logo">
+        <text class="about-logo-txt">算</text>
+        <text class="about-logo-sub">利</text>
+      </view>
+      <view class="about-name">算利聚合</view>
+      <view class="about-slogan">领券省钱 · 自购返现 · 分享赚金豆</view>
+      <view class="about-ver">版本 v{{version}}</view>
+    </view>
+
+    <view class="about-card">
+      <view class="about-card-title">
+        <view class="at-bar"></view>
+        <text>软件介绍</text>
+      </view>
+      <view class="about-p">算利聚合是一款本地生活与电商优惠导购小程序，聚合外卖红包、到店团购、酒店民宿、景点门票、电影票、打车出行、快递优惠、会员权益以及京东、淘宝等平台的优惠信息。</view>
+      <view class="about-p">平台帮助用户快速找到合适的优惠入口与商品，先领券再下单；下单完成后自动同步订单，按规则获得对应金豆返现，100 金豆 = ¥1.00，可兑换现金并申请提现。</view>
+      <view class="about-p">本平台为独立第三方导购平台，仅提供优惠信息展示与导购服务，不参与商品交易、支付、配送、开票与售后；具体优惠与交易以对应商家平台页面为准。</view>
+    </view>
+
+    <view class="about-card">
+      <view class="about-card-title">
+        <view class="at-bar"></view>
+        <text>主要功能</text>
+      </view>
+      <view class="about-feat" wx:for="{{features}}" wx:key="name">
+        <view class="af-ic" style="background:{{item.bg}}"><icon name="{{item.icon}}" color="{{item.color}}" size="{{30}}" /></view>
+        <view class="flex1">
+          <b>{{item.name}}</b>
+          <view class="af-desc">{{item.desc}}</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="about-card">
+      <view class="about-card-title">
+        <view class="at-bar"></view>
+        <text>使用与合规说明</text>
+      </view>
+      <view class="about-li">1. 淘宝商品以淘口令形式复制后前往淘宝下单；京东、美团等平台点击后跳转对应小程序或活动页完成下单。</view>
+      <view class="about-li">2. 不同平台商品分开展示，不做跨平台混排与比价；平台不接入支付，不收取推客开通费用。</view>
+      <view class="about-li">3. 页面展示的优惠、价格、销量与返利金豆均以对应平台真实数据为准，最终返利以订单完成售后期后的结算为准。</view>
+      <view class="about-li">4. 与美团、淘宝、京东等平台无官方隶属或代理关系，相关商标与品牌归其权利人所有。</view>
+      <view class="about-li">5. 实名信息、手机号与密钥等仅在服务端加密存储，严格用于身份核验、结算与提现。</view>
+    </view>
+
+    <view class="about-foot">算利聚合 · 让每一次下单更省一点</view>
+    <view class="about-copy">© 2026 算利聚合 · 版本 v{{version}}</view>
+  </view>
+</view>

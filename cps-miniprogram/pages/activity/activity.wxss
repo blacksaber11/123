@@ -1,0 +1,37 @@
+/* 活动详情（跳转前确认页）：简洁美观、只保留必要操作 */
+.act-page { background: linear-gradient(180deg, #FFF3E8 0%, #F5F6F8 320rpx); min-height: 100vh; }
+.act-wrap { padding-top: 20rpx; padding-bottom: 40rpx; }
+.act-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 180rpx 0; font-size: 24rpx; color: #8B93A1; gap: 18rpx; }
+.al-dot { width: 44rpx; height: 44rpx; border-radius: 50%; border: 5rpx solid #FFE0CC; border-top-color: #FF6A1F; animation: act-spin .9s linear infinite; }
+@keyframes act-spin { to { transform: rotate(360deg); } }
+
+.act-card { background: #fff; border-radius: 28rpx; overflow: hidden; box-shadow: 0 12rpx 32rpx rgba(255, 106, 31, .10); margin-bottom: 20rpx; }
+.act-cover { width: 100%; background: #FFF1E8; }
+.act-hero { width: 100%; height: 330rpx; display: block; }
+.act-body { padding: 26rpx 28rpx 30rpx; }
+.act-top { display: flex; align-items: center; justify-content: space-between; }
+.act-scene { font-size: 22rpx; font-weight: 700; color: #FF6A1F; background: #FFF1E8; padding: 8rpx 18rpx; border-radius: 999rpx; }
+.act-save { font-size: 22rpx; font-weight: 800; color: #fff; background: linear-gradient(135deg, #FF7A18, #FF3B30); padding: 8rpx 18rpx; border-radius: 999rpx; box-shadow: 0 6rpx 14rpx rgba(255, 59, 48, .24); }
+.act-title { margin-top: 20rpx; font-size: 34rpx; font-weight: 800; color: #1F2329; line-height: 1.45; }
+.act-rules { margin-top: 14rpx; font-size: 25rpx; color: #7A8291; line-height: 1.75; }
+
+.act-action { margin-bottom: 20rpx; }
+.act-main-btn { height: 92rpx !important; line-height: 92rpx !important; border-radius: 24rpx !important; font-size: 30rpx !important; font-weight: 800 !important; letter-spacing: 1rpx; }
+.act-hint { margin-top: 14rpx; text-align: center; font-size: 22rpx; color: #98A1AF; }
+
+.act-result { background: #fff; border-radius: 28rpx; padding: 28rpx; box-shadow: 0 12rpx 32rpx rgba(255, 106, 31, .08); margin-bottom: 20rpx; }
+.ar-head { display: flex; align-items: center; gap: 12rpx; }
+.ar-dot { width: 14rpx; height: 14rpx; border-radius: 50%; background: #FF5A1F; box-shadow: 0 0 0 8rpx rgba(255, 90, 31, .14); }
+.ar-title { font-size: 29rpx; font-weight: 800; color: #1F2329; }
+.ar-note { margin-top: 14rpx; font-size: 24rpx; color: #7A8291; line-height: 1.75; }
+.act-result .copy-box { margin: 18rpx 0 20rpx; }
+.act-result .act-main-btn { margin-top: 20rpx; }
+
+.use-steps { margin-top: 24rpx; padding: 22rpx 22rpx 8rpx; border-radius: 22rpx; background: #FFF8F2; }
+.use-steps .us-title { font-size: 25rpx; font-weight: 800; color: #B4531F; margin-bottom: 14rpx; }
+.use-steps .us-row { display: flex; align-items: flex-start; gap: 14rpx; font-size: 24rpx; color: #6B3520; line-height: 1.7; margin-bottom: 12rpx; }
+.use-steps .us-no { flex: none; width: 34rpx; height: 34rpx; line-height: 34rpx; text-align: center; border-radius: 50%; background: #FF6A1F; color: #fff; font-size: 21rpx; font-weight: 800; margin-top: 4rpx; }
+
+.act-foot { text-align: center; padding: 18rpx 0 8rpx; }
+.act-foot-link { font-size: 25rpx; color: #FF6A1F; font-weight: 600; }
+.act-notice { margin-top: 12rpx; }

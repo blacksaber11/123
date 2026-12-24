@@ -1,0 +1,130 @@
+<view class="page with-tab mine-page">
+  <view class="container">
+    <view class="mine-hero">
+      <block wx:if="{{loggedIn}}">
+        <view class="mine-top">
+          <view class="mine-av"><icon name="{{isLeader ? 'crown' : 'user'}}" color="white" size="{{40}}" /></view>
+          <view class="mine-id">
+            <view class="mine-name-row">
+              <b>{{displayName}}</b>
+              <text class="mine-lv" catchtap="goPromoter">{{statePill}}{{isEmployee ? '' : ' ›'}}</text>
+            </view>
+            <text><icon name="mapPin" color="white" size="{{22}}" />{{cityLabel}} · {{realNameText}}</text>
+          </view>
+        </view>
+      </block>
+      <block wx:else>
+        <view class="mine-top">
+          <view class="mine-av"><icon name="user" color="white" size="{{40}}" /></view>
+          <view class="mine-id">
+            <view class="mine-name-row"><b>未登录</b><text class="mine-lv">去登录</text></view>
+            <text><icon name="mapPin" color="white" size="{{22}}" />{{cityLabel}} · 登录后查看返现与订单</text>
+          </view>
+        </view>
+        <view style="margin-top:28rpx;position:relative;z-index:1">
+          <button class="btn" style="background:#fff;color:#E8430C;box-shadow:none" bindtap="loginNow" loading="{{acting}}" disabled="{{acting}}">微信一键登录</button>
+        </view>
+      </block>
+    </view>
+
+    <block wx:if="{{loggedIn}}">
+      <block wx:if="{{isEmployee}}">
+        <view class="card" style="padding:24rpx;margin-bottom:4rpx;display:flex;gap:16rpx;align-items:center">
+          <view class="svc-ic" style="background:#EAF2FF"><icon name="user" color="blue2" size="{{38}}" /></view>
+          <view style="flex:1">
+            <b style="display:block;font-size:28rpx">员工账号</b>
+            <text style="display:block;color:#8A93A3;font-size:23rpx;line-height:1.5;margin-top:6rpx">消费与领券功能正常使用；佣金、返利、金豆与推广信息已按员工模式隐藏，贡献由所属组织统一结算。</text>
+          </view>
+        </view>
+      </block>
+      <block wx:else>
+        <view class="benefit-board">
+          <view class="bw">
+            <text>累计收益</text>
+            <b class="hl">¥{{earnedYuan}}</b>
+            <em>{{beansText}} 金豆可用</em>
+          </view>
+          <view class="bw">
+            <text>累计已省</text>
+            <b>¥{{savedYuan}}</b>
+            <em>{{selfOrderCount}} 笔自购订单</em>
+          </view>
+          <view class="bw">
+            <text>返现到账</text>
+            <b style="font-size:32rpx">金豆</b>
+            <em>100 金豆 = ¥1.00</em>
+          </view>
+        </view>
+
+        <view class="card" style="display:flex;gap:15rpx;padding:19rpx;margin-bottom:4rpx">
+          <button class="btn soft sm" style="flex:1" data-type="exchange" bindtap="goSub">金豆换钱</button>
+          <button class="btn sm" style="flex:1" data-type="withdraw" bindtap="goSub">去提现</button>
+        </view>
+
+        <view class="promo-entry" wx:if="{{!opened}}" bindtap="goPromoter">
+          <view class="pe-ic"><icon name="rocket" color="white" size="{{32}}" /></view>
+          <view class="pe-tx">
+            <b>0 元开通推客</b>
+            <text>分享好友下单赚金豆 · 仅一层分佣</text>
+          </view>
+          <view class="pe-btn">立即开通 ›</view>
+        </view>
+
+        <view class="promo-entry" bindtap="goRole">
+          <view class="pe-ic" style="background:#2F6FED"><icon name="crown" color="white" size="{{32}}" /></view>
+          <view class="pe-tx">
+            <b>角色成长 · 当前{{roleLabel}}</b>
+            <text>推客 · 团长 · 区域代理，查看达标进度与权益</text>
+          </view>
+          <view class="pe-btn">查看 ›</view>
+        </view>
+      </block>
+
+      <view class="sec-head"><b>我的服务</b></view>
+      <view class="card svc-grid">
+        <view class="svc-item" bindtap="goOrders">
+          <view class="svc-ic" style="background:#FFF3EA"><icon name="receipt" color="orange" size="{{38}}" /></view>
+          <text class="svc-name">我的订单</text>
+        </view>
+        <view class="svc-item" bindtap="goNotifications" wx:if="{{!isEmployee}}">
+          <view class="svc-ic" style="background:#FFF0ED">
+            <icon name="megaphone" color="orange" size="{{38}}" />
+            <text class="msg-badge" wx:if="{{unreadCount > 0}}">{{unreadCount > 99 ? '99+' : unreadCount}}</text>
+          </view>
+          <text class="svc-name">消息通知</text>
+        </view>
+        <view class="svc-item" data-type="claims" bindtap="goSub">
+          <view class="svc-ic" style="background:#FFF7E6"><icon name="ticket" color="orange" size="{{38}}" /></view>
+          <text class="svc-name">我的领券</text>
+        </view>
+        <view class="svc-item" data-type="invite" bindtap="goSub" wx:if="{{!isEmployee}}">
+          <view class="svc-ic" style="background:#E7F8F1"><icon name="team" color="teal" size="{{38}}" /></view>
+          <text class="svc-name">邀请好友</text>
+        </view>
+        <view class="svc-item" data-type="service" bindtap="goSub">
+          <view class="svc-ic" style="background:#EAF2FF"><icon name="headset" color="blue2" size="{{38}}" /></view>
+          <text class="svc-name">客服与申诉</text>
+        </view>
+        <view class="svc-item" data-type="settings" bindtap="goSub">
+          <view class="svc-ic" style="background:#F1F3F7"><icon name="settings" color="ink2" size="{{38}}" /></view>
+          <text class="svc-name">设置</text>
+        </view>
+      </view>
+
+      <view class="mine-foot" wx:if="{{!isEmployee}}">算利聚合 · 领券省钱 · 自购返现 · 分享赚佣金</view>
+      <view class="mine-foot" wx:else>算利聚合 · 领券省钱 · 优惠下单</view>
+    </block>
+
+    <block wx:else>
+      <view class="tip" style="margin-top:20rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>登录后可查看自购返现、金豆、提现与推客佣金；所有交易仍在对应平台完成。</text>
+      </view>
+    </block>
+
+    <!-- 页面底部电商推荐：不同页面商品不同，上拉持续加载新商品 -->
+    <ec-reco id="ecReco" page-key="mine"></ec-reco>
+  </view>
+
+  <tabbar active="mine"></tabbar>
+</view>

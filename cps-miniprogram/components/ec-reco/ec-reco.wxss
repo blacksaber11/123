@@ -1,0 +1,22 @@
+.ec-reco { margin: 24rpx 0 8rpx; }
+.er-head { display: flex; align-items: baseline; gap: 14rpx; margin-bottom: 14rpx; }
+.er-title { font-size: 30rpx; font-weight: 750; color: #191D26; }
+.er-sub { font-size: 20rpx; color: #8B93A1; }
+.er-pref { margin-left: auto; font-size: 20rpx; color: #FF7A1A; padding: 4rpx 14rpx; border-radius: 999rpx; background: #FFF3EA; line-height: 1.5; }
+.er-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16rpx; width: 100%; box-sizing: border-box; }
+.er-card { background: #fff; border-radius: 22rpx; overflow: hidden; box-shadow: 0 6rpx 22rpx rgba(25, 32, 48, .045); min-width: 0; box-sizing: border-box; }
+.er-pic { position: relative; width: 100%; height: 240rpx; display: flex; align-items: center; justify-content: center; background: #FFFFFF; }
+.er-img { width: 100%; height: 100%; display: block; }
+.er-emoji { font-size: 72rpx; }
+.er-saved { position: absolute; left: 12rpx; bottom: 12rpx; font-size: 18rpx; font-weight: 700; color: #fff; background: #E8430C; padding: 4rpx 10rpx; border-radius: 8rpx; line-height: 1.3; }
+.er-info { padding: 14rpx 16rpx 16rpx; }
+.er-name { font-size: 19rpx; color: #8B93A1; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.er-title-tx { margin-top: 4rpx; font-size: 25rpx; font-weight: 650; color: #191D26; line-height: 1.4; height: 70rpx; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.er-beans { display: flex; flex-wrap: wrap; gap: 8rpx; margin-top: 8rpx; }
+.er-bean { display: inline-flex; padding: 3rpx 10rpx; border-radius: 8rpx; background: #FFF4E5; color: #C96A00; font-size: 19rpx; font-weight: 700; line-height: 1.5; white-space: nowrap; }
+.er-after { display: inline-flex; padding: 3rpx 10rpx; border-radius: 8rpx; background: #EAF8F2; color: #0E9F6E; font-size: 19rpx; font-weight: 700; line-height: 1.5; white-space: nowrap; }
+.er-bottom { display: flex; align-items: baseline; gap: 10rpx; margin-top: 10rpx; }
+.er-price { font-size: 32rpx; font-weight: 800; color: #E8430C; line-height: 1; }
+.er-rmb { font-size: 21rpx; margin-right: 2rpx; }
+.er-ori { font-size: 19rpx; color: #A3A8B3; text-decoration: line-through; }
+.er-more { text-align: center; font-size: 21rpx; color: #A3A8B3; padding: 22rpx 0 6rpx; }

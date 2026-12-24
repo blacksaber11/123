@@ -35,21 +35,24 @@ async function ensureDefaults(ctx, opts = {}) {
       await tx.insert('configs', 'commission', { version: initVersion, config: { ...cfg, version: initVersion, publishedAt: now, publishedBy: 'system', reviewerId: 'system', reason: 'initial default' }, createdAt: now, updatedAt: now });
       await tx.insert('config_versions', newIdLocal('cv'), { key: 'commission', version: initVersion, status: 'published', payload: cfg, publishedBy: 'system', reviewerId: 'system', reason: 'initial default', createdAt: now });
     } else {
-      // 旧版默认分润配置（v1：自购 10/12/15%、团长 30%、封顶 50/80%）自动迁移为 v2 单层分佣默认值
+      // 分润规则升级：v1 旧默认 → v2 单层分佣；v4 及以下 → v5（自购45%、分享20/25/30%、团长5%、区域代理按已分佣10%）
       const old = existingCommission.config || {};
-      const isLegacyDefault = Number(existingCommission.version || 1) < 2 && !old.rShareNormal
+      const oldVersion = Number(existingCommission.version || 1);
+      const isLegacyDefault = oldVersion < 2 && !old.rShareNormal
         && Number(old.rLeader) === 3000 && Number(old.capNormalBps) === 5000 && Number(old.rSelf && old.rSelf[1]) === 1000;
-      if (isLegacyDefault) {
+      const needV5Migration = oldVersion < 5;
+      if (isLegacyDefault || needV5Migration) {
         const cfg = normalizeConfig(DEFAULT_CONFIG);
         const version = cfg.version;
+        const reason = 'migrate to commission v5: 自购45%、分享20/25/30%、团长5%、区域代理按已分佣10%';
         await tx.update('configs', 'commission', {
           version,
-          config: { ...cfg, version, publishedAt: now, publishedBy: 'system', reviewerId: 'system', reason: 'migrate to single-level commission v2' },
+          config: { ...cfg, version, publishedAt: now, publishedBy: 'system', reviewerId: 'system', reason },
           updatedAt: now
         }, { expectedVersion: existingCommission._v });
         const oldVersions = await tx.list('config_versions', d => d.key === 'commission' && d.status === 'published');
         for (const v of oldVersions) await tx.update('config_versions', v.id, { status: 'archived', archivedAt: now });
-        await tx.insert('config_versions', newIdLocal('cv'), { key: 'commission', version, status: 'published', payload: cfg, publishedBy: 'system', reviewerId: 'system', reason: 'migrate to single-level commission v2', createdAt: now });
+        await tx.insert('config_versions', newIdLocal('cv'), { key: 'commission', version, status: 'published', payload: cfg, publishedBy: 'system', reviewerId: 'system', reason, createdAt: now });
       }
     }
     if (!(await tx.get('configs', 'promoter_levels'))) {
@@ -68,8 +71,12 @@ async function ensureDefaults(ctx, opts = {}) {
           if (def.secretFields.includes(f)) configObj[f] = creds[f] ? encryptField(creds[f], config.fieldKey) : '';
           else configObj[f] = creds[f] !== undefined ? creds[f] : '';
         }
+        // 测试夹具（demo）保持原演示渠道连通状态；真实环境（demo=false）一律按静态定义的真实状态初始化
+        const demoConnected = demo && ['pdd', 'meituan', 'jutuike'].includes(def.key);
         const doc = {
-          key: def.key, name: def.name, type: def.type, status: def.status, env: def.env,
+          key: def.key, name: def.name, type: def.type,
+          status: demo ? (demoConnected ? 'connected' : 'pending') : def.status,
+          env: demo ? (demoConnected ? 'production' : 'sandbox') : def.env,
           config: configObj, settlementMode: configObj.settlementMode || null, feeRateBps: configObj.feeRateBps || 0,
           guideOnly: !!configObj.guideOnly, lastTestAt: null, lastTestOk: false, createdAt: now, updatedAt: now
         };

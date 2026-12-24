@@ -1,0 +1,712 @@
+'use strict';
+
+/**
+ * 同城商品目录：按城市（美团城市字典的 cityId + 经纬度）拉取美团到店/外卖/酒店/门票/闪购供给，
+ * 商品写入 products 集合并带 city 字段；列表接口按城市过滤，实现「定位南京只推荐南京」。
+ * 同步结果按城市记录在 city_catalogs，默认 6 小时 TTL，同一城市并发请求复用同一次同步。
+ */
+const crypto = require('node:crypto');
+const CITIES = require('../data/meituanCities.json');
+const channelSync = require('../integrations/channelSync');
+
+const SYNC_TTL_MS = 24 * 60 * 60 * 1000;
+const RETRY_COOLDOWN_MS = 60 * 1000;
+const FEED_CONCURRENCY = 5;
+const CITY_CONCURRENCY = 2;
+// 搜索接口单页上限 40 条（实测超过 40 会被美团拒绝），按 hasNext 翻页直到结果耗尽
+const SEARCH_PAGE_SIZE = 40;
+// 单关键词最多翻 3 页（120 条）：实测热门词可翻到 1040 条但每词耗时约 12 秒；
+// 单城商品总量过大（十万级）会拖慢搜索查询（2 核小内存 MySQL 需控制表规模），因此控制为每城约 3 万条
+const SEARCH_MAX_PAGES = 3;
+
+// 闪购医药榜为全国药店 / 美团自营大药房发货，不受同城配送半径限制
+const MAX_DISTANCE_BY_SCENE = { waimai: 15, instant: 100000, groupbuy: 100, hotel: 200, ticket: 200 };
+
+// 同城目录版本：升级后首次访问/预热会自动按全量品类重新同步，把美团能搜到的门店套餐尽量全量导入
+const CATALOG_VERSION = 5;
+
+/**
+ * 同城全品类供给（按定位城市深度同步）：
+ * 外卖（到家 platform1 榜单）、到餐/到综（到店 platform2）、酒店民宿、景点门票、闪购医药、连锁品牌。
+ * 关键词搜索按 hasNext 翻页至结果耗尽（上限 30 页 × 40 条），尽量覆盖美团同城可搜到的全部门店套餐。
+ */
+const uniqKeywords = (list) => Array.from(new Set(list.map(k => String(k || '').trim()).filter(Boolean)));
+
+// 美团同城关键词池：覆盖外卖 / 到餐 / 到综 / 酒店 / 门票 / 连锁品牌主要品类，尽量把本地门店套餐全量导入
+const MEITUAN_WAIMAI_KEYWORDS = uniqKeywords([
+  '奶茶', '快餐', '麻辣烫', '炸鸡', '汉堡', '披萨', '粥', '烧烤', '水果', '超市', '便利店', '甜品', '咖啡', '早餐', '夜宵',
+  '川菜', '湘菜', '粤菜', '饺子', '面馆', '小龙虾', '蛋糕', '鲜花', '药品', '米线', '螺蛳粉', '盖浇饭', '黄焖鸡', '轻食',
+  '寿司', '韩餐', '日料', '卤味', '零食', '家常菜', '包子', '馄饨', '沙拉', '便当', '煲仔饭', '烤鱼', '酸菜鱼', '冒菜',
+  '串串', '关东煮', '烤串', '炸串', '麻辣香锅', '冰淇淋', '酸奶', '水果捞', '生鲜', '百货', '母婴', '宠物', '烘焙', '茶饮',
+  '果汁', '素食', '清真', '米粉', '肠粉', '煎饼', '自助餐', '海鲜'
+]);
+const MEITUAN_FOOD_KEYWORDS = uniqKeywords([
+  '美食', '火锅', '烧烤', '自助餐', '川菜', '日料', '小吃', '烤肉', '海鲜', '早餐', '快餐', '奶茶', '咖啡', '甜品', '蛋糕',
+  '面包', '面馆', '米线', '麻辣烫', '冒菜', '串串', '烤鱼', '酸菜鱼', '小龙虾', '东北菜', '粤菜', '湘菜', '西餐', '韩餐',
+  '披萨', '汉堡', '炸鸡', '饺子', '粥', '卤味', '家常菜', '清真', '云南菜', '江浙菜', '素食', '本帮菜', '西北菜', '新疆菜',
+  '潮汕菜', '京菜', '私房菜', '农家菜', '川味火锅', '牛肉火锅', '椰子鸡', '猪肚鸡', '羊蝎子', '铜锅涮肉', '串串香',
+  '麻辣香锅', '干锅', '水煮鱼', '韩式烤肉', '日式烤肉', '牛排', '东南亚菜', '泰国菜', '寿司', '居酒屋', '简餐', '便当',
+  '盖浇饭', '煲仔饭', '黄焖鸡', '螺蛳粉', '米粉', '肠粉', '拉面', '牛肉面', '小笼包', '包子', '馄饨', '煎饼', '夜宵',
+  '糖水', '冰淇淋', '茶饮', '果汁'
+]);
+const MEITUAN_LEISURE_KEYWORDS = uniqKeywords([
+  '休闲娱乐', '丽人', '亲子', 'KTV', '足疗', '美发', '健身', '电影', '洗浴', '按摩', '美容', '美甲', '美睫', '理发', '染发',
+  '口腔', '体检', '儿童乐园', '游乐场', '密室', '剧本杀', '桌游', '网咖', '棋牌', '茶室', '酒吧', '瑜伽', '游泳', '羽毛球',
+  '台球', '摄影', '宠物', '洗衣', '家政', '汽车美容', '驾校', '演出', '展览', '博物馆', '电玩城', '蹦床', '攀岩', '卡丁车',
+  'VR体验', '陶艺', '手工DIY', '写真', '婚纱摄影', '亲子摄影', '儿童游泳', '早教', '托育', '兴趣班', '舞蹈', '音乐培训',
+  '美术培训', '编程培训', '私教', '普拉提', '游泳馆', '篮球', '乒乓球', '网球', '滑雪', '温泉', '汗蒸', '推拿', '中医理疗',
+  '艾灸', '皮肤管理', '纹绣', '烫发', '接发', '养发', '头疗', '牙科', '眼科', '医美', '植发', '宠物医院', '宠物美容',
+  '宠物寄养', '干洗', '保洁', '搬家', '开锁', '维修', '洗车', '汽车保养', '汽车维修', '代驾', '婚庆', '眼镜', '配镜',
+  '足浴', 'SPA', '采耳', '茶楼', '书店', '自习室', '拳击', '跆拳道', '武术', '书法', '钢琴', '古筝', '吉他', '架子鼓',
+  '声乐', '月子中心', '产后修复', '母婴护理', '儿童理发', '儿童推拿', '儿童口腔', '儿童体能', '儿童美术', '儿童舞蹈',
+  '儿童编程', '午托', '晚托', '研学'
+]);
+const MEITUAN_HOTEL_KEYWORDS = uniqKeywords([
+  '酒店', '民宿', '公寓', '客栈', '度假', '电竞酒店', '亲子酒店', '温泉酒店', '钟点房', '特价酒店',
+  '商务酒店', '连锁酒店', '青年旅舍', '精品酒店', '江景酒店', '海景酒店', '度假酒店', '情侣酒店',
+  '经济型酒店', '高端酒店', '豪华酒店', '主题酒店', '公寓酒店', '日租房', '短租公寓', '温泉民宿', '亲子民宿'
+]);
+const MEITUAN_TICKET_KEYWORDS = uniqKeywords([
+  '门票', '乐园', '景区', '博物馆', '温泉', '演出', '动物园', '水上乐园', '滑雪', '展览', '海洋馆', '水族馆', '古镇',
+  '主题乐园', '蹦床公园', '露营', '亲子乐园', '游船', '植物园', '科技馆', '美术馆', '夜游',
+  '主题公园', '游乐园', '野生动物园', '海洋公园', '风景名胜', '观光', '索道', '玻璃栈道', '漂流', '滑雪场',
+  '演出门票', '音乐节', '展览馆', '研学基地', '一日游'
+]);
+// 连锁品牌：用户路过任意连锁门店时都能直接搜到对应套餐/外卖
+const MEITUAN_BRAND_KEYWORDS = uniqKeywords([
+  '肯德基', '麦当劳', '星巴克', '瑞幸咖啡', '蜜雪冰城', '喜茶', '奈雪的茶', '霸王茶姬', '古茗', '茶百道', '沪上阿姨',
+  '书亦烧仙草', 'CoCo都可', '一点点', '益禾堂', '甜啦啦', '库迪咖啡', '华莱士', '塔斯汀', '德克士', '汉堡王', '达美乐',
+  '必胜客', '海底捞', '呷哺呷哺', '湊湊', '小龙坎', '大龙燚', '蜀大侠', '巴奴', '西贝莜面村', '外婆家', '绿茶餐厅',
+  '太二酸菜鱼', '费大厨', '老乡鸡', '乡村基', '大米先生', '真功夫', '吉野家', '永和大王', '沙县小吃', '兰州拉面',
+  '黄焖鸡', '正新鸡排', '绝味鸭脖', '周黑鸭', '紫燕百味鸡', '煌上煌', '杨国福麻辣烫', '张亮麻辣烫', '米村拌饭', '南城香',
+  '和府捞面', '遇见小面', '袁记云饺', '喜家德', '吉祥馄饨', '巴比馒头', '全聚德', '东来顺', '木屋烧烤',
+  '丰茂烤串', '九毛九', '百果园', '鲜丰水果', '钱大妈', '盒马', '永辉', '大润发', '沃尔玛', '华润万家', '罗森',
+  '全家', '7-11', '美宜佳', '便利蜂', '屈臣氏', '名创优品', '孩子王', '万达影城', '横店影城', '大地影院', '中影',
+  '金逸影城', '星聚会', '纯K', '唱吧麦颂', '海马体', '天真蓝', '丝域养发', '永琪', '文峰',
+  '克丽缇娜', '樊文花', '完美日记'
+]);
+// 外卖品牌词只取高频连锁，控制单城请求量
+const MEITUAN_WAIMAI_BRAND_KEYWORDS = MEITUAN_BRAND_KEYWORDS.slice(0, 40);
+
+const searchFeeds = (list, prefix, platform, bizLine, maxPages = SEARCH_MAX_PAGES, pageSize = SEARCH_PAGE_SIZE, extra = {}) =>
+  list.map(k => ({
+    name: `${prefix}-${k}`,
+    platform,
+    ...(bizLine ? { bizLine } : {}),
+    searchText: k,
+    maxPages,
+    pageSize,
+    ...extra
+  }));
+
+// 热门关键词额外按「离我最近」排序再拉一遍：覆盖综合排序排在后排的附近门店
+const DISTANCE_TOP_KEYWORDS = {
+  food: ['美食', '火锅', '烧烤', '川菜', '小吃', '烤肉', '快餐', '奶茶', '咖啡', '甜品', '面馆', '海鲜', '日料', '自助餐'],
+  leisure: ['休闲娱乐', '丽人', '足疗', '美发', '健身', '电影', 'KTV', '按摩', '美甲', '洗浴'],
+  waimai: ['奶茶', '快餐', '炸鸡', '汉堡', '麻辣烫', '烧烤', '咖啡', '甜品', '水果', '超市', '面馆', '饺子']
+};
+
+const CITY_LIST_FEEDS = [
+  { name: '到店-同城热销', platform: 2, listTopiId: '3', maxPages: 10, pageSize: 50 },
+  { name: '到店-今日必推', platform: 2, listTopiId: '2', maxPages: 3, pageSize: 50 },
+  { name: '到店-实时热销', platform: 2, listTopiId: '5', maxPages: 3, pageSize: 50 },
+  { name: '到餐-同城热销', platform: 2, bizLine: 1, listTopiId: '3', maxPages: 10, pageSize: 50 },
+  { name: '到综-同城热销', platform: 2, bizLine: 2, listTopiId: '3', maxPages: 5, pageSize: 50 },
+  // 美团到家（外卖）榜单单城精选约 260 条 + 今日必推约 36 条，按 hasNext 全量翻页
+  { name: '外卖-精选', platform: 1, listTopiId: '1', maxPages: 10, pageSize: 50 },
+  { name: '外卖-今日必推', platform: 1, listTopiId: '2', maxPages: 3, pageSize: 50 },
+  { name: '酒店-同城热销', platform: 2, bizLine: 3, listTopiId: '3', maxPages: 6, pageSize: 50 },
+  { name: '门票-同城热销', platform: 2, bizLine: 4, listTopiId: '3', maxPages: 4, pageSize: 50 },
+  { name: '闪购医药-同城热销', platform: 1, bizLine: 5, listTopiId: '3', maxPages: 3, pageSize: 50 }
+];
+
+const CITY_FEEDS = [
+  ...CITY_LIST_FEEDS,
+  ...searchFeeds(MEITUAN_FOOD_KEYWORDS, '到餐搜索', 2, 1),
+  ...searchFeeds(MEITUAN_LEISURE_KEYWORDS, '到综搜索', 2, 2),
+  ...searchFeeds(MEITUAN_HOTEL_KEYWORDS, '酒店搜索', 2, 3, 3),
+  ...searchFeeds(MEITUAN_TICKET_KEYWORDS, '门票搜索', 2, 4, 3),
+  ...searchFeeds(MEITUAN_WAIMAI_KEYWORDS, '外卖搜索', 1),
+  ...searchFeeds(MEITUAN_BRAND_KEYWORDS, '到店品牌', 2, undefined, 2),
+  ...searchFeeds(MEITUAN_WAIMAI_BRAND_KEYWORDS, '外卖品牌', 1, undefined, 1),
+  // 按「离我最近」排序：覆盖用户路过门店时最可能看到的附近商家
+  ...searchFeeds(DISTANCE_TOP_KEYWORDS.food, '到餐距离', 2, 1, 5, SEARCH_PAGE_SIZE, { sortField: 6 }),
+  ...searchFeeds(DISTANCE_TOP_KEYWORDS.leisure, '到综距离', 2, 2, 5, SEARCH_PAGE_SIZE, { sortField: 6 }),
+  ...searchFeeds(DISTANCE_TOP_KEYWORDS.waimai, '外卖距离', 1, undefined, 5, SEARCH_PAGE_SIZE, { sortField: 6 })
+];
+
+/** 全城后台预热用的中等深度供给：所有城市都能拿到热门品类多页数据 */
+const WARM_TOP_KEYWORDS = ['美食', '火锅', '烧烤', '川菜', '小吃', '烤肉', '快餐', '奶茶', '咖啡', '甜品', '面馆', '休闲娱乐', '丽人', '足疗', '美发', '电影', '健身', 'KTV', '酒店', '民宿', '门票', '乐园', '超市', '水果', '药品', '鲜花'];
+const CITY_WARM_FEEDS = [
+  ...CITY_LIST_FEEDS.map(f => ({ ...f, maxPages: Math.min(f.maxPages || 2, 2), pageSize: 50 })),
+  ...searchFeeds(WARM_TOP_KEYWORDS, '预热到店', 2, undefined, 2),
+  ...searchFeeds(['奶茶', '快餐', '炸鸡', '汉堡', '麻辣烫', '烧烤', '咖啡', '甜品', '水果', '超市'], '预热外卖', 1, undefined, 2),
+  ...searchFeeds(['酒店', '民宿', '客栈', '度假酒店', '钟点房', '亲子酒店'], '预热酒店', 2, 3, 2),
+  ...searchFeeds(['门票', '乐园', '景区', '博物馆', '温泉', '水上乐园', '动物园', '植物园'], '预热门票', 2, 4, 2)
+];
+
+/** 深度同步（重点城市/管理端触发）：与同城全量供给一致 */
+const CITY_DEEP_FEEDS = CITY_FEEDS;
+
+// 本地场景 → 预热/补拉 feed 名称前缀（缺失品类巡检按场景定向补拉，避免整城全量重跑）
+const SCENE_FEED_PREFIXES = {
+  groupbuy: ['到店-', '到餐-', '到综-', '预热到店-'],
+  waimai: ['外卖-', '预热外卖-'],
+  hotel: ['酒店-', '预热酒店-'],
+  ticket: ['门票-', '预热门票-'],
+  instant: ['闪购']
+};
+/** 按缺失场景构造轻量补拉 feed（复用预热供给，控制单次补拉请求量） */
+function buildSupplementFeeds(scenes) {
+  const wanted = new Set((Array.isArray(scenes) ? scenes : [scenes]).map(s => String(s || '').trim()).filter(Boolean));
+  if (!wanted.size) return [];
+  const out = CITY_WARM_FEEDS.filter((f) => {
+    for (const scene of wanted) {
+      const prefixes = SCENE_FEED_PREFIXES[scene] || [];
+      if (prefixes.some(p => String(f.name || '').startsWith(p))) return true;
+    }
+    return false;
+  });
+  return out.length ? out : CITY_WARM_FEEDS.slice(0, 12);
+}
+
+const CITY_KEYS = Object.keys(CITIES);
+const CITY_ALIAS = new Map();
+for (const key of CITY_KEYS) {
+  const short = key.replace(/市$/, '');
+  CITY_ALIAS.set(key, key);
+  CITY_ALIAS.set(short, key);
+}
+// 部分城市在地区字典中不带「市」或使用别名
+['北京', '上海', '天津', '重庆'].forEach(n => { if (CITY_ALIAS.has(n + '市')) CITY_ALIAS.set(n, n + '市'); });
+
+function normalizeCityInput(input) {
+  let s = String(input == null ? '' : input).trim();
+  if (!s) return '';
+  s = s.split(/[·・,，\s]/)[0];
+  return s.slice(0, 30);
+}
+
+function findCity(input) {
+  const s = normalizeCityInput(input);
+  if (!s) return null;
+  const key = CITY_ALIAS.get(s) || CITY_ALIAS.get(s + '市') || '';
+  if (!key) return null;
+  const c = CITIES[key];
+  if (!c || !c.cityId || !Number.isFinite(Number(c.lat)) || !Number.isFinite(Number(c.lng))) return null;
+  return { name: key, short: key.replace(/市$/, ''), cityId: c.cityId, province: c.province || '', lat: Number(c.lat), lng: Number(c.lng) };
+}
+
+function isSupportedCity(input) {
+  return !!findCity(input);
+}
+
+/* ---------- 周边城市计算（按城市坐标球面距离，供跨城兜底推荐/巡检使用） ---------- */
+function haversineKm(aLat, aLng, bLat, bLng) {
+  const toRad = (d) => (Number(d) * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+const nearbyCityCache = new Map();
+/**
+ * 查找距离当前城市最近的周边城市（默认 <=150km，最多 5 个）。
+ * @returns {Array<{name:string,short:string,cityId:string,province:string,lat:number,lng:number,distanceKm:number}>}
+ */
+function nearbyCities(input, opts = {}) {
+  const origin = input && typeof input === 'object' && input.name && Number.isFinite(Number(input.lat)) ? input : findCity(input);
+  if (!origin) return [];
+  const maxKm = Number(opts.maxKm) > 0 ? Number(opts.maxKm) : 150;
+  const limit = Math.max(1, Math.min(8, Number(opts.limit) || 5));
+  const cacheKey = `${origin.name}|${maxKm}|${limit}`;
+  const hit = nearbyCityCache.get(cacheKey);
+  if (hit) return hit.slice();
+  const originLat = Number(origin.lat);
+  const originLng = Number(origin.lng);
+  const candidates = [];
+  for (const key of CITY_KEYS) {
+    if (key === origin.name) continue;
+    const c = CITIES[key];
+    if (!c || !c.cityId || !Number.isFinite(Number(c.lat)) || !Number.isFinite(Number(c.lng))) continue;
+    const d = haversineKm(originLat, originLng, Number(c.lat), Number(c.lng));
+    if (!Number.isFinite(d) || d > maxKm) continue;
+    candidates.push({
+      name: key, short: key.replace(/市$/, ''), cityId: c.cityId, province: c.province || '',
+      lat: Number(c.lat), lng: Number(c.lng), distanceKm: Math.round(d * 10) / 10
+    });
+  }
+  candidates.sort((a, b) => (a.distanceKm - b.distanceKm) || String(a.name).localeCompare(String(b.name), 'zh-CN'));
+  const out = candidates.slice(0, limit);
+  if (nearbyCityCache.size > 500) nearbyCityCache.clear();
+  nearbyCityCache.set(cacheKey, out);
+  return out.slice();
+}
+
+const inflight = new Map();
+let runningCities = 0;
+const cityWaiters = [];
+function acquireCity() {
+  if (runningCities < CITY_CONCURRENCY) { runningCities += 1; return Promise.resolve(); }
+  return new Promise(resolve => cityWaiters.push(() => { runningCities += 1; resolve(); }));
+}
+function releaseCity() {
+  runningCities = Math.max(0, runningCities - 1);
+  const next = cityWaiters.shift();
+  if (next) next();
+}
+
+function cityIdPrefix(cityName) {
+  const hash = crypto.createHash('md5').update(String(cityName)).digest('hex').slice(0, 6);
+  return `c${hash}`;
+}
+
+async function syncCityCatalog(ctx, city, opts = {}) {
+  const channel = await ctx.store.get('channels', 'meituan');
+  if (!channel || channel.status !== 'connected') {
+    return { city: city.name, cityId: city.cityId, ok: false, error: 'CHANNEL_NOT_CONNECTED', count: 0 };
+  }
+  const latitude = Math.round(city.lat * 1000000);
+  const longitude = Math.round(city.lng * 1000000);
+  const idPrefix = cityIdPrefix(city.name);
+  // 预热会显式传入 CITY_DEEP_FEEDS / CITY_FEEDS（与默认全量供给一致），同样视为完整目录同步
+  const usingDefaultFeeds = !(Array.isArray(opts.feeds) && opts.feeds.length)
+    || opts.feeds === CITY_FEEDS || opts.feeds === CITY_DEEP_FEEDS;
+  const feeds = (Array.isArray(opts.feeds) && opts.feeds.length) ? opts.feeds : CITY_FEEDS;
+  const queue = feeds.slice();
+  const errors = [];
+  const pendingMap = new Map();
+  // 全量同步落库节流（毫秒）：避免持续写满云盘 IO 导致用户搜索变慢；可通过 opts.writePauseMs 覆盖
+  const writePauseMs = opts.writePauseMs !== undefined ? Math.max(0, Number(opts.writePauseMs) || 0) : 800;
+  let okFeeds = 0;
+  let fetched = 0;
+  let upserted = 0;
+  let pages = 0;
+  let doneFeeds = 0;
+  const startedAt = Date.now();
+  // 上游标记已下架 / 不可售的商品（saleStatus=false）：同步结束后把本地旧商品一并下架
+  const unavailableIds = new Set();
+  // 全量同步单城商品量可达数万条：积压到一定量就分批落库，避免整城商品长期占用内存
+  let flushChain = Promise.resolve();
+  const flushPending = () => {
+    if (pendingMap.size === 0) return flushChain;
+    const batch = Array.from(pendingMap.values());
+    pendingMap.clear();
+    flushChain = flushChain.then(async () => {
+      try {
+        const applied = await channelSync.applyProductWrites(ctx, batch, 300, { pauseMs: writePauseMs });
+        upserted += Number(applied.upserted) || 0;
+      } catch (e) {
+        errors.push(`批量写入: ${e && e.message ? e.message : String(e)}`);
+      }
+    });
+    return flushChain;
+  };
+  const worker = async () => {
+    while (queue.length) {
+      const feed = queue.shift();
+      let lastErr = null;
+      // 美团联盟对高频请求返回「请求过于频繁」：退避重试两次，降低丢品类概率
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const res = await channelSync.syncChannelProducts(ctx, channel, {
+            platform: feed.platform,
+            bizLine: feed.bizLine,
+            listTopiId: feed.listTopiId,
+            searchText: feed.searchText,
+            sortField: feed.sortField,
+            ascDescOrder: feed.ascDescOrder,
+            searchId: feed.searchId,
+            businessAreaId: feed.businessAreaId,
+            maxPages: feed.maxPages || 1,
+            pageSize: feed.pageSize || 20,
+            city: city.name,
+            cityId: city.cityId,
+            latitude,
+            longitude,
+            idPrefix,
+            maxDistanceByScene: MAX_DISTANCE_BY_SCENE,
+            deferWrites: true,
+            fetchImpl: opts.fetchImpl,
+            timeoutMs: opts.timeoutMs
+          });
+          okFeeds += 1;
+          fetched += Number(res.fetched) || 0;
+          pages += Number(res.pages) || 0;
+          for (const item of (res.pendingWrites || [])) pendingMap.set(item.id, item);
+          for (const ext of (res.unavailableIds || [])) unavailableIds.add(String(ext));
+          lastErr = null;
+          if (pendingMap.size >= 2000) await flushPending();
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (attempt < 2 && /频繁|rate|timeout|超时|稍后|fetch failed|network|ECONN|socket/i.test(String(e && e.message))) {
+            await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+            continue;
+          }
+          break;
+        }
+      }
+      if (lastErr) errors.push(`${feed.name}: ${lastErr && lastErr.message ? lastErr.message : String(lastErr)}`);
+      doneFeeds += 1;
+      if (doneFeeds % 100 === 0) {
+        console.log(`[cityCatalog] ${city.name} progress ${doneFeeds}/${feeds.length} pages=${pages} fetched=${fetched} pending=${pendingMap.size} elapsed=${Date.now() - startedAt}ms`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(FEED_CONCURRENCY, feeds.length) }, worker));
+  await flushPending();
+  await flushChain;
+  // 下架上游已标记不可售的商品（仅下架本地已存在且在售的同城商品，不动手动/已下架商品）
+  let offlineInvalid = 0;
+  if (unavailableIds.size && opts.offlineInvalid !== false) {
+    const key = channel.key || 'meituan';
+    const ids = Array.from(unavailableIds).map(ext => `${key}_${idPrefix}_${ext}`.slice(0, 80));
+    for (let i = 0; i < ids.length; i += 300) {
+      if (i > 0 && writePauseMs > 0) await delay(writePauseMs);
+      const batch = ids.slice(i, i + 300);
+      const nowOff = Date.now();
+      try {
+        if (typeof ctx.store.bulkUpsert === 'function') {
+          const r = await ctx.store.bulkUpsert('products', batch.map(id => ({
+            id,
+            patch: { status: 'offline', offlineReason: 'upstream_unavailable', offlineAt: nowOff, updatedAt: nowOff }
+          })), { skipExisting: (ex) => ex.status !== 'active' || ex.manual === true, lockExisting: false });
+          offlineInvalid += Number(r.upserted) || 0;
+        } else {
+          await ctx.store.transaction(async (tx) => {
+            for (const id of batch) {
+              const cur = await tx.get('products', id);
+              if (cur && cur.status === 'active' && !cur.manual) {
+                await tx.update('products', id, { status: 'offline', offlineReason: 'upstream_unavailable', offlineAt: nowOff, updatedAt: nowOff }, { expectedVersion: cur._v });
+                offlineInvalid += 1;
+              }
+            }
+          });
+        }
+      } catch (e) {
+        errors.push(`下架失效商品: ${e && e.message ? e.message : String(e)}`);
+      }
+    }
+  }
+  console.log(`[cityCatalog] ${city.name} synced feeds=${okFeeds}/${feeds.length} pages=${pages} fetched=${fetched} upserted=${upserted} offlineInvalid=${offlineInvalid} errors=${errors.length} elapsed=${Date.now() - startedAt}ms`);
+  let count = 0;
+  try {
+    const q = await ctx.store.query('products', { where: { city: city.name, status: 'active' }, limit: 1, offset: 0, forceIndex: 'idx_products_status_city_sort' });
+    count = Number(q.total) || 0;
+  } catch (e) { count = 0; }
+  const now = Date.now();
+  const prev = await ctx.store.get('city_catalogs', city.name).catch(() => null);
+  // 至少 70% 供给成功才认为本轮全量同步完成，避免被限流时把残缺目录标记为已完成
+  const complete = okFeeds > 0 && okFeeds >= Math.ceil(feeds.length * 0.7);
+  const record = {
+    city: city.name, cityId: city.cityId, province: city.province,
+    count, fetched, upserted, okFeeds, feeds: feeds.length,
+    // 只有使用完整同城供给同步成功后才标记为当前目录版本，轻量预热 / 单品类补同步不覆盖
+    richVersion: (usingDefaultFeeds && complete) ? CATALOG_VERSION : ((prev && prev.richVersion) || 0),
+    errors: errors.slice(0, 5),
+    syncedAt: okFeeds > 0 ? now : (prev && prev.syncedAt) || 0,
+    failedAt: complete ? 0 : now,
+    updatedAt: now
+  };
+  try {
+    if (prev) await ctx.store.update('city_catalogs', city.name, record, { expectedVersion: prev._v });
+    else await ctx.store.insert('city_catalogs', city.name, { id: city.name, ...record, createdAt: now });
+  } catch (e) { /* 记录失败不影响已同步商品 */ }
+  // 目录缓存按短 TTL + SWR 自动刷新，这里不再清空整个 catalog: 前缀，避免同步期间所有缓存同时失效
+  return { city: city.name, cityId: city.cityId, ok: okFeeds > 0, count, fetched, upserted, offlineInvalid, okFeeds, errors };
+}
+
+async function ensureCitySynced(ctx, cityInput, opts = {}) {
+  const city = findCity(cityInput);
+  if (!city) return { city: normalizeCityInput(cityInput), found: false, synced: false };
+  if (ctx.config && ctx.config.liveChannelCalls === false) {
+    return { city: city.name, found: true, synced: false, reason: 'live_disabled' };
+  }
+  const ttl = Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : SYNC_TTL_MS;
+  let rec = null;
+  try { rec = await ctx.store.get('city_catalogs', city.name); } catch (e) { rec = null; }
+  if (!opts.force) {
+    const richOk = !!(rec && (Number(rec.richVersion) || 0) >= CATALOG_VERSION);
+    if (richOk && rec.syncedAt && Date.now() - rec.syncedAt < ttl) {
+      return { city: city.name, found: true, synced: false, cached: true, count: Number(rec.count) || 0 };
+    }
+    if (rec && rec.failedAt && Date.now() - rec.failedAt < RETRY_COOLDOWN_MS) {
+      return { city: city.name, found: true, synced: false, cooling: true, count: Number(rec.count) || 0 };
+    }
+  }
+  if (inflight.has(city.name)) return inflight.get(city.name);
+  const p = (async () => {
+    await acquireCity();
+    try { return await syncCityCatalog(ctx, city, opts); }
+    finally { releaseCity(); }
+  })().catch(e => ({ city: city.name, cityId: city.cityId, ok: false, count: 0, error: e && e.message ? e.message : String(e) }))
+    .finally(() => { inflight.delete(city.name); });
+  inflight.set(city.name, p);
+  return p;
+}
+
+/* ---------- 美团实时同城搜索：按关键词/店名检索当前城市全部可售套餐 ---------- */
+const LIVE_SEARCH_TTL_MS = 20 * 60 * 1000;
+const LIVE_SEARCH_CONCURRENCY = 2;
+const liveSearchCache = new Map();
+const liveSearchInflight = new Map();
+let runningSearches = 0;
+const searchWaiters = [];
+function acquireSearch() {
+  if (runningSearches < LIVE_SEARCH_CONCURRENCY) { runningSearches += 1; return Promise.resolve(); }
+  return new Promise(resolve => searchWaiters.push(() => { runningSearches += 1; resolve(); }));
+}
+function releaseSearch() {
+  runningSearches = Math.max(0, runningSearches - 1);
+  const next = searchWaiters.shift();
+  if (next) next();
+}
+
+/**
+ * 用户搜索任意店名/品类/外卖关键词时，实时调用美团同城搜索并落库，保证“美团有的套餐都能搜到”。
+ * - 按城市 + 关键词缓存 20 分钟，同关键词并发请求复用同一次检索
+ * - 到店搜索不带 bizLine，一次覆盖到餐/到综（并可能混有到家商品）
+ * - 外卖场景/通用搜索补充到家搜索，按离用户最近排序
+ */
+async function searchCityLive(ctx, cityInput, keyword, opts = {}) {
+  const kw = String(keyword || '').trim().slice(0, 40);
+  // 至少 2 个字符，或单个汉字（如「面」「茶」）也实时检索
+  if (!kw || (kw.length < 2 && !/^[\u4e00-\u9fa5]$/.test(kw))) return { searched: false, reason: 'keyword_too_short' };
+  const city = cityInput && typeof cityInput === 'object' ? cityInput : findCity(cityInput || '');
+  if (!city) return { searched: false, reason: 'city_not_found' };
+  if (ctx.config && ctx.config.liveChannelCalls === false) return { searched: false, reason: 'live_disabled' };
+  const scene = String(opts.scene || '');
+  const sceneTag = ['groupbuy', 'waimai', 'instant', 'hotel', 'ticket'].includes(scene) ? scene : 'all';
+  const cacheKey = `${city.name}|${sceneTag}|${kw}`;
+  const now = Date.now();
+  const hit = liveSearchCache.get(cacheKey);
+  if (hit && now - hit.at < LIVE_SEARCH_TTL_MS && !opts.force) {
+    return { searched: false, cached: true, ok: hit.ok, count: hit.count };
+  }
+  if (liveSearchInflight.has(cacheKey)) return liveSearchInflight.get(cacheKey);
+  const task = (async () => {
+    await acquireSearch();
+    try {
+      const channel = await ctx.store.get('channels', 'meituan');
+      if (!channel || channel.status !== 'connected') return { searched: false, reason: 'channel_not_connected' };
+      const latRaw = Number(opts.lat); const lngRaw = Number(opts.lng);
+      const hasUserCoords = Number.isFinite(latRaw) && latRaw !== 0 && Number.isFinite(lngRaw) && lngRaw !== 0;
+      const lat = hasUserCoords ? latRaw : city.lat;
+      const lng = hasUserCoords ? lngRaw : city.lng;
+      const base = {
+        city: city.name,
+        cityId: city.cityId,
+        latitude: Math.round(lat * 1000000),
+        longitude: Math.round(lng * 1000000),
+        idPrefix: cityIdPrefix(city.name),
+        deferWrites: true,
+        timeoutMs: 9000
+      };
+      let feeds = [];
+      if (scene === 'waimai' || scene === 'instant') {
+        feeds = [{ platform: 1, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
+      } else if (scene === 'hotel') {
+        feeds = [{ platform: 2, bizLine: 3, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
+      } else if (scene === 'ticket') {
+        feeds = [{ platform: 2, bizLine: 4, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
+      } else if (scene === 'groupbuy') {
+        feeds = [{ platform: 2, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
+      } else {
+        feeds = [
+          { platform: 2, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE },
+          { platform: 1, searchText: kw, sortField: 6, maxPages: 2, pageSize: SEARCH_PAGE_SIZE }
+        ];
+      }
+      const queue = feeds.slice();
+      const pending = new Map();
+      const errors = [];
+      let ok = 0; let fetched = 0;
+      const workers = Array.from({ length: Math.min(LIVE_SEARCH_CONCURRENCY, queue.length) }, async () => {
+        while (queue.length) {
+          const feed = queue.shift();
+          let lastErr = null;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const r = await channelSync.syncChannelProducts(ctx, channel, { ...base, ...feed });
+              ok += 1;
+              fetched += Number(r.fetched) || 0;
+              for (const item of (r.pendingWrites || [])) pending.set(item.id, item);
+              lastErr = null;
+              break;
+            } catch (e) {
+              lastErr = e;
+              if (attempt < 1 && /频繁|rate|超时|timeout|稍后|fetch failed|network|ECONN|socket/i.test(String(e && e.message))) {
+                await new Promise(r => setTimeout(r, 700));
+                continue;
+              }
+              break;
+            }
+          }
+          if (lastErr) errors.push((lastErr && lastErr.message) || String(lastErr));
+        }
+      });
+      await Promise.all(workers);
+      let upserted = 0;
+      if (pending.size > 0) {
+        try {
+          const applied = await channelSync.applyProductWrites(ctx, Array.from(pending.values()), 300, { pauseMs: 0 });
+          upserted = Number(applied.upserted) || 0;
+        } catch (e) { errors.push((e && e.message) || String(e)); }
+        /* 目录缓存按短 TTL + SWR 自动刷新，实时检索落库后不再清空 catalog: 前缀 */
+      }
+      if (ok > 0) {
+        if (liveSearchCache.size > 300) liveSearchCache.clear();
+        liveSearchCache.set(cacheKey, { at: Date.now(), ok: true, count: upserted });
+        return { searched: true, ok: true, city: city.name, keyword: kw, count: pending.size, upserted, fetched, errors: errors.slice(0, 3) };
+      }
+      return { searched: true, ok: false, city: city.name, keyword: kw, count: 0, errors: errors.slice(0, 3) };
+    } finally {
+      releaseSearch();
+    }
+  })().catch(e => ({ searched: false, error: (e && e.message) || String(e) }))
+    .finally(() => liveSearchInflight.delete(cacheKey));
+  liveSearchInflight.set(cacheKey, task);
+  return task;
+}
+
+/* ---------- 全城后台预热（可断点续跑：已同步城市按 TTL 跳过） ---------- */
+const WARM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const WARM_PRIORITY = ['北京市', '上海市', '广州市', '深圳市', '杭州市', '成都市', '重庆市', '武汉市', '西安市', '南京市', '天津市', '苏州市', '长沙市', '郑州市', '东莞市', '青岛市', '宁波市', '佛山市', '合肥市', '厦门市', '济南市', '大连市', '沈阳市', '昆明市', '福州市'];
+const warmState = { running: false, startedAt: 0, finishedAt: 0, total: 0, done: 0, ok: 0, failed: 0, current: '', lastError: '', mode: 'warm' };
+let warmAbort = false;
+
+function warmupStatus() { return { ...warmState }; }
+function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+async function runWarmupPass(ctx, opts = {}) {
+  const isDeep = !!opts.deep;
+  const feeds = Array.isArray(opts.feeds) && opts.feeds.length ? opts.feeds : (isDeep ? CITY_DEEP_FEEDS : CITY_WARM_FEEDS);
+  const warmTtlMs = Number(opts.warmTtlMs) > 0 ? Number(opts.warmTtlMs) : (isDeep ? SYNC_TTL_MS : WARM_TTL_MS);
+  const only = String(opts.city || '').trim();
+  const priorityOnly = !!opts.priorityOnly;
+  const maxCities = Number(opts.maxCities) > 0 ? Number(opts.maxCities) : 0;
+  const targets = [];
+  for (const name of CITY_KEYS) {
+    const city = findCity(name);
+    if (!city) continue;
+    if (only && city.name !== only && city.short !== only) continue;
+    if (priorityOnly && WARM_PRIORITY.indexOf(city.name) < 0) continue;
+    let rec = null;
+    try { rec = await ctx.store.get('city_catalogs', city.name); } catch (e) { rec = null; }
+    if (!opts.force && rec && rec.syncedAt && Date.now() - rec.syncedAt < warmTtlMs && Number(rec.count) > 0) {
+      // 深度预热要求目录版本达标；轻量预热只看 TTL
+      if (!isDeep || (Number(rec.richVersion) || 0) >= CATALOG_VERSION) continue;
+    }
+    targets.push(city);
+  }
+  targets.sort((a, b) => {
+    const ia = WARM_PRIORITY.indexOf(a.name);
+    const ib = WARM_PRIORITY.indexOf(b.name);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+  });
+  if (maxCities > 0 && targets.length > maxCities) targets.length = maxCities;
+  warmState.total = targets.length;
+  warmState.done = 0;
+  warmState.ok = 0;
+  warmState.failed = 0;
+  warmState.current = '';
+  let consecutiveFail = 0;
+  try {
+    for (const city of targets) {
+      if (warmAbort) break;
+      warmState.current = city.name;
+      let res = null;
+      try {
+        res = await ensureCitySynced(ctx, city.name, { force: true, feeds, timeoutMs: opts.timeoutMs, fetchImpl: opts.fetchImpl });
+      } catch (e) {
+        res = { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+      warmState.done += 1;
+      if (res && res.ok) {
+        warmState.ok += 1;
+        consecutiveFail = 0;
+      } else {
+        warmState.failed += 1;
+        consecutiveFail += 1;
+        warmState.lastError = `${city.name}：${(res && (res.error || (res.errors && res.errors[0]))) || '同步失败'}`;
+      }
+      // 连续失败视为上游限流/异常：暂停本轮，已完成进度保留，稍后可续跑
+      if (consecutiveFail >= 6) {
+        warmState.lastError = `连续 ${consecutiveFail} 个城市同步失败，已暂停本轮（${warmState.lastError}）`;
+        break;
+      }
+      if (opts.delayMs !== 0) await delay(Number(opts.delayMs) > 0 ? Number(opts.delayMs) : 500);
+    }
+  } finally {
+    warmState.running = false;
+    warmState.finishedAt = Date.now();
+    warmState.current = '';
+  }
+  return warmupStatus();
+}
+
+function startWarmup(ctx, opts = {}) {
+  if (warmState.running) return warmupStatus();
+  if (!ctx || !ctx.store) return warmupStatus();
+  if (ctx.config && ctx.config.liveChannelCalls === false) {
+    warmState.lastError = '实时渠道调用已关闭，未启动预热';
+    return warmupStatus();
+  }
+  warmAbort = false;
+  warmState.running = true;
+  warmState.startedAt = Date.now();
+  warmState.finishedAt = 0;
+  warmState.lastError = '';
+  warmState.mode = opts.deep ? 'deep' : 'warm';
+  const runOpts = { ...opts, deep: !!opts.deep, feeds: opts.deep ? CITY_DEEP_FEEDS : (Array.isArray(opts.feeds) && opts.feeds.length ? opts.feeds : CITY_WARM_FEEDS) };
+  runWarmupPass(ctx, runOpts).catch(e => {
+    warmState.running = false;
+    warmState.finishedAt = Date.now();
+    warmState.lastError = e && e.message ? e.message : String(e);
+  });
+  return warmupStatus();
+}
+
+function stopWarmup() {
+  warmAbort = true;
+  return warmupStatus();
+}
+
+/**
+ * 关键词检索索引预热：按城市把 idx_products_kw_city 的索引页读进 InnoDB 缓冲池，
+ * 避免服务重启/冷启动后每个城市的第一次搜索都要冷盘扫描整段索引（小内存云盘上可达十几秒）。
+ */
+async function prewarmSearchIndex(ctx, opts = {}) {
+  const list = Array.isArray(opts.cities) && opts.cities.length ? opts.cities : WARM_PRIORITY;
+  const startedAt = Date.now();
+  let warmed = 0;
+  for (const name of list) {
+    const city = findCity(name);
+    if (!city) continue;
+    try {
+      const rec = await ctx.store.get('city_catalogs', city.name).catch(() => null);
+      if (!rec || (Number(rec.richVersion) || 0) < CATALOG_VERSION) continue;
+      await ctx.store.query('products', {
+        where: { status: 'active', city: city.name, catalogScope: 'city' },
+        search: { keyword: 'zzzzzz', fields: ['title', 'spec', 'brand', 'platform', 'category'] },
+        likeSearch: true,
+        forceIndex: 'idx_products_kw_city',
+        orderBy: 'sortWeight', orderDir: 'desc',
+        limit: 1, offset: 0, skipCount: true
+      });
+      warmed += 1;
+      await delay(200);
+    } catch (e) { /* 预热失败不影响业务 */ }
+  }
+  console.log(`[cityCatalog] search index prewarmed cities=${warmed} elapsed=${Date.now() - startedAt}ms`);
+  return { warmed };
+}
+
+module.exports = {
+  CITY_FEEDS, CITY_WARM_FEEDS, CITY_DEEP_FEEDS, MAX_DISTANCE_BY_SCENE, SYNC_TTL_MS, CATALOG_VERSION,
+  normalizeCityInput, findCity, isSupportedCity, nearbyCities, buildSupplementFeeds, cityIdPrefix,
+  syncCityCatalog, ensureCitySynced, searchCityLive,
+  warmupStatus, startWarmup, stopWarmup, prewarmSearchIndex
+};

@@ -1,0 +1,7 @@
+{
+  "enablePullDownRefresh": true,
+  "onReachBottomDistance": 120,
+  "usingComponents": {
+    "ec-reco": "/components/ec-reco/ec-reco"
+  }
+}

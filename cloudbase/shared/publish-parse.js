@@ -426,7 +426,7 @@ function ifaceOf(s) {
 /** 型号后面紧跟的 3-4 位系列号：300I 3010 里的 3010，必须出现在候选型号里 */
 function strictModelNums(s) {
   const out = []
-  const re = /(?:[a-z]{1,6}\d{1,5}[a-z]{0,3}|\d{3,4}[a-z]{1,3})\s+(\d{3,4})(?![0-9a-z])(?!\s*(?:台|张|片|套|个|卡))/gi
+  const re = /(?:[a-z]{1,6}\d{1,5}[a-z]{0,3}|\d{3,4}[a-z]{1,3})\s+(\d{3,4})(?![0-9a-z])(?!\s*(?:台|张|片|套|个|卡|条|根|块|颗|组))/gi
   let m
   while ((m = re.exec(s))) out.push(m[1])
   return out
@@ -476,10 +476,17 @@ const MEM_CAP_RE = /^(4|8|16|24|32|48|64|96|128|192|256|384|512)g$/
 
 /** 原文提到的内存品牌；sk / skhynix 归到海力士 */
 function memBrandOf(hay) {
-  if (hay.indexOf('海力士') > -1 || /(?:^|[^a-z])sk(?:hynix)?(?:[^a-z]|$)/.test(hay)) return '海力士'
+  /* 先认写全的品牌：「三星sk64G」这种既写品牌又带 sk 的，以明写的品牌为准，
+     只有整行没有品牌名时，才把 sk 简写当海力士 */
+  if (hay.indexOf('海力士') > -1) return '海力士'
   const alias = MEM_BRAND_ALIAS.find((a) => hay.indexOf(a[0]) > -1)
   if (alias) return alias[1]
-  return MEM_BRANDS.find((b) => hay.indexOf(M.normSearch(b)) > -1) || ''
+  const named = MEM_BRANDS.find((b) => hay.indexOf(M.normSearch(b)) > -1)
+  if (named) return named
+  /* normSearch 会去掉空格，SKHYNIX 后面直接跟料号（SKHYNIXHMCGM4MHBRB），
+     所以不能要求 skhynix 后面是非字母 */
+  if (/skhynix|(?:^|[^a-z])sk(?![a-z])/.test(hay)) return '海力士'
+  return ''
 }
 
 /** 频率推 DDR 代数：4800 及以上是 DDR5，其余按 DDR4；型号库没有的档位靠它兜底 */
@@ -715,6 +722,10 @@ function pickDevice(text, index) {
     if (bridgeOnly && it.cat !== '服务器配件') return
     /* 容量写明且不一致：不同规格，直接排除（80G 不能命中 40G） */
     if (cap && it.cap && cap !== it.cap) return
+    /* 原文写了内存品牌（三星 / 海力士 / 镁光…）：先按品牌收敛。
+       否则 SKHYNIX HMCGM4MHBRB 这类料号行的型号核心只剩 ddr5，
+       会走通用分支落到型号库里排在前面的品牌（三星），品牌被读错 */
+    if (mem.hint && mem.brand && !white && it.cat === '内存条' && it.brand !== mem.brand) return
     const brand = M.normSearch(it.brand)
     let score = 0
     /* 极短型号（P5 / T4 / S60）必须独立成段：P5 不能命中 960GBP5530 里的「P5530」 */

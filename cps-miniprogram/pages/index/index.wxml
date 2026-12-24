@@ -1,0 +1,134 @@
+<view class="page with-tab home-page">
+  <view class="home-hero">
+    <view class="hero-notice">{{notice}}</view>
+    <view class="hh-top">
+      <view class="loc" bindtap="pickCity">
+        <icon name="mapPin" color="white" size="{{26}}" />
+        <text class="loc-city">{{city}}</text>
+        <view class="loc-arrow"><icon name="chev" color="white" size="{{22}}" /></view>
+        <view class="status-pill status-link" catchtap="goPromoter">
+          <text>{{stateText}}</text>
+          <icon name="chev" color="white" size="{{18}}" />
+        </view>
+      </view>
+      <view class="hero-right">
+        <view class="hero-msg" catchtap="goNotifications">
+          <icon name="megaphone" color="white" size="{{26}}" />
+          <text class="msg-badge" wx:if="{{unreadCount > 0}}">{{unreadCount > 99 ? '99+' : unreadCount}}</text>
+        </view>
+        <view class="hero-user" bindtap="tapUser">
+          <image wx:if="{{userAvatar}}" class="hu-avatar" src="{{userAvatar}}" mode="aspectFill" />
+          <icon wx:else name="user" color="white" size="{{26}}" />
+          <text>{{loggedIn ? (userNick || '微信用户') : '登录 / 我的'}}</text>
+        </view>
+      </view>
+    </view>
+    <view class="home-search" bindtap="goSearch">
+      <icon name="search" color="muted" size="{{30}}" />
+      <text class="hs-text">{{isEmployee ? '搜团购 / 外卖 / 电商：商品 / 品牌，例如 火锅、咖啡' : '搜团购 / 外卖 / 电商：商品 / 品牌，例如 火锅、咖啡'}}</text>
+      <text class="hs-btn">搜索</text>
+    </view>
+  </view>
+
+  <view class="home-body">
+    <view wx:if="{{offline}}" class="tip orange" style="margin-bottom:16rpx">
+      <icon name="info" color="brand" size="{{26}}" />
+      <text>当前网络不可用{{offlineReason ? '（' + offlineReason + '）' : ''}}，已展示本地示例商品；联网后可下拉刷新真实优惠。</text>
+    </view>
+
+    <view class="scene-grid">
+      <view class="scene" wx:for="{{scenes}}" wx:key="key" data-key="{{item.key}}" bindtap="goScene">
+        <view class="sc-ic" style="background:{{item.color}}">
+          <image wx:if="{{item.image}}" class="sc-ic-img" src="{{item.image}}" mode="aspectFill" />
+          <icon wx:else name="{{item.icon}}" color="{{item.iconColor}}" size="{{34}}" />
+        </view>
+        <text class="scene-name">{{item.name}}</text>
+      </view>
+    </view>
+
+    <view class="benefit-entry" bindtap="goBenefits">
+      <view class="be-l">
+        <view class="be-title"><icon name="gift" color="white" size="{{28}}" /> 高返福利专区</view>
+        <view class="be-sub">霸王餐 · 试吃官 · 免单卡 · 新客礼 · 打车/酒店高返</view>
+      </view>
+      <view class="be-btn">去看看 ›</view>
+    </view>
+
+    <view class="load-progress" wx:if="{{loading}}">
+      <view class="lp-track"><view class="lp-fill"></view></view>
+      <text class="lp-text">{{loadingText || '正在加载当前城市优惠…'}}</text>
+    </view>
+    <block wx:else>
+      <!-- 直接展示商品分组：每次只展示一家平台内容，分组内按点击习惯优先排序 -->
+      <view class="home-group" wx:for="{{groups}}" wx:for-item="grp" wx:key="key">
+        <view class="home-group-head">
+          <view class="hgh-l">
+            <text class="hgh-name">{{grp.name}}</text>
+            <text class="hgh-count">{{grp.total}} 个可选</text>
+          </view>
+          <text class="hgh-more" wx:if="{{grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" catchtap="tapGroupMore">{{grp.brandMode ? '查看更多 ›' : '查看全部 ›'}}</text>
+        </view>
+        <!-- 大牌推荐：一个品牌一个合集窗口，点进去只展示该品牌全国连锁通用券 -->
+        <view class="brand-tip" wx:if="{{grp.brandMode}}">{{isEmployee ? '全国连锁通用券 · 到手价低于直接购买' : '全国连锁通用券 · 到手价低于直接购买 · 下单再返金豆'}}</view>
+        <view class="brand-grid" wx:if="{{grp.brandMode}}">
+          <view class="brand-win" wx:for="{{grp.brands}}" wx:for-item="b" wx:key="name" data-brand="{{b.name}}" bindtap="openBrand">
+            <view class="bw-logo">
+              <image class="bw-img bw-logo-img" src="{{b.logo}}" mode="aspectFit" lazy-load="{{true}}" />
+            </view>
+            <view class="bw-name">{{b.name}}</view>
+            <view class="bw-deal" wx:if="{{b.dealLabel}}">{{b.dealLabel}}</view>
+            <view class="bw-count">{{b.count}} 个套餐券</view>
+            <view class="bw-beans" wx:if="{{b.beansText}}">{{b.beansText}}</view>
+          </view>
+        </view>
+        <view class="home-grid" wx:else>
+          <view class="hg-card" wx:for="{{grp.items}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
+            <view class="hg-pic" style="background:{{item.bg}}">
+              <image wx:if="{{item.imageUrl}}" class="hg-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+              <text wx:else class="hg-emoji">{{item.emoji}}</text>
+              <text class="hg-saved" wx:if="{{item.saved}}">券 ¥{{item.saved}}</text>
+            </view>
+            <view class="hg-info">
+              <view class="hg-store" wx:if="{{item.storeName}}">{{item.storeName}}</view>
+              <view class="hg-title">{{item.title}}</view>
+              <view class="hg-spec" wx:if="{{item.metaText}}">{{item.metaText}}</view>
+              <view class="bean-line" wx:if="{{item.beansText || item.afterText}}">
+                <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+                <text class="bean-after" wx:if="{{item.afterText}}">{{item.afterText}}</text>
+              </view>
+              <view class="hg-bottom">
+                <view class="hg-price"><text class="rmb">¥</text>{{item.price}}</view>
+                <text class="hg-ori" wx:if="{{item.hasSave}}">¥{{item.origPrice}}</text>
+              </view>
+            </view>
+          </view>
+        </view>
+      </view>
+      <view wx:if="{{!groups.length}}" class="empty">
+        <view class="empty-ic"><icon name="store" color="muted" size="{{44}}" /></view>
+        <b class="empty-title">暂无商品</b>
+        <span class="empty-desc">下拉刷新后再试试</span>
+      </view>
+      <ec-reco wx:if="{{groups.length}}" id="ecReco" page-key="home" />
+    </block>
+  </view>
+
+  <!-- 获取微信头像昵称：用官方 chooseAvatar / nickname 能力拉取并保存 -->
+  <view class="profile-mask" wx:if="{{showProfile}}" catchtouchmove="noop">
+    <view class="profile-sheet">
+      <view class="ps-title">完善微信头像和昵称</view>
+      <view class="ps-sub">选择微信头像并点击昵称输入框带出微信昵称，保存后用于首页、订单和推客中心展示</view>
+      <button class="ps-avatar-btn" open-type="chooseAvatar" bindchooseavatar="onChooseAvatar">
+        <image wx:if="{{profileAvatar}}" class="ps-avatar" src="{{profileAvatar}}" mode="aspectFill" />
+        <view wx:else class="ps-avatar ps-avatar-ph">点击选择微信头像</view>
+      </button>
+      <input class="ps-nick" type="nickname" placeholder="点击这里获取微信昵称" value="{{profileNick}}" bindinput="onProfileNickInput" bindblur="onProfileNickInput" maxlength="20" />
+      <view class="ps-actions">
+        <button class="btn soft" bindtap="skipProfile">暂不设置</button>
+        <button class="btn orange" loading="{{profileSaving}}" bindtap="saveProfile">保存并使用</button>
+      </view>
+    </view>
+  </view>
+
+  <tabbar active="home"></tabbar>
+</view>

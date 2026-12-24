@@ -1,0 +1,123 @@
+<view class="page">
+  <view class="container">
+    <view class="loading" wx:if="{{loading}}">正在加载申请信息…</view>
+
+    <view class="empty" wx:elif="{{error}}">
+      <view class="empty-ic"><icon name="info" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">加载失败</b>
+      <span class="empty-desc">{{error}}</span>
+      <button class="btn" bindtap="retry">重新加载</button>
+    </view>
+
+    <view class="empty" wx:elif="{{isEmployee}}">
+      <view class="empty-ic"><icon name="user" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">员工账号不支持角色申请</b>
+      <span class="empty-desc">员工账号的消费与拓展贡献由所属组织统一结算</span>
+    </view>
+
+    <!-- 团长申请 -->
+    <block wx:elif="{{!isRegion}}">
+      <view class="card" wx:if="{{leader}}">
+        <view class="ap-top">
+          <view>
+            <b style="font-size:29rpx">{{leader.name}}</b>
+            <view class="small muted">有效期 {{leader.periodDays}} 天 · 仅一层分佣</view>
+          </view>
+          <view class="ap-price">
+            <b class="orange">¥{{leader.promoPriceYuan ? leader.promoPriceYuan : leader.priceYuan}}</b>
+            <span wx:if="{{leader.promoPriceYuan}}" class="ap-ori">¥{{leader.priceYuan}}</span>
+          </view>
+        </view>
+        <view class="kv" wx:for="{{leader.rows}}" wx:key="k">
+          <text class="kv-k">{{item.k}}</text>
+          <text class="kv-v {{item.ok ? 'green' : 'orange'}}">{{item.ok ? '✓ ' : ''}}{{item.v}}</text>
+        </view>
+        <view class="tip orange" wx:if="{{leader.gaps.length}}" style="margin-top:12rpx">
+          <icon name="info" color="brand" size="{{26}}" />
+          <text>{{leader.gaps[0]}}</text>
+        </view>
+      </view>
+      <view class="card" wx:else><text class="small muted">团长方案尚未配置，请联系平台运营</text></view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>联系方式</b><text class="small muted">（方便平台审核与联系，至少填一项）</text></view>
+        <input class="input" type="number" maxlength="11" placeholder="联系电话（11位手机号）" value="{{contactPhone}}" bindinput="onContactPhoneInput" />
+        <input class="input" maxlength="40" placeholder="微信号（选填，方便平台加微信联系）" value="{{contactWechat}}" bindinput="onContactWechatInput" style="margin-top:12rpx" />
+      </view>
+
+      <view class="tip" style="margin-bottom:19rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>申请流程：提交申请 → 平台资质审核 → 按付款说明付款并上传凭证 → 平台确认收款后开通团长身份并设置有效期。</text>
+      </view>
+
+      <button class="btn block" bindtap="submit" loading="{{submitting}}" disabled="{{submitting || !leader || !leader.eligible}}">{{submitting ? '正在提交…' : '提交团长申请'}}</button>
+      <view class="small muted" style="text-align:center;margin-top:14rpx" bindtap="goIntro">查看角色体系与权益说明 ›</view>
+    </block>
+
+    <!-- 区域代理申请 -->
+    <block wx:else>
+      <view class="sec-head" style="margin-top:0"><b>选择城市等级</b></view>
+      <view class="pill-row">
+        <view class="pill {{currentLevel && currentLevel.cityLevel === item.cityLevel ? 'active' : ''}}" wx:for="{{levels}}" wx:key="cityLevel" data-key="{{item.cityLevel}}" bindtap="pickLevel">{{item.cityLevelLabel}} · ¥{{item.priceYuan}}</view>
+      </view>
+      <view class="card" wx:if="{{currentLevel}}">
+        <view class="ap-top">
+          <view>
+            <b style="font-size:28rpx">{{currentLevel.name || (currentLevel.cityLevelLabel + '城市')}}</b>
+            <view class="small muted">同城仅授权一家 · 有效期 365 天</view>
+          </view>
+          <view class="ap-price"><b class="orange">¥{{currentLevel.priceYuan}}</b><span class="small muted">/ 年</span></view>
+        </view>
+        <view class="kv"><text class="kv-k">年度考核（{{currentLevel.cityLevelLabel}}标准）</text><text class="kv-v">年度有效业绩 ≥ ¥{{currentLevel.targetYuan}} 且年度有效订单 ≥ {{currentLevel.minOrders}} 单，且无违规、无欠款</text></view>
+        <view class="kv"><text class="kv-k">城市运营职责</text><text class="kv-v">建立并运营本市推客群，分享推广经验，协助团长和推客成长</text></view>
+        <view class="kv"><text class="kv-k">达标次年续费</text><text class="kv-v green">¥{{currentLevel.renewalYuan}}（{{currentLevel.discountText}}）</text></view>
+        <view class="kv"><text class="kv-k">申请资格</text><text class="kv-v">不设开通推客天数与推客等级门槛，缴费即可申请</text></view>
+      </view>
+
+      <view class="sec-head"><b>选择服务城市</b></view>
+      <view class="card">
+        <input class="input" placeholder="输入城市名搜索" value="{{cityKeyword}}" bindinput="onCityInput" />
+        <view class="city-tabs">
+          <text class="badge {{activeLevel === item.key ? 'orange' : ''}}" wx:for="{{levelTabs}}" wx:key="key" data-key="{{item.key}}" bindtap="setTab">{{item.label}}</text>
+        </view>
+        <view class="city-empty" wx:if="{{!citiesLoading && !cities.length}}">未找到匹配城市</view>
+        <view class="city-list">
+          <view class="city-item {{selectedCity === item.name ? 'cur' : ''}} {{item.hasAgent ? 'disabled' : ''}}" wx:for="{{cities}}" wx:key="key" data-name="{{item.name}}" data-blocked="{{item.hasAgent}}" bindtap="selectCity">
+            <view>
+              <b>{{item.name}}</b>
+              <text class="small muted"> · {{item.province}} · {{item.cityLevelLabel}}</text>
+            </view>
+            <text class="small {{item.hasAgent ? 'muted' : 'orange'}}">{{item.hasAgent ? '已授权' : (selectedCity === item.name ? '已选择' : '可申请')}}</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="card" wx:if="{{selectedCity && selectedPlan}}">
+        <view class="kv"><text class="kv-k">服务城市</text><text class="kv-v">{{selectedCity}}（{{selectedPlan.cityLevelLabel}}）</text></view>
+        <view class="kv"><text class="kv-k">代理费用</text><text class="kv-v orange">¥{{selectedPlan.priceYuan}} / 年</text></view>
+        <view class="kv"><text class="kv-k">年度考核（{{selectedPlan.cityLevelLabel}}标准）</text><text class="kv-v">年度有效业绩 ≥ ¥{{selectedPlan.targetYuan}} 且年度有效订单 ≥ {{selectedPlan.minOrders}} 单，且无违规、无欠款</text></view>
+        <view class="kv"><text class="kv-k">城市运营职责</text><text class="kv-v">建立并运营本市推客群，分享推广经验，协助团长和推客成长</text></view>
+        <view class="kv"><text class="kv-k">达标次年续费</text><text class="kv-v green">¥{{selectedPlan.renewalYuan}}（{{selectedPlan.discountText}}）</text></view>
+      </view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>联系方式</b><text class="small muted">（方便平台审核与联系，至少填一项）</text></view>
+        <input class="input" type="number" maxlength="11" placeholder="联系电话（11位手机号）" value="{{contactPhone}}" bindinput="onContactPhoneInput" />
+        <input class="input" maxlength="40" placeholder="微信号（选填，方便平台加微信联系）" value="{{contactWechat}}" bindinput="onContactWechatInput" style="margin-top:12rpx" />
+      </view>
+
+      <view class="tip" style="margin-bottom:19rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>区域代理津贴来源：以用户返利为基准，授权城市内本地生活有效订单按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算，约为用户返利的 10%～18%；代理本人购买或分享不发放，代理兼团长时同一订单只发区域代理津贴。</text>
+      </view>
+
+      <view class="tip" style="margin-bottom:19rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>申请流程：提交申请 → 平台审核资质与城市可授权状态 → 付款并上传凭证 → 平台确认收款后开通城市代理与合作伙伴账号。到期未续费将释放城市。</text>
+      </view>
+
+      <button class="btn block" bindtap="submit" loading="{{submitting}}" disabled="{{submitting || !selectedCity}}">{{submitting ? '正在提交…' : '提交区域代理申请'}}</button>
+      <view class="small muted" style="text-align:center;margin-top:14rpx" bindtap="goIntro">查看角色体系与权益说明 ›</view>
+    </block>
+  </view>
+</view>

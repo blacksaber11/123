@@ -1,0 +1,16 @@
+/* 搜索页使用 app.wxss 公共类 */
+.tab-row { display: flex; align-items: center; margin: 4rpx 0 16rpx; background: #fff; border-radius: 20rpx; border: 1rpx solid #EEF1F5; padding: 0 8rpx; }
+.tab-item { flex: 1; position: relative; text-align: center; font-size: 27rpx; color: #6B7380; padding: 18rpx 0 20rpx; }
+.tab-item.on { color: #191D26; font-weight: 700; }
+.tab-item.on::after { content: ''; position: absolute; left: 50%; bottom: 8rpx; transform: translateX(-50%); width: 44rpx; height: 6rpx; border-radius: 3rpx; background: #FF5A1F; }
+.hist-wrap { margin: 6rpx 0 18rpx; padding: 20rpx 22rpx 8rpx; background: #fff; border-radius: 20rpx; border: 1rpx solid #EEF1F5; }
+.hist-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14rpx; }
+.hist-title { font-size: 26rpx; font-weight: 700; color: #191D26; }
+.hist-clear { font-size: 22rpx; color: #8A93A0; padding: 4rpx 4rpx 4rpx 16rpx; }
+.hist-list { display: flex; flex-wrap: wrap; gap: 13rpx; }
+.hist-tag { max-width: 100%; height: 52rpx; line-height: 52rpx; padding: 0 22rpx; border-radius: 26rpx; background: #F6F7FA; color: #3A4250; font-size: 23rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-sizing: border-box; }
+.filter-row { display: flex; flex-direction: row; white-space: nowrap; margin: 0 0 12rpx; height: 58rpx; overflow-x: auto; }
+.filter-pick { flex: none; }
+.filter-pill { flex: none; display: inline-flex; align-items: center; height: 50rpx; padding: 0 22rpx; margin-right: 12rpx; border-radius: 14rpx; background: #fff; color: #4E5663; font-size: 22rpx; font-weight: 600; border: 1rpx solid #EEF1F5; }
+.filter-pill.on { background: #FFF1E8; color: #E8430C; border-color: #FFD7BC; font-weight: 700; }
+.rec-tag { background: #FFF1E8; color: #E8430C; }

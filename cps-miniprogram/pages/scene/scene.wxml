@@ -1,0 +1,545 @@
+<!-- 统一领券渠道卡片：所有场景都放在推荐商品上方，先领券再下单 -->
+<template name="actCoupons">
+  <block wx:if="{{acts.length}}">
+    <view class="sec-head"><b>先领券再下单</b><text>领券渠道 · 以活动页为准</text></view>
+    <view class="cp-list">
+      <view class="cp-card {{item.hot ? 'cp-card-hot' : ''}}" wx:for="{{acts}}" wx:key="id" data-id="{{item.id}}" data-go="{{item.go ? '1' : '0'}}" bindtap="openAct">
+        <view class="cp-left"><text class="cp-ic">{{item.emoji || '🎟️'}}</text></view>
+        <view class="cp-mid">
+          <view class="cp-title-row">
+            <text class="cp-title">{{item.title}}</text>
+            <text class="cp-badge" wx:if="{{item.rewardLabel}}">{{item.rewardLabel}}</text>
+          </view>
+          <text class="cp-sub">{{item.rules}}</text>
+        </view>
+        <view class="cp-right"><text class="cp-go">{{item.hot ? '立即抢' : '去领券'}}</text></view>
+      </view>
+    </view>
+  </block>
+  <view class="cp-more" wx:if="{{couponMore}}" bindtap="toggleCoupons">{{couponExpanded ? '收起领券通道' : '展开全部领券通道（共 ' + couponTotal + ' 个）'}} ›</view>
+</template>
+
+<view class="page {{bounce ? 'lm-bounce' : ''}}">
+  <view class="container">
+    <view class="load-progress" wx:if="{{loading}}">
+      <view class="lp-track"><view class="lp-fill"></view></view>
+      <text class="lp-text">{{loadingText || '正在加载当前城市优惠…'}}</text>
+    </view>
+    <view class="tip" wx:if="{{offline}}">
+      <icon name="info" color="blue" size="{{26}}" /><text>当前网络不可用，展示本地示例商品；联网后可下拉刷新真实优惠。</text>
+    </view>
+
+    <!-- 机票火车票：仅活动 / 原平台入口 -->
+    <block wx:if="{{isTravel}}">
+      <view wx:if="{{travelActs.length}}" class="sec-head"><b>出行活动入口</b><text>先领券再选班次日期</text></view>
+      <view class="entry-card" wx:for="{{travelActs}}" wx:key="id">
+        <view class="entry-ic" style="background:#FFF1E8"><icon name="plane" color="orange" size="{{36}}" /></view>
+        <view class="flex1">
+          <b>{{item.title}}</b>
+          <span>{{item.rules}}</span>
+        </view>
+        <button class="btn xs orange" catchtap="openTravelActDirect" data-id="{{item.id}}">领出行券</button>
+      </view>
+      <view class="sec-head"><b>出行优惠预订</b><text>点击前往对应小程序领券使用</text></view>
+      <view class="entry-card" wx:for="{{travelEntries}}" wx:key="key" wx:for-item="entry">
+        <view class="entry-ic" style="background:#EAF2FF"><icon name="{{entry.icon}}" color="{{entry.icon === 'plane' ? 'blue2' : 'orange2'}}" size="{{36}}" /></view>
+        <view class="flex1">
+          <b>{{entry.name}}</b>
+          <span>{{entry.desc}}</span>
+        </view>
+        <button wx:if="{{entry.activityId}}" class="btn xs orange" data-id="{{entry.activityId}}" catchtap="openTravelActDirect">{{entry.cta}}</button>
+        <button wx:else class="btn xs soft" data-kind="{{entry.key}}" catchtap="tapTravelEntry">说明</button>
+      </view>
+      <view class="tip">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>下单、出票、改签与退票由对应商家平台提供；订单状态会自动同步到「订单」。</text>
+      </view>
+      <button class="btn soft block" bindtap="goOrders">查看订单进度</button>
+    </block>
+
+    <!-- 查券找券 -->
+    <block wx:elif="{{isPriceTool}}">
+      <view class="pill-tabs">
+        <view class="pill {{ptMode === 'keyword' ? 'on' : ''}}" data-mode="keyword" bindtap="setPtMode">输入关键词查券</view>
+        <view class="pill {{ptMode === 'paste' ? 'on' : ''}}" data-mode="paste" bindtap="setPtMode">粘贴商品文案查券</view>
+      </view>
+      <view class="card">
+        <input wx:if="{{ptMode === 'keyword'}}" class="input plain" placeholder="例如：抽纸、洗衣液、咖啡" value="{{ptText}}" bindinput="onPtInput" bindconfirm="runPtSearch" confirm-type="search" />
+        <textarea wx:else class="textarea" placeholder="粘贴京东/淘宝商品链接、淘口令或分享文案，自动识别并匹配商品" value="{{ptText}}" bindinput="onPtInput" maxlength="500"></textarea>
+        <button class="btn block" style="margin-top:16rpx" loading="{{ptLoading}}" bindtap="runPtSearch">搜索商品券</button>
+        <view class="small muted" style="margin-top:10rpx" wx:if="{{ptMode === 'paste'}}">粘贴商品链接或分享文案后会自动识别对应商品；点开商品查看详情，再点击购买转跳下单，订单会自动同步返利。</view>
+        <view class="small muted" style="margin-top:10rpx" wx:else>仅展示本平台已接入且符合联盟规则的优惠商品；无结果时会提供领券入口。</view>
+      </view>
+      <view class="tip orange" wx:if="{{ptError}}"><icon name="info" color="brand" size="{{26}}" /><text>{{ptError}}</text></view>
+      <view class="tip" wx:if="{{ptLookupNote && ptSearched}}"><icon name="info" color="blue" size="{{26}}" /><text>{{ptLookupNote}}</text></view>
+      <block wx:if="{{ptSearched}}">
+        <view class="row between" style="padding:4rpx 4rpx 16rpx">
+          <text class="strong" style="font-size:24rpx">在 {{ptPlatform || '当前平台'}} 匹配到 {{ptResultTotal}} 个商品</text>
+          <text class="badge blue">仅展示所选平台</text>
+        </view>
+        <block wx:if="{{ptResults.length}}">
+          <view class="pill-tabs">
+            <view class="pill {{ptPlatform === item ? 'on' : ''}}" wx:for="{{ptPlatforms}}" wx:key="*this" data-value="{{item}}" bindtap="setPtPlatform">{{item}}</view>
+          </view>
+          <view class="pill-tabs">
+            <view class="pill {{ptSort === '券后价' ? 'on' : ''}}" data-value="券后价" bindtap="setPtSort">券后价最低</view>
+            <view class="pill {{ptSort === '销量' ? 'on' : ''}}" data-value="销量" bindtap="setPtSort">销量优先</view>
+          </view>
+          <view class="prod-card" wx:for="{{ptResults}}" wx:key="rid" data-id="{{item.id}}" bindtap="openProduct">
+            <view class="prod-pic" style="background:{{item.bg}}">
+              <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+              <text wx:else>{{item.emoji}}</text>
+            </view>
+            <view class="prod-info">
+              <view class="pt">{{item.title}}</view>
+              <view class="product-spec nowrap">{{item.spec}}</view>
+              <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+                <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+                <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+              </view>
+              <view class="prod-tags">
+              </view>
+              <view class="prod-bottom">
+                <view class="price-line"><text class="price">¥{{item.price}}</text><text class="price-ori">¥{{item.origPrice}}</text></view>
+                <button class="btn xs orange" catchtap="openProduct" data-id="{{item.id}}">去看看</button>
+              </view>
+            </view>
+          </view>
+        </block>
+        <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{ptResults.length && ptResults.length < ptResultTotal}}">
+          <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+          <text wx:else>上拉加载更多</text>
+        </view>
+        <view wx:else class="card">
+          <view class="empty">
+            <view class="empty-ic"><icon name="search" color="brand" size="{{46}}" /></view>
+            <view class="empty-title">暂未匹配到相关商品券</view>
+            <view class="empty-desc">可换个关键词重试，或直接去频道领券</view>
+            <button class="btn block" bindtap="goEc">去电商隐藏券领券</button>
+            <button wx:if="{{emptyActivityId}}" class="btn soft block" style="margin-top:14rpx" bindtap="goEmptyActivity">查看领券活动：{{emptyActivityTitle}}</button>
+          </view>
+        </view>
+      </block>
+    </block>
+
+    <!-- 电商隐藏券：顶部搜索框 → 选平台（京东/淘宝/抖音）→ 领券入口 → 选品类 → 商品列表；不混排、不跨平台比较 -->
+    <block wx:elif="{{isEc}}">
+      <!-- 搜索框置顶：京东 / 淘宝 / 抖音均支持搜索 -->
+      <view class="search-line search-top">
+        <input class="input" placeholder="{{placeholder}}" value="{{kw}}" bindinput="onSearchInput" bindconfirm="onSearch" confirm-type="search" />
+        <button class="btn sm orange" bindtap="onSearch">搜索</button>
+      </view>
+      <!-- 1. 平台选项 -->
+      <view class="ec-plat-tabs">
+        <view class="ec-plat {{platform === item ? 'on' : ''}}" wx:for="{{platforms}}" wx:key="*this" data-value="{{item}}" bindtap="setPlatform">
+          <text class="ec-plat-dot" style="background:{{item === '京东' ? '#E1251B' : (item === '淘宝' ? '#FF6A00' : '#161823')}}"></text>
+          <text>{{item}}</text>
+        </view>
+      </view>
+      <!-- 领券渠道置顶：京东 / 淘宝 / 抖音的领券活动统一放在这里，先领券再下单 -->
+      <template is="actCoupons" data="{{acts: actsShow, couponMore: couponMore, couponTotal: couponTotal, couponExpanded: couponExpanded}}" />
+      <view class="tip orange" wx:if="{{ecTaobaoBlocked}}" style="margin-bottom:14rpx">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>淘宝商品购买链接正在维护中，暂时无法生成，请稍后再试；可先浏览商品详情，或切换到京东查看可直接购买的商品。</text>
+      </view>
+      <view class="tip" wx:elif="{{ecTaobao}}" style="margin-bottom:14rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>淘宝 / 天猫商品为平台精选展示，可输入关键词筛选已接入的精选商品；点开商品复制淘口令后前往淘宝 App。</text>
+      </view>
+      <!-- 3. 选择品类（可自己选择品类） -->
+      <scroll-view class="ec-cat-scroll" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{cats.length > 1 && platform !== '抖音'}}">
+        <view class="ec-cat {{cat === item ? 'on' : ''}}" wx:for="{{cats}}" wx:key="*this" data-value="{{item}}" bindtap="setCat">{{item}}</view>
+      </scroll-view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{platform !== '抖音'}}">
+        <view class="filter-pill {{sort === item ? 'on' : ''}}" wx:for="{{sorts}}" wx:key="*this" data-value="{{item}}" bindtap="setSort">{{item === '综合' ? '划算优先' : (item === '券后价' ? '券后价最低' : (item === '销量' ? '销量优先' : '好评优先'))}}</view>
+      </scroll-view>
+      <!-- 4. 商品列表 -->
+      <view class="sec-head" wx:if="{{platform !== '抖音' || offers.length}}"><b>{{platform}}{{kw ? ' · 「' + kw + '」搜索结果' : (cat === '全部' ? ' 隐藏券商品' : ' · ' + cat)}}</b><text>{{offerTotal}} 个商品</text></view>
+      <view class="ec-grid" wx:if="{{offers.length}}">
+        <view class="ec-card" wx:for="{{offers}}" wx:key="rid" data-pid="{{item.pid}}" data-platform="{{item.platform}}" bindtap="openOffer">
+          <view class="ec-pic" style="background:{{item.imageUrl ? '#F4F6FA' : item.bg}}">
+            <image wx:if="{{item.imageUrl}}" class="ec-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+            <text wx:else class="ec-pic-ph">{{item.emoji}}</text>
+          </view>
+          <view class="ec-info">
+            <view class="ec-title">{{item.title}}</view>
+            <view class="ec-shop" wx:if="{{item.shopName || item.brand}}">{{item.brand ? item.brand + ' · ' : ''}}{{item.shopName}}</view>
+            <view class="ec-tags" wx:if="{{item.couponText || item.promo || item.tags.length}}">
+              <text class="ec-badge coupon" wx:if="{{item.couponText}}">{{item.couponText}}</text>
+              <text class="ec-badge promo" wx:if="{{item.promo}}">{{item.promo}}</text>
+              <text class="ec-badge" wx:for="{{item.tags}}" wx:for-item="t" wx:key="*this">{{t}}</text>
+            </view>
+            <view class="ec-stats" wx:if="{{item.soldText || item.commentsText || item.goodRateText}}">
+              <text wx:if="{{item.soldText}}">{{item.soldText}}</text>
+              <text wx:if="{{item.commentsText}}">{{item.commentsText}}</text>
+              <text wx:if="{{item.goodRateText}}">{{item.goodRateText}}</text>
+            </view>
+            <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+              <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+              <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+            </view>
+            <view class="ec-bottom">
+              <view class="ec-price-line">
+                <text class="ec-price">¥{{item.price}}</text>
+                <text class="ec-ori" wx:if="{{item.origPrice !== item.price}}">¥{{item.origPrice}}</text>
+              </view>
+              <button class="btn xs orange ec-btn" catchtap="openOffer" data-pid="{{item.pid}}" data-platform="{{item.platform}}">查看详情</button>
+            </view>
+          </view>
+        </view>
+      </view>
+      <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{offers.length && offers.length < offerTotal}}">
+        <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+        <text wx:else>上拉加载更多</text>
+      </view>
+      <view wx:if="{{!offers.length && !acts.length}}" class="card">
+        <view class="empty">
+          <view class="empty-ic"><icon name="bag" color="brand" size="{{46}}" /></view>
+          <view class="empty-title">{{ecEmptyTitle || '没有找到相关商品'}}</view>
+          <view class="empty-desc">{{ecEmptyTip || '换个关键词或平台试试'}}</view>
+          <button class="btn soft block" bindtap="clearFilters">重置筛选</button>
+        </view>
+      </view>
+      <view wx:if="{{!offers.length && acts.length}}" class="tip orange" style="margin-bottom:14rpx">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>领券活动已放在上方，点击对应活动即可跳转领取使用。</text>
+      </view>
+    </block>
+
+    <!-- 外卖 / 闪购：美团风格门店列表 + 分类筛选 -->
+    <block wx:elif="{{key === 'waimai' || key === 'instant'}}">
+      <!-- 搜索框置顶 -->
+      <view class="search-line search-top">
+        <input class="input" placeholder="{{placeholder}}" value="{{kw}}" bindinput="onSearchInput" bindconfirm="onSearch" confirm-type="search" />
+        <button class="btn sm orange" bindtap="onSearch">搜索</button>
+      </view>
+      <!-- 精选领券入口：外卖红包品类全部展示，先领券再下单 -->
+      <block wx:if="{{quickEntries.length}}">
+        <view class="sec-head"><b>{{key === 'instant' ? '闪购领券入口' : '外卖红包品类'}}</b><text>先领券再下单 · 共 {{quickShow.length}} 个品类</text></view>
+        <view class="cp-list">
+          <view class="cp-card {{item.hot ? 'cp-card-hot' : ''}}" wx:for="{{quickShow}}" wx:key="id" data-id="{{item.id}}" data-go="{{item.go ? '1' : '0'}}" bindtap="openAct">
+            <view class="cp-left"><text class="cp-ic">{{item.emoji || '🎟️'}}</text></view>
+            <view class="cp-mid">
+              <view class="cp-title-row">
+                <text class="cp-title">{{item.label}}</text>
+                <text class="cp-badge" wx:if="{{item.rewardLabel}}">{{item.rewardLabel}}</text>
+              </view>
+              <text class="cp-sub">{{item.desc}}</text>
+            </view>
+            <view class="cp-right"><text class="cp-go">{{item.hot ? '立即抢' : '去领券'}}</text></view>
+          </view>
+        </view>
+      </block>
+      <template is="actCoupons" data="{{acts: actsShow, couponMore: couponMore, couponTotal: couponTotal, couponExpanded: couponExpanded}}" />
+      <view class="small muted" wx:if="{{platforms.length > 1}}" style="padding:0 4rpx 10rpx">按平台分开展示 · 不做跨平台混排与比较</view>
+      <view class="tip orange" style="margin-bottom:14rpx">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>本地生活外卖/闪购：页面价格可能与平台页面略有差异，以实际下单为准；若已有优惠券，价格会更低；金豆按实际付款金额计算。</text>
+      </view>
+      <view class="pill-tabs" wx:if="{{platforms.length > 1}}">
+        <view class="pill {{platform === item ? 'on' : ''}}" wx:for="{{platforms}}" wx:key="*this" data-value="{{item}}" bindtap="setPlatform">{{item}}</view>
+      </view>
+      <view class="wm-cat-bar" wx:if="{{wmCats.length > 1}}">
+        <scroll-view class="wm-cats" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{!wmCatExpanded}}">
+          <view class="wm-cat {{wmCat === item ? 'on' : ''}}" wx:for="{{wmCats}}" wx:key="*this" data-value="{{item}}" bindtap="setWmCat">{{item}}</view>
+        </scroll-view>
+        <view class="wm-cat-toggle" wx:if="{{wmCats.length > 4}}" bindtap="toggleWmCats">{{wmCatExpanded ? '收起分类' : '全部分类'}} {{wmCatExpanded ? '▴' : '▾'}}</view>
+      </view>
+      <view class="wm-cat-grid" wx:if="{{wmCatExpanded}}">
+        <view class="wm-cat-grid-item {{wmCat === item ? 'on' : ''}}" wx:for="{{wmCats}}" wx:key="*this" data-value="{{item}}" bindtap="setWmCat">{{item}}</view>
+      </view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showFilter && sortOptions.length > 1}}">
+        <view class="filter-pill {{sortKey === item.key ? 'on' : ''}}" wx:for="{{sortOptions}}" wx:key="key" data-value="{{item.key}}" bindtap="setSortKey">{{item.label}}</view>
+      </scroll-view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showFilter}}">
+        <view class="filter-pill {{priceBand === item.key ? 'on' : ''}}" wx:for="{{priceBands}}" wx:key="key" data-value="{{item.key}}" bindtap="setPriceBand">{{item.label}}</view>
+      </scroll-view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showDist}}">
+        <view class="filter-pill {{distBand === item.key ? 'on' : ''}}" wx:for="{{distBands}}" wx:key="key" data-value="{{item.key}}" bindtap="setDistBand">{{item.label}}</view>
+      </scroll-view>
+      <view class="sec-head" wx:if="{{wmStores.length}}">
+        <b>{{wmHead}}{{kw ? ' · 「' + kw + '」' : ''}}</b>
+        <text>{{wmStoreTotal}} 家门店 · {{wmTotal}} 个商品</text>
+      </view>
+      <view class="wm-store" wx:for="{{wmStores}}" wx:key="rid">
+        <view class="wm-sh" data-id="{{item.pkgs[0].id}}" bindtap="openWmDish">
+          <view class="wm-cover">
+            <image wx:if="{{item.cover}}" class="wm-cover-img" src="{{item.cover}}" mode="aspectFill" lazy-load="{{true}}" />
+            <text wx:else>{{item.pkgs[0].emoji}}</text>
+          </view>
+          <view class="wm-sh-info">
+            <b class="wm-name">{{item.name}}</b>
+            <text class="wm-meta" wx:if="{{item.metaText}}">{{item.metaText}}</text>
+            <text class="wm-sub">{{item.city ? item.city + ' · ' : ''}}{{item.addr || '门店地址与配送范围以美团页面为准'}}</text>
+            <view class="wm-bean" wx:if="{{item.beansText}}">{{item.beansText}}</view>
+          </view>
+        </view>
+        <view class="wm-pkg" wx:for="{{item.pkgs}}" wx:for-item="pkg" wx:key="id" data-id="{{pkg.id}}" bindtap="openWmDish">
+          <view class="wm-pkg-pic" style="background:{{pkg.bg}}">
+            <image wx:if="{{pkg.imageUrl}}" class="wm-pkg-img" src="{{pkg.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+            <text wx:else>{{pkg.emoji}}</text>
+          </view>
+          <view class="wm-pkg-info">
+            <b>{{pkg.title}}</b>
+            <text>{{pkg.spec}}{{pkg.sold ? ' · 已售 ' + pkg.sold : ''}}</text>
+            <view class="wm-pkg-price">
+              <text class="wm-price">¥{{pkg.priceText}}</text>
+              <text class="wm-ori" wx:if="{{pkg.hasSave}}">¥{{pkg.origPriceText}}</text>
+            </view>
+            <view class="bean-line" wx:if="{{pkg.beansText || pkg.shareText}}">
+              <text class="bean-tag" wx:if="{{pkg.beansText}}">{{pkg.beansText}}</text>
+              <text class="bean-share" wx:if="{{pkg.shareText}}">{{pkg.shareText}}</text>
+            </view>
+          </view>
+          <button class="btn xs orange wm-go" data-id="{{pkg.id}}" catchtap="openWmDish">查看详情</button>
+        </view>
+        <view class="wm-more" wx:if="{{item.moreText}}" data-idx="{{index}}" bindtap="toggleStorePkgs">{{item.moreText}}</view>
+      </view>
+      <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{wmStores.length && wmStores.length < wmStoreTotal}}">
+        <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+        <text wx:else>上拉加载更多门店</text>
+      </view>
+      <view wx:if="{{!wmStores.length && loading}}" class="card">
+        <view class="empty">
+          <view class="empty-title">{{loadingText || '正在加载当前城市优惠…'}}</view>
+          <view class="empty-desc">已按当前定位匹配附近门店与套餐</view>
+        </view>
+      </view>
+      <view wx:if="{{!wmStores.length && !loading}}" class="card">
+        <view class="empty">
+          <view class="empty-ic"><icon name="search" color="brand" size="{{46}}" /></view>
+          <view class="empty-title">{{key === 'instant' ? '当前分类暂无闪购商品' : '当前分类暂无外卖套餐'}}</view>
+          <view class="empty-desc">换个分类、关键词或城市试试</view>
+          <button wx:if="{{wmCat && wmCat !== '全部'}}" class="btn soft block" bindtap="resetWmCat">查看全部外卖品类</button>
+          <button class="btn soft block" bindtap="clearFilters">重置筛选</button>
+          <button class="btn block" style="margin-top:14rpx" bindtap="reloadScene">重新加载</button>
+          <button wx:if="{{wmBannerActivityId && key === 'waimai'}}" class="btn block" style="margin-top:14rpx" bindtap="tapWmBanner">先领外卖红包</button>
+        </view>
+      </view>
+    </block>
+
+    <!-- 电影票：搜索框置顶 + 分类 + 购票活动卡 -->
+    <block wx:elif="{{key === 'movie'}}">
+      <view class="search-line search-top">
+        <input class="input" placeholder="{{placeholder}}" value="{{kw}}" bindinput="onSearchInput" bindconfirm="onSearch" confirm-type="search" />
+        <button class="btn sm orange" bindtap="onSearch">搜索</button>
+      </view>
+      <view class="pill-tabs" wx:if="{{movieCats.length > 1}}">
+        <view class="pill {{movieCat === item ? 'on' : ''}}" wx:for="{{movieCats}}" wx:key="*this" data-value="{{item}}" bindtap="setMovieCat">{{item}}</view>
+      </view>
+      <view class="sec-head"><b>热门电影购票优惠</b><text>{{movieActs.length}} 个可选</text></view>
+      <view class="movie-card" wx:for="{{movieActs}}" wx:key="id" data-id="{{item.id}}" bindtap="openMovieAct">
+        <view class="movie-cover">
+          <image wx:if="{{item.image}}" class="movie-cover-img" src="{{item.image}}" mode="aspectFill" lazy-load="{{true}}" />
+          <view wx:else class="movie-cover-ph"><icon name="film" color="brand" size="{{54}}" /></view>
+          <text class="movie-cat">{{item.cat}}</text>
+        </view>
+        <view class="movie-info">
+          <b>{{item.title}}</b>
+          <text>{{item.rules}}</text>
+          <view class="movie-bottom">
+            <text class="movie-cta" data-id="{{item.id}}" data-go="1" catchtap="openMovieAct">去选座购票</text>
+          </view>
+        </view>
+      </view>
+      <view wx:if="{{!movieActs.length}}" class="card">
+        <view class="empty">
+          <view class="empty-ic"><icon name="film" color="brand" size="{{46}}" /></view>
+          <view class="empty-title">当前暂无电影购票活动</view>
+          <view class="empty-desc">下拉刷新或换个城市试试</view>
+          <button class="btn soft block" bindtap="clearFilters">重置筛选</button>
+        </view>
+      </view>
+    </block>
+
+    <!-- 其他场景商品列表 -->
+    <block wx:else>
+      <!-- 搜索框置顶：本地生活 / 酒店民宿 / 景点门票始终展示 -->
+      <view class="search-line search-top" wx:if="{{productFirst || productTotal || !acts.length}}">
+        <input class="input" placeholder="{{placeholder}}" value="{{kw}}" bindinput="onSearchInput" bindconfirm="onSearch" confirm-type="search" />
+        <button class="btn sm orange" bindtap="onSearch">搜索</button>
+      </view>
+      <!-- 酒店 / 门票：飞猪、同程、滴滴等超值活动入口前置 -->
+      <block wx:if="{{quickEntries.length && (key === 'hotel' || key === 'ticket')}}">
+        <view class="sec-head"><b>{{key === 'hotel' ? '超值酒店入口' : '超值门票入口'}}</b><text>先领券再预订 · 以活动页为准</text></view>
+        <view class="cp-list">
+          <view class="cp-card {{item.hot ? 'cp-card-hot' : ''}}" wx:for="{{quickShow}}" wx:key="id" data-id="{{item.id}}" data-go="{{item.go ? '1' : '0'}}" bindtap="openAct">
+            <view class="cp-left"><text class="cp-ic">{{item.emoji || '🎟️'}}</text></view>
+            <view class="cp-mid">
+              <view class="cp-title-row">
+                <text class="cp-title">{{item.label}}</text>
+                <text class="cp-badge" wx:if="{{item.rewardLabel}}">{{item.rewardLabel}}</text>
+              </view>
+              <text class="cp-sub">{{item.desc}}</text>
+            </view>
+            <view class="cp-right"><text class="cp-go">{{item.hot ? '立即抢' : '去领券'}}</text></view>
+          </view>
+        </view>
+      </block>
+      <!-- 领券渠道置顶：会员卡券页与快递单活动均使用大卡片布局 -->
+      <block wx:if="{{key !== 'software' && !(key === 'express' && acts.length === 1)}}">
+        <template is="actCoupons" data="{{acts: actsShow, couponMore: couponMore, couponTotal: couponTotal, couponExpanded: couponExpanded}}" />
+      </block>
+      <block wx:if="{{key === 'express' && acts.length === 1}}">
+        <view class="sec-head"><b>快递寄件优惠</b><text>活动直达 · 以活动页规则为准</text></view>
+        <view class="movie-card" wx:for="{{acts}}" wx:key="id" data-id="{{item.id}}" data-go="{{item.go ? '1' : '0'}}" bindtap="openAct">
+          <view class="movie-cover">
+            <image wx:if="{{item.image}}" class="movie-cover-img" src="{{item.image}}" mode="aspectFill" lazy-load="{{true}}" />
+            <view wx:else class="movie-cover-ph"><icon name="ticket" color="brand" size="{{54}}" /></view>
+            <text class="movie-cat" wx:if="{{item.rewardLabel}}">{{item.rewardLabel}}</text>
+          </view>
+          <view class="movie-info">
+            <b>{{item.title}}</b>
+            <text>{{item.rules}}</text>
+            <view class="movie-bottom"><text class="movie-cta" data-id="{{item.id}}" data-go="{{item.go ? '1' : '0'}}" catchtap="openAct">{{item.cta || '去领取'}}</text></view>
+          </view>
+        </view>
+      </block>
+      <!-- 会员卡券页：会员下单权益按电影票式商品卡展示 -->
+      <block wx:if="{{key === 'software' && acts.length}}">
+        <view class="sec-head"><b>会员权益</b><text>{{acts.length}} 个可选 · 点击直接打开页面购买</text></view>
+        <view class="movie-card" wx:for="{{acts}}" wx:key="id" data-id="{{item.id}}" data-go="{{item.go ? '1' : '0'}}" bindtap="openAct">
+          <view class="movie-cover">
+            <image wx:if="{{item.image}}" class="movie-cover-img" src="{{item.image}}" mode="aspectFill" lazy-load="{{true}}" />
+            <view wx:else class="movie-cover-ph"><icon name="ticket" color="brand" size="{{54}}" /></view>
+            <text class="movie-cat" wx:if="{{item.rewardLabel}}">{{item.rewardLabel}}</text>
+          </view>
+          <view class="movie-info">
+            <b>{{item.title}}</b>
+            <text>{{item.rules}}</text>
+            <view class="movie-bottom">
+              <text class="movie-cta" data-id="{{item.id}}" data-go="{{item.go ? '1' : '0'}}" catchtap="openAct">{{item.cta || '去看看'}}</text>
+            </view>
+          </view>
+        </view>
+      </block>
+      <!-- 大牌点餐入口仅保留在首页 / 品牌详情页，本地生活频道不展示 -->
+      <!-- 会员卡券页：京东 / 淘宝在售官方会员商品（真实商品，先看详情再下单） -->
+      <block wx:if="{{key === 'software' && memberProducts.length}}">
+        <view class="sec-head"><b>会员商品 · 可直达下单</b><text>京东 / 淘宝官方在售会员 · 点击直接跳转购买</text></view>
+        <view class="prod-card" wx:for="{{memberProducts}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
+          <view class="prod-pic" style="background:{{item.bg}}">
+            <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+            <text wx:else>{{item.emoji}}</text>
+          </view>
+          <view class="prod-info">
+            <view class="pt">{{item.title}}</view>
+            <view class="product-spec nowrap">{{item.subText}}</view>
+            <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+              <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+              <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+            </view>
+            <view class="prod-bottom">
+              <view class="price-line"><text class="price">¥{{item.price}}</text><text class="price-ori">¥{{item.origPrice}}</text></view>
+              <button class="btn xs orange" data-id="{{item.id}}" catchtap="openProduct">查看详情</button>
+            </view>
+          </view>
+        </view>
+        <view class="small muted" style="padding:0 4rpx 12rpx">通用会员卡券权益差异较大，建议优先选择品牌券与电商会员商品；具体权益以商品页及活动页为准。</view>
+      </block>
+      <block wx:if="{{productFirst || productTotal || !acts.length}}">
+      <view class="tip orange" wx:if="{{key === 'groupbuy'}}" style="margin-bottom:14rpx">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>本地生活团购：页面价格以实际下单为准；若已有优惠券，价格会更低；金豆按实际付款金额计算。</text>
+      </view>
+      <view class="small muted" wx:if="{{key === 'groupbuy'}}" style="padding:0 4rpx 12rpx">按平台分开展示 · 选择平台后按商家类别浏览，不做跨平台混排</view>
+      <view class="small muted" wx:if="{{key === 'ride'}}" style="padding:0 4rpx 12rpx">按平台与出行类别浏览 · 打车 / 加油 / 充电</view>
+      <view class="pill-tabs" wx:if="{{platforms.length}}">
+        <view class="pill {{platform === item ? 'on' : ''}}" wx:for="{{platforms}}" wx:key="*this" data-value="{{item}}" bindtap="setPlatform">{{item}}</view>
+      </view>
+      <view class="pill-tabs pill-wrap" wx:if="{{cats.length > 1}}">
+        <view class="pill {{cat === item ? 'on' : ''}}" wx:for="{{cats}}" wx:key="*this" data-value="{{item}}" bindtap="setCat">{{item}}</view>
+      </view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showFilter && sortOptions.length > 1}}">
+        <view class="filter-pill {{sortKey === item.key ? 'on' : ''}}" wx:for="{{sortOptions}}" wx:key="key" data-value="{{item.key}}" bindtap="setSortKey">{{item.label}}</view>
+      </scroll-view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showFilter}}">
+        <view class="filter-pill {{priceBand === item.key ? 'on' : ''}}" wx:for="{{priceBands}}" wx:key="key" data-value="{{item.key}}" bindtap="setPriceBand">{{item.label}}</view>
+      </scroll-view>
+      <scroll-view class="filter-row" scroll-x="{{true}}" enable-flex="{{true}}" wx:if="{{showDist}}">
+        <view class="filter-pill {{distBand === item.key ? 'on' : ''}}" wx:for="{{distBands}}" wx:key="key" data-value="{{item.key}}" bindtap="setDistBand">{{item.label}}</view>
+      </scroll-view>
+      <view class="sec-head"><b>{{platform}}{{kw ? ' · 「' + kw + '」搜索结果' : (cat === '全部' ? ' · ' + scene.name : ' · ' + cat)}}</b><text>{{productTotal}} 个可选</text></view>
+      <view class="prod-card {{item.gbTag ? 'gb-card' : ''}} {{key === 'hotel' || key === 'ticket' ? 'wide-card' : ''}}" wx:for="{{products}}" wx:key="rid" data-id="{{item.id}}" bindtap="openProduct">
+        <view class="gb-tag {{item.gbCls}}" wx:if="{{item.gbTag}}">{{item.gbTag}}</view>
+        <view class="prod-pic" style="background:{{item.bg}}">
+          <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+          <text wx:else>{{item.emoji}}</text>
+        </view>
+        <view class="prod-info">
+          <view class="pt">{{item.title}}</view>
+          <view class="product-spec nowrap">{{item.subText}}</view>
+          <view class="product-spec nowrap" wx:if="{{item.metaText}}">{{item.metaText}}</view>
+          <view class="prod-tags">
+            <text class="badge" wx:for="{{item.tags}}" wx:for-item="t" wx:key="*this">{{t}}</text>
+          </view>
+          <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+            <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+            <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+          </view>
+          <view class="prod-bottom">
+            <view class="price-line"><text class="price">¥{{item.price}}</text><text class="price-ori">¥{{item.origPrice}}</text></view>
+            <button class="btn xs orange" data-id="{{item.id}}" catchtap="openProductGo">{{item.cta}}</button>
+          </view>
+        </view>
+      </view>
+      <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{products.length && products.length < productTotal}}">
+        <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+        <text wx:else>上拉加载更多</text>
+      </view>
+      </block>
+      <view wx:if="{{!products.length && loading && (productFirst || !acts.length)}}" class="card">
+        <view class="empty">
+          <view class="empty-title">{{loadingText || '正在加载当前城市优惠…'}}</view>
+          <view class="empty-desc">正在按当前定位匹配本地优惠，请稍候</view>
+        </view>
+      </view>
+      <block wx:if="{{!products.length && !loading && nearbyProducts.length}}">
+        <view class="sec-head"><b>{{nearbyTitle || (scene.name + ' · 周边推荐')}}</b><text>{{nearbySub || '当前城市及周边可选'}}</text></view>
+        <view class="prod-card" wx:for="{{nearbyProducts}}" wx:key="rid" data-id="{{item.id}}" bindtap="openProduct">
+          <view class="prod-pic" style="background:{{item.bg}}"><image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" /><text wx:else>{{item.emoji}}</text></view>
+          <view class="prod-info">
+            <view class="pt">{{item.title}}</view>
+            <view class="product-spec nowrap">{{item.subText}}</view>
+            <view class="product-spec nowrap rec-tag-line" wx:if="{{item.tagText}}"><text class="badge rec-tag">{{item.tagText}}</text></view>
+            <view class="prod-bottom"><view class="price-line"><text class="price">¥{{item.price}}</text><text class="price-ori">¥{{item.origPrice}}</text></view><button class="btn xs orange" catchtap="openProduct" data-id="{{item.id}}">去看看</button></view>
+          </view>
+        </view>
+      </block>
+      <view wx:if="{{!products.length && !loading && !nearbyProducts.length && nearbyLoading}}" class="card">
+        <view class="empty">
+          <view class="empty-title">正在为你推荐同场景可选商品…</view>
+          <view class="empty-desc">当前筛选暂无商品，正在从同场景 / 周边城市匹配</view>
+        </view>
+      </view>
+      <view wx:if="{{!products.length && !loading && !nearbyProducts.length && !nearbyLoading && (productFirst || !acts.length)}}" class="card">
+        <view class="empty">
+          <view class="empty-ic"><icon name="search" color="brand" size="{{46}}" /></view>
+          <view class="empty-title">当前筛选暂无可用商品</view>
+          <view class="empty-desc">换个筛选条件或关键词试试，也可重新加载当前城市优惠</view>
+          <button wx:if="{{cat && cat !== '全部'}}" class="btn soft block" bindtap="resetCat">查看全部{{scene.name}}商品</button>
+          <button class="btn soft block" bindtap="clearFilters">重置筛选</button>
+          <button class="btn block" style="margin-top:14rpx" bindtap="reloadScene">重新加载</button>
+          <button wx:if="{{key === 'ec'}}" class="btn block" style="margin-top:14rpx" bindtap="goEc">去电商隐藏券频道看看</button>
+        </view>
+      </view>
+    </block>
+    <view class="scene-note" wx:if="{{note && !isPriceTool}}">{{note}}</view>
+  </view>
+
+  <!-- 火车票说明弹层 -->
+  <block wx:if="{{travelSheet}}">
+    <view class="sheet-mask" bindtap="closeSheet"></view>
+    <view class="sheet">
+      <view class="sheet-title">火车票购票说明</view>
+      <view class="sheet-sub">暂未接入可返现的火车票活动</view>
+      <view class="tip orange" style="margin-top:16rpx"><icon name="info" color="brand" size="{{26}}" /><text>火车票请通过铁路 12306 官方 App / 小程序购票，本平台暂不支持火车票返现。</text></view>
+      <view class="sheet-actions">
+        <button class="btn ghost" bindtap="closeSheet">关闭</button>
+      </view>
+    </view>
+  </block>
+
+  <!-- 当前品类商品全部展示完后，才向下承接“猜你喜欢”（电商 + 本地生活混排），无限下滑；抖音仅展示领券活动，不直接推荐商品 -->
+  <ec-reco wx:if="{{!isTravel && listAllShown && !ecDouyin}}" id="ecReco" page-key="scene-{{key}}" seed="{{recoSeed}}" />
+</view>

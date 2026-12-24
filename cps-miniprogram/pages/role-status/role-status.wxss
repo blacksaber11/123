@@ -1,0 +1,15 @@
+.st-hero { position: relative; overflow: hidden; background: linear-gradient(145deg, #232A3B, #171C28); border-radius: 34rpx; padding: 34rpx 30rpx; color: #fff; margin-bottom: 21rpx; }
+.st-hero::after { content: ""; position: absolute; right: -76rpx; top: -95rpx; width: 304rpx; height: 304rpx; border-radius: 50%; background: radial-gradient(circle, rgba(255, 160, 80, .34), transparent 70%); }
+.st-label { font-size: 22rpx; color: rgba(255, 255, 255, .6); }
+.st-name { display: block; font-size: 54rpx; font-weight: 800; margin: 6rpx 0; position: relative; z-index: 1; }
+.st-sub { font-size: 21rpx; color: rgba(255, 255, 255, .66); position: relative; z-index: 1; line-height: 1.6; }
+.app-card { background: #fff; border-radius: 30rpx; padding: 24rpx; margin-bottom: 19rpx; box-shadow: 0 6rpx 26rpx rgba(25, 32, 48, .045); }
+.app-top { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin-bottom: 12rpx; }
+.app-top b { font-size: 28rpx; font-weight: 700; }
+.app-note { margin-top: 14rpx; padding: 16rpx 18rpx; border-radius: 18rpx; background: #FFF7EF; color: #9A6A35; font-size: 22rpx; line-height: 1.6; }
+.app-note.green { background: #E7F8F1; color: #0E8F62; }
+.app-pay { margin: 14rpx 0; padding: 18rpx; border-radius: 20rpx; background: #FAFBFD; border: 1rpx solid #EEF1F5; }
+.app-pay b { display: block; font-size: 24rpx; margin-bottom: 8rpx; }
+.app-pay-tx { display: block; font-size: 23rpx; color: #4E5663; line-height: 1.7; white-space: pre-wrap; }
+.app-proof { margin: 14rpx 0; }
+.app-proof-img { width: 220rpx; height: 220rpx; border-radius: 20rpx; margin-top: 10rpx; background: #F4F6FA; display: block; }

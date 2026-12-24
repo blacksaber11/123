@@ -1,0 +1,121 @@
+const API = require('../../utils/api');
+const pageCache = require('../../utils/pageCache');
+const nav = require('../../utils/nav');
+function ordersKey() { return 'orders:' + String((API.user && API.user.id) || 'guest'); }
+
+function pad(n) { return n < 10 ? '0' + n : String(n); }
+function fmtTime(ms) {
+  if (!ms) return '';
+  const d = new Date(Number(ms));
+  if (isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const ORDER_TABS = ['全部', '进行中', '待使用', '待结算', '已完成'];
+// 错误提示中性化：优先使用服务端中文提示，避免暴露英文错误码
+function friendlyErr(e, fallback) {
+  const m = String((e && e.message) || '');
+  if (m && /[\u4e00-\u9fa5]/.test(m) && m.length <= 60) return m;
+  const map = { UNAUTHORIZED: '登录已失效，请重新登录', FORBIDDEN: '暂无权限查看该订单', NOT_FOUND: '订单不存在或已失效', NETWORK: '网络异常，请检查网络后重试' };
+  return map[e && e.code] || fallback || '加载失败，请稍后重试';
+}
+
+function orderTabOf(o) {
+  const s = o.status || '';
+  if (o.requiresVerify && ['paid', 'pending_review'].indexOf(s) >= 0) return '待使用';
+  if (['paid', 'suspended'].indexOf(s) >= 0) return '进行中';
+  if (s === 'pending_review') return '待结算';
+  return '已完成';
+}
+
+function orderView(o) {
+  return {
+    id: o.id,
+    orderNo: o.orderNo || '',
+    title: o.title || '订单商品',
+    platform: o.platform || '精选优惠',
+    status: o.status || '',
+    statusLabel: o.statusLabel || o.status || '处理中',
+    orderTypeLabel: o.orderTypeLabel || '自购',
+    payAmount: Number(o.payAmount || 0).toFixed(2),
+    rewardText: o.rewardBeans != null ? `预计返现 ${o.rewardBeans} 金豆（≈ ¥${o.rewardYuan || '0.00'}） · ${o.rewardStatus || '预计'} · 以最终结算为准` : '',
+    timeText: fmtTime(o.createdAt),
+    requiresVerify: !!o.requiresVerify,
+    couponCode: o.couponCode || '',
+    tabKey: orderTabOf(o)
+  };
+}
+
+Page({
+  data: {
+    loading: true,
+    error: '',
+    orders: [],
+    allOrders: [],
+    tabs: ORDER_TABS,
+    activeTab: '全部',
+    detail: null,
+    isEmployee: false
+  },
+  setTab(e) {
+    const tab = e.currentTarget.dataset.tab || '全部';
+    if (ORDER_TABS.indexOf(tab) < 0) return;
+    this.setData({ activeTab: tab, orders: this.filterByTab(this.data.allOrders, tab) });
+  },
+  filterByTab(list, tab) {
+    if (!tab || tab === '全部') return list;
+    return list.filter(o => o.tabKey === tab);
+  },
+  onLoad() {
+    // 先用上次订单快照秒开列表，再后台静默刷新最新状态，避免进入订单页先空白
+    const cached = pageCache.get(ordersKey());
+    if (cached) {
+      this._hasView = true;
+      this.setData(Object.assign({}, cached, { loading: false, error: '', detail: null }));
+    }
+  },
+  onShow() { this.loadOrders(); },
+  onPullDownRefresh() {
+    this.loadOrders().then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); });
+  },
+  onReachBottom() {
+    const c = this.selectComponent('#ecReco');
+    if (c && c.loadMore) c.loadMore();
+  },
+  async loadOrders() {
+    this.setData({ loading: this.data.allOrders.length === 0, error: '' });
+    try {
+      const res = await API.orders();
+      const list = Array.isArray(res) ? res : (Array.isArray(res && res.items) ? res.items : []);
+      const all = list.map(orderView);
+      const tab = this.data.activeTab || '全部';
+      this.setData({ allOrders: all, orders: this.filterByTab(all, tab), loading: false, isEmployee: API.isEmployee() });
+      this._hasView = true;
+      pageCache.set(ordersKey(), { activeTab: tab, tabs: this.data.tabs, orders: this.data.orders, allOrders: all });
+    } catch (e) {
+      this.setData({ loading: false, error: this._hasView ? '' : friendlyErr(e, '订单加载失败，请稍后重试') });
+    }
+  },
+  retry() { this.loadOrders(); },
+  async openDetail(e) {
+    const id = e.currentTarget.dataset.id;
+    if (!id) return;
+    try {
+      const o = await API.order(id);
+      const v = orderView(o);
+      v.timeline = (o.timeline || []).map((t, idx) => ({
+        id: 'tl_' + idx,
+        label: t.label || t.status || '',
+        note: t.note || '',
+        timeText: fmtTime(t.at)
+      }));
+      v.refundReason = o.refundReason || '';
+      this.setData({ detail: v });
+    } catch (err) {
+      wx.showToast({ title: friendlyErr(err, '订单详情加载失败，请稍后重试'), icon: 'none' });
+    }
+  },
+  closeDetail() { this.setData({ detail: null }); },
+  goHome() { nav.push('/pages/index/index'); },
+  goMine() { nav.push('/pages/mine/mine'); }
+});

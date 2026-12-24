@@ -1,0 +1,6 @@
+<view class="tabbar">
+  <view class="tb {{active === item.key ? 'on' : ''}}" wx:for="{{items}}" wx:key="key" data-key="{{item.key}}" bindtap="go">
+    <icon name="{{item.icon}}" color="{{active === item.key ? 'brand' : 'tabgray'}}" size="{{42}}" />
+    <text>{{item.label}}</text>
+  </view>
+</view>

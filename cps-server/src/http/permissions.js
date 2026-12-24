@@ -18,7 +18,15 @@ const ALL = {
   'reports:read': true, 'reports:export': true,
   'system:read': true, 'system:write': true,
   'admins:write': true,
-  'config:read': true, 'config:write': true
+  'config:read': true, 'config:write': true,
+  // 四级角色与代理商体系
+  'roles:read': true, 'roles:write': true,
+  'applications:read': true, 'applications:write': true,
+  'regions:read': true, 'regions:write': true,
+  'employees:read': true, 'employees:write': true,
+  'partners:read': true, 'partners:write': true,
+  'accounts:read': true, 'accounts:write': true,
+  'audit:read': true
 };
 
 const READ_ONLY = Object.fromEntries(Object.keys(ALL).filter(k => k.endsWith(':read') || k === 'reports:export').map(k => [k, true]));
@@ -41,7 +49,14 @@ const ROLE_PERMS = {
     'tickets:read': true, 'tickets:write': true,
     'reports:read': true, 'reports:export': true,
     'system:read': true,
-    'config:read': true, 'config:write': true
+    'config:read': true, 'config:write': true,
+    'roles:read': true, 'roles:write': true,
+    'applications:read': true, 'applications:write': true,
+    'regions:read': true, 'regions:write': true,
+    'employees:read': true, 'employees:write': true,
+    'partners:read': true, 'partners:write': true,
+    'accounts:read': true, 'accounts:write': true,
+    'audit:read': true
   },
   finance: {
     'dashboard:read': true,
@@ -60,7 +75,13 @@ const ROLE_PERMS = {
     'tickets:read': true,
     'reports:read': true, 'reports:export': true,
     'system:read': true,
-    'config:read': true, 'config:write': true
+    'config:read': true, 'config:write': true,
+    'roles:read': true,
+    'applications:read': true,
+    'regions:read': true,
+    'employees:read': true,
+    'partners:read': true,
+    'audit:read': true
   },
   service: {
     'dashboard:read': true,
@@ -72,7 +93,12 @@ const ROLE_PERMS = {
     'reports:read': true,
     'withdraw:read': true,
     'risk:read': true,
-    'config:read': true
+    'config:read': true,
+    'applications:read': true,
+    'employees:read': true,
+    'partners:read': true, 'partners:write': true,
+    'accounts:read': true,
+    'audit:read': true
   },
   risk: {
     'dashboard:read': true,
@@ -86,7 +112,13 @@ const ROLE_PERMS = {
     'tickets:read': true,
     'reports:read': true,
     'catalog:read': true,
-    'config:read': true
+    'config:read': true,
+    'roles:read': true,
+    'applications:read': true,
+    'regions:read': true,
+    'employees:read': true, 'employees:write': true,
+    'partners:read': true,
+    'audit:read': true
   },
   auditor: READ_ONLY
 };

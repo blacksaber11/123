@@ -4,11 +4,18 @@ const auth = require('../services/auth');
 const configSvc = require('../services/config');
 const adminSvc = require('../services/admin');
 const channelWatchSvc = require('../services/channelWatch');
+const featureChannelsSvc = require('../services/featureChannels');
+const adminActivitiesSvc = require('../services/adminActivities');
 const catalogSvc = require('../services/catalog');
+const cityCatalogSvc = require('../services/cityCatalog');
 const promotersSvc = require('../services/promoters');
 const ordersSvc = require('../services/orders');
 const financeSvc = require('../services/finance');
 const withdrawSvc = require('../services/withdraw');
+const orderRecovery = require('../services/orderRecovery');
+const rolesSvc = require('../services/roles');
+const accountsSvc = require('../services/accounts');
+const employeesSvc = require('../services/employees');
 const { badRequest, forbidden, notFound, conflict, newId, yuan } = require('../util');
 
 function actorOf(h) {
@@ -24,14 +31,16 @@ function registerAdminRoutes(router) {
     if (h.ctx.config.authExposeToken) out.token = res.token;
     return out;
   });
-  router.post('/api/admin/auth/logout', { auth: 'admin', signed: true }, async (h) => {
+  router.post('/api/admin/auth/logout', { auth: 'admin', signed: true, allowMustChange: true }, async (h) => {
     await auth.logoutSession(h.ctx, 'admin_sessions', h.session.id, actorOf(h), h.meta);
     h.clearCookie('cps_admin_sid');
     return { ok: true };
   });
-  router.get('/api/admin/auth/me', { auth: 'admin' }, async (h) => ({
-    user: auth.publicAdmin(h.admin), csrfToken: h.session.csrfSecret
+  router.get('/api/admin/auth/me', { auth: 'admin', allowMustChange: true }, async (h) => ({
+    user: auth.publicAdmin(h.admin), csrfToken: h.session.csrfSecret,
+    mustChangePassword: !!h.admin.mustChangePassword, accountType: h.admin.accountType || 'platform'
   }));
+  router.post('/api/admin/me/password', { auth: 'admin', signed: true, allowMustChange: true }, async (h) => accountsSvc.changeOwnPassword(h.ctx, h.admin, h.body, { ...h.meta, sessionId: h.session.id }));
   // 第二复核人生成一次性授权（需用自己的管理员会话调用）
   router.post('/api/admin/review-grants', { auth: 'admin', signed: true }, async (h) => configSvc.createReviewGrant(h.ctx, actorOf(h), h.body, h.meta));
 
@@ -50,7 +59,19 @@ function registerAdminRoutes(router) {
   router.get('/api/admin/supply', { auth: 'admin', perm: 'channels:read' }, async (h) => adminSvc.listSupply(h.ctx));
   router.put('/api/admin/supply/:id', { auth: 'admin', perm: 'channels:write', signed: true }, async (h) => adminSvc.updateSupply(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
   router.get('/api/admin/sync-tasks', { auth: 'admin', perm: 'channels:read' }, async (h) => adminSvc.listSyncTasks(h.ctx));
-  router.post('/api/admin/sync-tasks/:key/run', { auth: 'admin', perm: 'channels:write', signed: true }, async (h) => adminSvc.triggerSync(h.ctx, actorOf(h), h.params.key, h.meta));
+  router.post('/api/admin/sync-tasks/:key/run', { auth: 'admin', perm: 'channels:write', signed: true }, async (h) => adminSvc.triggerSync(h.ctx, actorOf(h), h.params.key, { ...h.meta, searchText: h.body && h.body.searchText }));
+  // 同城目录预热进度与手动控制（后台预热 356 城，可断点续跑）
+  router.get('/api/admin/city-catalog', { auth: 'admin', perm: 'channels:read' }, async (h) => {
+    const q = await h.ctx.store.query('city_catalogs', { limit: 400, offset: 0 });
+    const items = (q.items || []).map(r => ({ city: r.city, cityId: r.cityId, count: r.count, okFeeds: r.okFeeds, feeds: r.feeds, syncedAt: r.syncedAt, failedAt: r.failedAt, errors: r.errors || [] }));
+    items.sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+    return { total: Number(q.total) || 0, items, warmup: cityCatalogSvc.warmupStatus() };
+  });
+  router.post('/api/admin/city-catalog/warmup', { auth: 'admin', perm: 'channels:write', signed: true }, async (h) => {
+    const body = h.body || {};
+    return cityCatalogSvc.startWarmup(h.ctx, { deep: !!body.deep, force: !!body.force, city: body.city ? String(body.city) : '' });
+  });
+  router.post('/api/admin/city-catalog/warmup/stop', { auth: 'admin', perm: 'channels:write', signed: true }, async () => cityCatalogSvc.stopWarmup());
   /* ---------- 渠道活动（CPS 政策）与渠道变动巡检 ---------- */
   router.get('/api/admin/channel-campaigns', { auth: 'admin', perm: 'channels:read' }, async (h) => channelWatchSvc.listCampaigns(h.ctx, h.query));
   router.post('/api/admin/channel-campaigns', { auth: 'admin', perm: 'channels:write', signed: true }, async (h) => channelWatchSvc.createCampaign(h.ctx, actorOf(h), h.body, h.meta));
@@ -73,6 +94,14 @@ function registerAdminRoutes(router) {
   router.post('/api/admin/mappings/:id/review', { auth: 'admin', perm: 'catalog:write', signed: true }, async (h) => catalogSvc.reviewMapping(h.ctx, actorOf(h), h.params.id, h.body.action, h.body.reason, h.meta));
   router.get('/api/admin/activities', { auth: 'admin', perm: 'catalog:read' }, async (h) => catalogSvc.listActivities(h.ctx, h.query));
   router.post('/api/admin/activities', { auth: 'admin', perm: 'catalog:write', signed: true }, async (h) => catalogSvc.adminUpsertActivity(h.ctx, actorOf(h), h.body, h.meta));
+  // 管理端活动中心：同步 CPS 平台活动、清理失效活动/链接、生成参与链接
+  router.post('/api/admin/activities/sync', { auth: 'admin', perm: 'catalog:write', signed: true }, async (h) => adminActivitiesSvc.syncCpsActivities(h.ctx, actorOf(h), h.meta));
+  router.post('/api/admin/activities/maintain', { auth: 'admin', perm: 'catalog:write', signed: true }, async (h) => adminActivitiesSvc.maintainActivities(h.ctx, actorOf(h), h.body, h.meta));
+  router.post('/api/admin/activities/:id/link', { auth: 'admin', perm: 'catalog:write', signed: true }, async (h) => adminActivitiesSvc.previewActivityLink(h.ctx, actorOf(h), h.params.id, h.meta));
+  router.post('/api/admin/activities/:id/status', { auth: 'admin', perm: 'catalog:write', signed: true }, async (h) => adminActivitiesSvc.setActivityStatus(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  /* ---------- 功能渠道分配（任意功能可单独设置优先渠道） ---------- */
+  router.get('/api/admin/feature-channels', { auth: 'admin', perm: 'channels:read' }, async (h) => featureChannelsSvc.listFeatureChannels(h.ctx));
+  router.put('/api/admin/feature-channels/:key', { auth: 'admin', perm: 'channels:write', signed: true }, async (h) => featureChannelsSvc.saveFeatureChannel(h.ctx, actorOf(h), h.params.key, h.body, h.meta));
   router.get('/api/admin/resource-slots', { auth: 'admin', perm: 'catalog:read' }, async (h) => catalogSvc.listResourceSlots(h.ctx));
   router.post('/api/admin/resource-slots', { auth: 'admin', perm: 'catalog:write', signed: true }, async (h) => catalogSvc.adminUpsertResourceSlot(h.ctx, actorOf(h), h.body, h.meta));
   router.get('/api/admin/sensitive-words', { auth: 'admin', perm: 'catalog:read' }, async (h) => catalogSvc.listSensitiveWords(h.ctx));
@@ -128,6 +157,8 @@ function registerAdminRoutes(router) {
       out.push({
         userId: u.id, nickname: u.nickname, level: u.level, isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null,
         teamId: team ? team.id : null, teamName: team ? team.name : null, teamStatus: team ? team.status : null,
+        roleExpireAt: u.roleExpireAt || null, roleSource: u.roleSource || null,
+        expireDateText: u.roleExpireAt ? new Date(Number(u.roleExpireAt)).toISOString().slice(0, 10) : null,
         members: membersAgg.count, orders: ordersAgg.count, riskStatus: u.riskStatus,
         protectedMonth: u.protectedMonth || null, leaderApprovedAt: u.leaderApprovedAt || null, consecutiveMissed: u.leaderConsecutiveMissed || 0
       });
@@ -135,6 +166,7 @@ function registerAdminRoutes(router) {
     const applies = await h.ctx.store.query('leader_applies', { orderBy: 'createdAt', orderDir: 'desc', limit: 100, offset: 0 });
     return { leaders: out, applies: applies.items };
   });
+  router.post('/api/admin/leaders/:userId/grant', { auth: 'admin', perm: 'leaders:write', signed: true }, async (h) => rolesSvc.adminGrantLeader(h.ctx, actorOf(h), h.params.userId, h.body, h.meta));
   router.post('/api/admin/leaders/:userId/action', { auth: 'admin', perm: 'leaders:write', signed: true }, async (h) => promotersSvc.adminLeaderAction(h.ctx, actorOf(h), h.params.userId, h.body, h.meta));
   router.get('/api/admin/leader-reviews', { auth: 'admin', perm: 'leaders:read' }, async (h) => {
     const where = {};
@@ -206,6 +238,12 @@ function registerAdminRoutes(router) {
   router.get('/api/admin/dead-letters', { auth: 'admin', perm: 'dlq:read' }, async (h) => adminSvc.listDeadLetters(h.ctx, h.query));
   router.post('/api/admin/dead-letters/:id/retry', { auth: 'admin', perm: 'dlq:write', signed: true }, async (h) => adminSvc.retryDeadLetter(h.ctx, actorOf(h), h.params.id, h.meta));
   router.post('/api/admin/dead-letters/:id/resolve', { auth: 'admin', perm: 'dlq:write', signed: true }, async (h) => adminSvc.resolveDeadLetter(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  /* ---------- 订单找回 / 补单 ---------- */
+  router.get('/api/admin/order-recovery/pending', { auth: 'admin', perm: 'orders:read' }, async (h) => orderRecovery.listPending(h.ctx, h.query));
+  router.get('/api/admin/order-recovery/:id/candidates', { auth: 'admin', perm: 'orders:read' }, async (h) => orderRecovery.getCandidates(h.ctx, h.params.id));
+  router.post('/api/admin/order-recovery/lookup', { auth: 'admin', perm: 'orders:read', signed: true }, async (h) => orderRecovery.lookupUpstreamOrder(h.ctx, actorOf(h), h.body, h.meta));
+  router.post('/api/admin/order-recovery/resync', { auth: 'admin', perm: 'orders:write', signed: true }, async (h) => orderRecovery.resyncOrders(h.ctx, actorOf(h), h.body, h.meta));
+  router.post('/api/admin/order-recovery/:id/retry', { auth: 'admin', perm: 'orders:write', signed: true }, async (h) => orderRecovery.retryDeadLetterOrder(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
   router.get('/api/admin/reconciliations', { auth: 'admin', perm: 'recon:read' }, async (h) => adminSvc.listReconciliations(h.ctx, h.query));
   router.post('/api/admin/reconciliations/run', { auth: 'admin', perm: 'recon:write', signed: true }, async (h) => adminSvc.runReconciliation(h.ctx, actorOf(h), h.body, h.meta));
   router.post('/api/admin/reconciliations/:id/resolve', { auth: 'admin', perm: 'recon:write', signed: true }, async (h) => adminSvc.resolveReconciliation(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
@@ -268,7 +306,11 @@ function registerAdminRoutes(router) {
   router.post('/api/admin/withdrawals/:id/approve', { auth: 'admin', perm: 'withdraw:write', signed: true }, async (h) => withdrawSvc.adminApproveWithdraw(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
   router.post('/api/admin/withdrawals/:id/reject', { auth: 'admin', perm: 'withdraw:write', signed: true }, async (h) => withdrawSvc.adminRejectWithdraw(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
   router.post('/api/admin/withdrawals/:id/pay', { auth: 'admin', perm: 'withdraw:write', signed: true }, async (h) => withdrawSvc.adminPayWithdraw(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
-  router.get('/api/admin/withdraw-rules', { auth: 'admin', perm: 'withdraw:read' }, async (h) => configSvc.getWithdrawRules(h.ctx.store));
+  router.get('/api/admin/withdraw-rules', { auth: 'admin', perm: 'withdraw:read' }, async (h) => {
+    const rules = await configSvc.getWithdrawRules(h.ctx.store);
+    const wechatTransfer = require('../integrations/wechatTransfer');
+    return { ...rules, autoPayoutChannel: wechatTransfer.describeConfig(h.ctx.config) };
+  });
   router.put('/api/admin/withdraw-rules', { auth: 'admin', perm: 'withdraw:write', signed: true }, async (h) => adminSvc.updateWithdrawRules(h.ctx, actorOf(h), h.body, h.meta));
   router.get('/api/admin/withdraw-batches', { auth: 'admin', perm: 'withdraw:read' }, async (h) => withdrawSvc.listWithdrawBatches(h.ctx));
   router.post('/api/admin/withdraw-batches', { auth: 'admin', perm: 'withdraw:write', signed: true }, async (h) => withdrawSvc.createPayoutBatch(h.ctx, actorOf(h), h.body, h.meta));
@@ -288,6 +330,8 @@ function registerAdminRoutes(router) {
   /* ---------- 数据报表 ---------- */
   router.get('/api/admin/reports/overview', { auth: 'admin', perm: 'reports:read' }, async (h) => adminSvc.reportOverview(h.ctx, h.query));
   router.get('/api/admin/reports/channels', { auth: 'admin', perm: 'reports:read' }, async (h) => adminSvc.reportByChannelOrProduct(h.ctx, h.query));
+  router.get('/api/admin/reports/realtime-commission', { auth: 'admin', perm: 'reports:read' }, async (h) => adminSvc.reportRealtimeCommission(h.ctx, h.query));
+  router.get('/api/admin/reports/channel-profit', { auth: 'admin', perm: 'reports:read' }, async (h) => adminSvc.reportChannelProfit(h.ctx, h.query));
   router.get('/api/admin/reports/promoters', { auth: 'admin', perm: 'reports:read' }, async (h) => adminSvc.reportPromoters(h.ctx));
   router.get('/api/admin/reports/finance', { auth: 'admin', perm: 'reports:read' }, async (h) => adminSvc.reportFinance(h.ctx, h.query));
   router.get('/api/admin/reports/export', { auth: 'admin', perm: 'reports:export' }, async (h) => {
@@ -313,6 +357,49 @@ function registerAdminRoutes(router) {
   router.get('/api/admin/audit-logs', { auth: 'admin', perm: 'system:read' }, async (h) => adminSvc.listAuditLogs(h.ctx, h.query));
   router.get('/api/admin/alerts', { auth: 'admin', perm: 'system:read' }, async (h) => adminSvc.listAlerts(h.ctx, h.query));
   router.post('/api/admin/alerts/:id/resolve', { auth: 'admin', perm: 'system:write', signed: true }, async (h) => adminSvc.resolveAlert(h.ctx, actorOf(h), h.params.id, h.meta));
+
+  /* ---------- 四级角色：套餐配置 ---------- */
+  router.get('/api/admin/tier-plans', { auth: 'admin', perm: 'roles:read' }, async (h) => ({ items: await rolesSvc.getTierPlans(h.ctx.store) }));
+  router.put('/api/admin/tier-plans/:key', { auth: 'admin', perm: 'roles:write', signed: true }, async (h) => rolesSvc.saveTierPlan(h.ctx, actorOf(h), { ...(h.body || {}), key: h.params.key }, h.meta));
+  router.get('/api/admin/tier-plans/:key/versions', { auth: 'admin', perm: 'roles:read' }, async (h) => rolesSvc.getPlanVersions(h.ctx, h.params.key));
+  router.get('/api/admin/tier-payment-info', { auth: 'admin', perm: 'roles:read' }, async (h) => rolesSvc.getPaymentInfo(h.ctx));
+  router.put('/api/admin/tier-payment-info', { auth: 'admin', perm: 'roles:write', signed: true }, async (h) => rolesSvc.adminSavePaymentInfo(h.ctx, actorOf(h), h.body, h.meta));
+
+  /* ---------- 角色申请审核 ---------- */
+  router.get('/api/admin/tier-applications', { auth: 'admin', perm: 'applications:read' }, async (h) => rolesSvc.adminListApplications(h.ctx, h.query));
+  router.get('/api/admin/tier-applications/summary', { auth: 'admin', perm: 'applications:read' }, async (h) => rolesSvc.adminApplicationSummary(h.ctx));
+  router.get('/api/admin/tier-applications/:id', { auth: 'admin', perm: 'applications:read' }, async (h) => rolesSvc.adminGetApplication(h.ctx, h.admin, h.params.id));
+  router.post('/api/admin/tier-applications/:id/review', { auth: 'admin', perm: 'applications:write', signed: true }, async (h) => rolesSvc.adminReviewApplication(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+
+  /* ---------- 城市代理 / 续费 KPI / 区域经营总览 ---------- */
+  router.get('/api/admin/region-agents', { auth: 'admin', perm: 'regions:read' }, async (h) => rolesSvc.adminListRegionAgents(h.ctx, h.query));
+  router.post('/api/admin/region-agents/grant', { auth: 'admin', perm: 'regions:write', signed: true }, async (h) => rolesSvc.adminGrantRegionAgent(h.ctx, actorOf(h), h.body.userId, h.body, h.meta));
+  router.post('/api/admin/region-agents/:id/renew', { auth: 'admin', perm: 'regions:write', signed: true }, async (h) => rolesSvc.adminRenewRegionAgent(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  router.post('/api/admin/region-agents/:id/revoke', { auth: 'admin', perm: 'regions:write', signed: true }, async (h) => rolesSvc.adminRevokeRegionAgent(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  router.get('/api/admin/region-overview', { auth: 'admin', perm: 'regions:read' }, async (h) => rolesSvc.getRegionOverview(h.ctx, h.query));
+
+  /* ---------- 员工报备 / 员工管理 ---------- */
+  router.get('/api/admin/employee-reports', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.adminListReports(h.ctx, h.query));
+  router.post('/api/admin/employee-reports/review', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminReviewReports(h.ctx, actorOf(h), h.body, h.meta));
+  router.get('/api/admin/employee-policy', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.getEmployeePolicy(h.ctx));
+  router.put('/api/admin/employee-policy', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.saveEmployeePolicy(h.ctx, actorOf(h), h.body, h.meta));
+  router.get('/api/admin/employees', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.adminListEmployees(h.ctx, h.query));
+  router.post('/api/admin/employees/:id/unbind', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminUnbindEmployee(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  router.post('/api/admin/employees/:id/transfer', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminTransferEmployee(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  router.get('/api/admin/employee-change-requests', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.adminListEmployeeChangeRequests(h.ctx, h.query));
+  router.post('/api/admin/employee-change-requests/:id/review', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminReviewEmployeeChangeRequest(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  router.get('/api/admin/org-targets', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.listOrgTargets(h.ctx));
+
+  /* ---------- 账号管理（平台角色 + 合作伙伴账号） ---------- */
+  router.get('/api/admin/partners', { auth: 'admin', perm: 'partners:read' }, async (h) => accountsSvc.listAccounts(h.ctx, { ...h.query, accountType: 'partner' }));
+  router.get('/api/admin/partners/candidates', { auth: 'admin', perm: 'partners:read' }, async (h) => accountsSvc.listPartnerCandidates(h.ctx, h.query));
+  router.post('/api/admin/partners', { auth: 'admin', perm: 'partners:write', signed: true }, async (h) => accountsSvc.createPartnerAccount(h.ctx, actorOf(h), h.body, h.meta));
+  router.get('/api/admin/accounts', { auth: 'admin', perm: 'accounts:read' }, async (h) => accountsSvc.listAccounts(h.ctx, h.query));
+  router.post('/api/admin/accounts', { auth: 'admin', perm: 'accounts:write', signed: true }, async (h) => accountsSvc.createPlatformAccount(h.ctx, actorOf(h), h.body, h.meta));
+  router.post('/api/admin/accounts/:id/reset-password', { auth: 'admin', perm: 'accounts:write', signed: true }, async (h) => accountsSvc.resetAccountPassword(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  router.post('/api/admin/accounts/:id/status', { auth: 'admin', perm: 'accounts:write', signed: true }, async (h) => accountsSvc.updateAccountStatus(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
+  router.post('/api/admin/accounts/:id/test-login', { auth: 'admin', perm: 'accounts:write', signed: true }, async (h) => accountsSvc.testLogin(h.ctx, actorOf(h), h.params.id, h.meta));
+  router.get('/api/admin/accounts/:id/sessions', { auth: 'admin', perm: 'accounts:read' }, async (h) => accountsSvc.listAccountSessions(h.ctx, h.params.id));
 }
 
 module.exports = { registerAdminRoutes, actorOf };

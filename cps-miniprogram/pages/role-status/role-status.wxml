@@ -1,0 +1,109 @@
+<view class="page">
+  <view class="container">
+    <view class="loading" wx:if="{{loading}}">正在加载角色信息…</view>
+
+    <view class="empty" wx:elif="{{error}}">
+      <view class="empty-ic"><icon name="info" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">加载失败</b>
+      <span class="empty-desc">{{error}}</span>
+      <button class="btn" bindtap="retry">重新加载</button>
+    </view>
+
+    <view class="empty" wx:elif="{{isEmployee}}">
+      <view class="empty-ic"><icon name="user" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">员工账号</b>
+      <span class="empty-desc">员工账号不展示佣金、返利与推广角色信息</span>
+    </view>
+
+    <block wx:elif="{{role}}">
+      <view class="st-hero">
+        <text class="st-label">当前身份</text>
+        <b class="st-name">{{role.roleLabel}}</b>
+        <view class="st-sub">
+          <text wx:if="{{role.opened}}">推客等级 Lv{{role.level}}</text>
+          <text wx:else>尚未开通推客</text>
+          <text wx:if="{{role.serviceCity}}"> · 服务城市：{{role.serviceCity}}</text>
+          <text wx:if="{{role.expireAtText}}"> · 有效期至 {{role.expireAtText}}</text>
+        </view>
+      </view>
+
+      <view class="card" wx:if="{{role.role === 'region_agent'}}">
+        <view class="sec-head" style="margin-top:0"><b>区域代理数据</b><text class="small muted">查看本城团长人数、订单与佣金流水</text></view>
+        <button class="btn orange block sm" bindtap="goRegionAgent">进入区域代理中心</button>
+      </view>
+
+      <view class="card" wx:if="{{contactAppId}}">
+        <view class="sec-head" style="margin-top:0"><b>平台联系方式</b><text class="small muted">{{contactMissing ? '（未填写，平台无法联系您，请补充）' : '（平台审核时通过以下方式联系您）'}}</text></view>
+        <input class="input" type="number" maxlength="11" placeholder="联系电话（11位手机号）" value="{{contactPhone}}" bindinput="onContactPhoneInput" />
+        <input class="input" maxlength="40" placeholder="微信号（选填）" value="{{contactWechat}}" bindinput="onContactWechatInput" style="margin-top:12rpx" />
+        <button class="btn block sm" style="margin-top:16rpx" bindtap="saveContact" loading="{{savingContact}}" disabled="{{savingContact}}">保存联系方式</button>
+      </view>
+
+      <view class="card" wx:if="{{metrics}}">
+        <view class="sec-head" style="margin-top:0"><b>团队经营数据</b></view>
+        <view class="kv"><text class="kv-k">开通天数</text><text class="kv-v">{{metrics.openedDays}} 天</text></view>
+        <view class="kv"><text class="kv-k">团队人数</text><text class="kv-v">{{metrics.teamCount}} 人</text></view>
+        <view class="kv"><text class="kv-k">近 30 天团队有效订单</text><text class="kv-v">{{metrics.teamOrderCount30d}} 单</text></view>
+        <view class="kv"><text class="kv-k">近 30 天团队 GMV</text><text class="kv-v">¥{{metrics.teamGmvYuan}}</text></view>
+        <view class="kv"><text class="kv-k">累计有效订单</text><text class="kv-v">{{metrics.totalValidOrders}} 单</text></view>
+      </view>
+
+      <view class="sec-head"><b>我的申请</b></view>
+      <view class="empty" wx:if="{{!applications.length}}" style="padding:36rpx 20rpx">
+        <span class="empty-desc" style="margin-bottom:16rpx">暂无团长 / 区域代理申请记录</span>
+        <button class="btn soft" bindtap="goApps">查看角色体系并申请</button>
+      </view>
+
+      <view class="app-card" wx:for="{{applications}}" wx:key="key">
+        <view class="app-top">
+          <view>
+            <b>{{item.planName || item.roleLabel}}</b>
+            <text class="small muted" wx:if="{{item.cityName}}"> · {{item.cityName}}</text>
+          </view>
+          <text class="badge {{item.statusCls}}">{{item.statusLabel}}</text>
+        </view>
+        <view class="kv"><text class="kv-k">费用</text><text class="kv-v orange">¥{{item.priceYuan}}</text></view>
+        <view class="kv" wx:if="{{item.createdAtText}}"><text class="kv-k">提交时间</text><text class="kv-v">{{item.createdAtText}}</text></view>
+        <view class="kv" wx:if="{{item.expireAtText}}"><text class="kv-k">有效期至</text><text class="kv-v">{{item.expireAtText}}</text></view>
+        <view class="kv" wx:if="{{item.contactPhone || item.contactWechat}}"><text class="kv-k">联系方式</text><text class="kv-v">{{item.contactPhone}}{{item.contactPhone && item.contactWechat ? ' / ' : ''}}{{item.contactWechat}}</text></view>
+        <view class="kv" wx:if="{{item.reviewNote}}"><text class="kv-k">平台备注</text><text class="kv-v">{{item.reviewNote}}</text></view>
+        <view class="kv" wx:if="{{item.rejectReason}}"><text class="kv-k">{{item.status === 'rejected' ? '驳回原因' : '取消原因'}}</text><text class="kv-v red">{{item.rejectReason}}</text></view>
+        <view class="kv" wx:if="{{item.proofRejectReason}}"><text class="kv-k">凭证退回原因</text><text class="kv-v red">{{item.proofRejectReason}}</text></view>
+
+        <!-- 待审核 -->
+        <view class="app-note" wx:if="{{item.status === 'pending_review'}}">申请已提交，平台将在审核资质后通知您付款；请留意消息通知。</view>
+
+        <!-- 待付款：展示付款说明 + 上传凭证 -->
+        <block wx:if="{{item.status === 'pending_pay'}}">
+          <view class="app-pay">
+            <b>付款说明</b>
+            <text class="app-pay-tx">{{item.payContent || paymentInfo || '请按平台指引完成付款后上传转账凭证'}}</text>
+          </view>
+          <button class="btn block" data-id="{{item.id}}" bindtap="uploadProof" loading="{{submittingId === item.id}}" disabled="{{submittingId === item.id}}">{{submittingId === item.id ? '正在上传…' : '上传转账凭证'}}</button>
+        </block>
+
+        <!-- 已提交凭证：展示凭证 -->
+        <block wx:elif="{{item.status === 'pending_activate'}}">
+          <view class="app-proof" wx:if="{{item.proofUrl}}">
+            <text class="small muted">已上传凭证（点击查看大图）</text>
+            <image class="app-proof-img" src="{{item.proofUrl}}" mode="aspectFill" data-url="{{item.proofUrl}}" bindtap="previewProof" />
+          </view>
+          <view class="app-note">付款凭证已提交，等待平台确认收款并开通角色。</view>
+        </block>
+
+        <!-- 已开通 -->
+        <view class="app-note green" wx:elif="{{item.status === 'active'}}">角色已开通，合作伙伴账号由平台生成并通过消息通知下发。</view>
+
+        <!-- 驳回/取消：重新申请 -->
+        <block wx:elif="{{item.canReapply}}">
+          <button class="btn soft block" data-role="{{item.role}}" bindtap="reapply">重新申请</button>
+        </block>
+      </view>
+
+      <view class="tip" style="margin-top:8rpx">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>区域代理按城市等级定价且同城仅授权一家；年度考核按城市等级执行不同标准（一线、新一线、二线、三线及以下分别设置年度有效业绩目标与有效订单门槛），且需无违规、无欠款，达标次年续费享 7 折；区域代理还需建立并运营本市推客群、分享推广经验；到期未续费将释放城市并停用合作伙伴账号，推客资格不受影响。</text>
+      </view>
+    </block>
+  </view>
+</view>

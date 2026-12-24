@@ -21,6 +21,11 @@ test('分润 v2：未开通用户自购返现、分享需开通推客、单人�
     RATE_LIMIT_GLOBAL: '200000', RATE_LIMIT_LOGIN: '2000', RATE_LIMIT_USER_WRITE: '50000', RATE_LIMIT_ADMIN_WRITE: '50000',
     RATE_LIMIT_ORDER_PLACE: '5000', RATE_LIMIT_EXCHANGE: '5000', RATE_LIMIT_WITHDRAW: '5000', RATE_LIMIT_REFUND: '5000'
   });
+  // 合规变更：拼多多渠道已从公开端下线，分润测试商品 p1 改由已接入且合规的美团渠道承载（净佣金参数不变）
+  await app.ctx.store.update('products', 'p1', {
+    platform: '美团', channelKey: 'meituan', channelType: 'direct',
+    compares: [{ platform: '美团', priceCents: 5900, note: '券后价' }]
+  });
   const addr = await app.listen(0, '127.0.0.1');
   const base = addr.url;
   t.after(async () => { await app.close(); });
@@ -65,28 +70,29 @@ test('分润 v2：未开通用户自购返现、分享需开通推客、单人�
   const superAdmin = await loginAdmin('admin', '123456');
   const financeAdmin = await loginAdmin('finance', '123456');
 
-  // 默认分润配置为 v2 单层规则
+  // 默认分润配置为 v5 单层规则（自购 45% 全等级一致）
   let r = await adminCall(superAdmin, 'GET', '/api/admin/configs/commission');
   assert.equal(r.status, 200, r.text);
   const cfg = r.data.config;
-  assert.equal(cfg.version, 2);
-  assert.deepEqual(cfg.rSelf, { 1: 3500, 2: 3500, 3: 3500 });
+  assert.equal(cfg.version, 5);
+  assert.deepEqual(cfg.rSelf, { 1: 4500, 2: 4500, 3: 4500 });
   assert.deepEqual(cfg.rShareNormal, { 1: 2000, 2: 2500, 3: 3000 });
-  assert.deepEqual(cfg.rShareTeam, { 1: 2500, 2: 3000, 3: 3500 });
-  assert.equal(cfg.rLeader, 1000);
-  assert.equal(cfg.capNormalBps, 6500);
-  assert.equal(cfg.capTeamBps, 7500);
+  assert.deepEqual(cfg.rShareTeam, { 1: 2000, 2: 2500, 3: 3000 });
+  assert.equal(cfg.rLeader, 500);
+  assert.equal(cfg.rRegional, 1000);
+  assert.equal(cfg.capNormalBps, 7500);
+  assert.equal(cfg.capTeamBps, 8000);
 
   // 未开通推客的普通用户 B1：只能自购拿返现，不能生成推广分享链接
   const B1 = await loginUser('cv2-buyer1', '未开通买家');
   r = await userCall(B1, 'GET', '/api/products/p1');
   assert.equal(r.status, 200, r.text);
-  assert.equal(r.data.estimateBeans, 252, '未开通用户也应看到自购预估返现 35% = 252 豆');
+  assert.equal(r.data.estimateBeans, 324, '未开通用户也应看到自购预估返现 45% = 324 豆');
   r = await userCall(B1, 'POST', '/api/promoter/links', { productId: 'p1' });
   assert.equal(r.status, 403, r.text);
   assert.ok(String(r.data.message).includes('开通推客'));
 
-  // 未开通用户自购下单并结算 → 252 豆到账
+  // 未开通用户自购下单并结算 → 324 豆到账
   r = await userCall(B1, 'POST', '/api/click', { productId: 'p1' });
   assert.equal(r.status, 200, r.text);
   const clickToken1 = r.data.clickToken;
@@ -101,12 +107,12 @@ test('分润 v2：未开通用户自购返现、分享需开通推客、单人�
   assert.equal(r.status, 200, r.text);
   r = await userCall(B1, 'GET', '/api/beans/account');
   assert.equal(r.status, 200, r.text);
-  assert.equal(r.data.availableBeans, 252);
+  assert.equal(r.data.availableBeans, 324);
   const o1 = await app.ctx.store.get('orders', order1);
-  assert.equal(o1.commissionSnapshot.buyerSelfCents, 252);
-  assert.equal(o1.commissionSnapshot.buyerRateBps, 3500);
+  assert.equal(o1.commissionSnapshot.buyerSelfCents, 324);
+  assert.equal(o1.commissionSnapshot.buyerRateBps, 4500);
 
-  // 开通推客的分享人 A：分享给未开通用户 B2 下单 → B2 自购 252 + A 普通分享 Lv1 20% = 144
+  // 开通推客的分享人 A：分享给未开通用户 B2 下单 → B2 自购 324 + A 普通分享 Lv1 20% = 144
   const A = await loginUser('cv2-sharer', '推客A');
   await userCall(A, 'POST', '/api/auth/phone', { phone: '13800003001', agreed: true });
   await userCall(A, 'POST', '/api/user/realname', { name: '推客甲', idNumber: '110101199001017701', realNameAgreed: true, taxAgreed: true });
@@ -129,16 +135,15 @@ test('分润 v2：未开通用户自购返现、分享需开通推客、单人�
   r = await adminCall(superAdmin, 'POST', `/api/admin/orders/${order2}/settle`, { reason: '结算入账' });
   assert.equal(r.status, 200, r.text);
   const o2 = await app.ctx.store.get('orders', order2);
-  assert.equal(o2.commissionSnapshot.buyerSelfCents, 252);
+  assert.equal(o2.commissionSnapshot.buyerSelfCents, 324);
   assert.equal(o2.commissionSnapshot.sharerCommissionCents, 144);
   assert.equal(o2.commissionSnapshot.sharerRateType, 'r_share_normal');
-  assert.equal(o2.commissionSnapshot.chainTotalCents, 396);
-  assert.equal((await userCall(B2, 'GET', '/api/beans/account')).data.availableBeans, 252);
+  assert.equal(o2.commissionSnapshot.chainTotalCents, 468);
+  assert.equal((await userCall(B2, 'GET', '/api/beans/account')).data.availableBeans, 324);
   assert.equal((await userCall(A, 'GET', '/api/beans/account')).data.availableBeans, 144);
 
   // 后台给 A 设置单人专属分享佣金 10%：仅影响生效后的新订单，仍受封顶约束
-  r = await adminCall(superAdmin, 'POST', `/api/admin/promoters/${A.user.id}/commission-override`, { rShareBps: 1000, reason: '缺少原因' });
-  assert.equal(r.status, 400, r.text);
+  // 管理端调整已改为单管理员确认+审计留痕（双人复核简化）
   let g = await grantFor(financeAdmin, 'commission_override', A.user.id);
   r = await adminCall(superAdmin, 'POST', `/api/admin/promoters/${A.user.id}/commission-override`, { rShareBps: 1000, reason: '核心推广者测试', reviewGrantId: g });
   assert.equal(r.status, 200, r.text);
@@ -158,7 +163,7 @@ test('分润 v2：未开通用户自购返现、分享需开通推客、单人�
   r = await adminCall(superAdmin, 'POST', `/api/admin/orders/${order3}/settle`, { reason: '结算入账' });
   assert.equal(r.status, 200, r.text);
   const o3 = await app.ctx.store.get('orders', order3);
-  assert.equal(o3.commissionSnapshot.buyerSelfCents, 252);
+  assert.equal(o3.commissionSnapshot.buyerSelfCents, 324);
   assert.equal(o3.commissionSnapshot.sharerCommissionCents, 72, '专属 10% 分享佣金 = 72 豆');
   assert.equal(o3.commissionSnapshot.sharerRateType, 'r_share_override');
   assert.equal((await userCall(A, 'GET', '/api/beans/account')).data.availableBeans, 144 + 72);

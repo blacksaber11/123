@@ -1,0 +1,4 @@
+.ic-img {
+  display: block;
+  flex: none;
+}

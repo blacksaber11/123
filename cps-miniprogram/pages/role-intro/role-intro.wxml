@@ -1,0 +1,102 @@
+<view class="page role-page">
+  <view class="container">
+    <view class="loading" wx:if="{{loading}}">正在加载区域代理信息…</view>
+
+    <view class="empty" wx:elif="{{error}}">
+      <view class="empty-ic"><icon name="info" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">加载失败</b>
+      <span class="empty-desc">{{error}}</span>
+      <button class="btn" bindtap="retry">重新加载</button>
+    </view>
+
+    <block wx:else>
+      <view class="role-hero">
+        <text class="rh-label">区域代理招商</text>
+        <b class="rh-name">城市独家 · 享区域代理津贴</b>
+        <text class="rh-sub">授权城市内本地生活有效订单，以用户返利为基准计算区域代理津贴 · 一城一代理</text>
+      </view>
+
+      <block wx:if="{{isEmployee}}">
+        <view class="tip" style="margin-bottom:19rpx">
+          <icon name="info" color="blue" size="{{26}}" />
+          <text>当前为员工账号，消费与拓展贡献由所属组织统一结算，暂不支持角色申请与收益展示。</text>
+        </view>
+      </block>
+
+      <view class="card" wx:if="{{pendingCount > 0}}" style="display:flex;align-items:center;justify-content:space-between" bindtap="goStatus">
+        <view>
+          <b style="font-size:26rpx">你有 {{pendingCount}} 条处理中的区域代理申请</b>
+          <view class="small muted">查看审核进度、付款说明与凭证上传</view>
+        </view>
+        <text class="badge orange">查看 ›</text>
+      </view>
+
+      <view class="card" wx:if="{{isRegionAgent}}" style="border:2rpx solid #FFD9B8">
+        <view class="lv-top">
+          <view>
+            <b style="font-size:28rpx">{{agentCity}}区域代理中心</b>
+            <view class="small muted">已开通区域代理 · 到期日期 {{agentExpireText || '—'}}</view>
+          </view>
+          <text class="badge orange">已开通</text>
+        </view>
+        <view class="tip orange" style="margin-top:12rpx">
+          <icon name="info" color="brand" size="{{26}}" />
+          <text>可查看 {{agentCity}} 的全部团长与全部用户（做好区分）；同城仅授权一个区域代理账号，团长或个人账号只隶属于一个区域代理。</text>
+        </view>
+        <button class="btn orange block" style="margin-top:16rpx" bindtap="goAgentConsole">查看{{agentCity}}代理数据</button>
+      </view>
+
+      <view class="sec-head"><b>区域代理（城市独家）</b></view>
+      <view class="card" style="padding:18rpx 22rpx;margin-bottom:12rpx">
+        <b style="font-size:26rpx">区域代理优势</b>
+        <view class="tip orange" style="margin-top:10rpx">
+          <icon name="info" color="brand" size="{{26}}" />
+          <text>授权城市内本地生活（到店团购、外卖、闪购等）产生有效订单，区域代理可按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 获得区域代理津贴（约为用户返利的 10%～18%，代理本人购买或分享不发放）。</text>
+        </view>
+        <view class="kv" wx:for="{{benefits.region_agent}}" wx:key="*this">
+          <text class="kv-k" style="flex:1">· {{item}}</text>
+        </view>
+      </view>
+      <view class="card">
+        <b style="font-size:26rpx">区域代理津贴怎么算？</b>
+        <view class="rule-list" style="margin-top:10rpx">
+          <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx">以用户拿到的返利为 1，区域代理津贴 =（用户返利 + 推客返佣 + 团长管理津贴）× 10%。</text></view>
+          <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx">约为用户返利的 10%～18%，仅授权城市内本地生活有效订单可享。</text></view>
+          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx">代理本人购买或分享不发放；代理兼团长时同一订单只发区域代理津贴、不重复发团长津贴。</text></view>
+        </view>
+      </view>
+      <view class="ra-levels">
+        <view class="card ra-card" wx:for="{{regionLevels}}" wx:key="key">
+          <view class="lv-top">
+            <b style="font-size:27rpx">{{item.cityLevelLabel}}城市</b>
+            <view class="lv-price"><b class="orange">¥{{item.priceYuan}}</b><span class="small muted">/ 年</span></view>
+          </view>
+          <view class="kv"><text class="kv-k">年度考核（{{item.cityLevelLabel}}标准）</text><text class="kv-v">年度有效业绩 ≥ ¥{{item.targetYuan}} 且年度有效订单 ≥ {{item.minOrders}} 单，且无违规、无欠款</text></view>
+          <view class="kv"><text class="kv-k">城市运营职责</text><text class="kv-v">建立并运营本市推客群，分享推广经验，协助团长和推客成长</text></view>
+          <view class="kv"><text class="kv-k">达标次年续费</text><text class="kv-v green">¥{{item.renewalYuan}}（{{item.discountText}}）</text></view>
+          <view class="small muted" style="margin-top:8rpx">申请条件：{{item.thresholdText}}</view>
+        </view>
+      </view>
+      <view class="tip" wx:if="{{regionNote}}">
+        <icon name="info" color="blue" size="{{26}}" />
+        <text>{{regionNote}}</text>
+      </view>
+
+      <view class="btn-row">
+        <button wx:if="{{isRegionAgent}}" class="btn orange" bindtap="goAgentConsole">查看{{agentCity}}代理数据</button>
+        <button wx:else class="btn" data-role="region_agent" bindtap="goApply" disabled="{{isEmployee}}">申请区域代理</button>
+      </view>
+      <view class="small muted center-link" bindtap="goStatus">查看我的角色与申请进度 ›</view>
+
+      <view class="sec-head"><b>分佣规则说明</b></view>
+      <view class="card">
+        <view class="rule-list">
+          <view class="rule-item" wx:for="{{rulesItems}}" wx:key="index">
+            <text class="rule-no">{{index + 1}}</text>
+            <text class="rule-tx">{{item}}</text>
+          </view>
+        </view>
+      </view>
+    </block>
+  </view>
+</view>

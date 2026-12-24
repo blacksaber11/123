@@ -13,16 +13,24 @@ const DEFAULT_LEVELS = {
   }
 };
 
+// 提现默认规则：最低 10 元、单笔/单日累计上限 20,000 元、单日累计达 5,000 元转人工复核
 const DEFAULT_WITHDRAW_RULES = {
-  minAmountCents: 100,
-  maxAmountCents: 500000,
-  dailyMaxCount: 5,
-  dailyAutoApproveThresholdCents: 50000,
+  rulesVersion: 2,
+  minAmountCents: 1000,
+  maxAmountCents: 2000000,
+  dailyMaxAmountCents: 2000000,
+  dailyMaxCount: 3,
+  dailyAutoApproveThresholdCents: 500000,
   feeRateBps: 0,
   approvalMode: 'hybrid',
   payoutMethod: 'wechat',
-  note: '规则按后台配置；打款失败/驳回解冻退回余额'
+  // 微信商家转账自动打款：默认关闭；开启后仅对审核通过且金额不超过阈值的提现自动打款，超过阈值仍走人工打款
+  autoPayoutEnabled: false,
+  autoPayoutMaxCents: 50000,
+  note: '规则按后台配置；最低提现 10 元、单笔及单日累计上限 20,000 元、单日累计达 5,000 元转人工复核；打款失败/驳回/撤销解冻退回余额；自动打款默认关闭'
 };
+// 旧版默认提现规则（用于识别历史上以旧默认值落库的 system_params，读取时平滑迁移到新规则）
+const LEGACY_WITHDRAW_RULES = { minAmountCents: 100, maxAmountCents: 500000, dailyAutoApproveThresholdCents: 50000, dailyMaxCount: 5 };
 
 const DEFAULT_RISK_RULES = {
   rules: [
@@ -66,7 +74,7 @@ function normalizeProductPolicy(current, patch) {
   const next = { ...DEFAULT_PRODUCT_POLICY, ...base };
   if (patch === undefined || patch === null) return next;
   if (typeof patch !== 'object' || Array.isArray(patch)) throw badRequest('productPolicy 必须为对象');
-  const boolKeys = ['pasteLookupEnabled', 'dynamicResolveEnabled', 'onlyConnectedPlatforms', 'allowNoCouponProducts', 'noCouponRebateEnabled', 'strictCompare'];
+  const boolKeys = ['pasteLookupEnabled', 'dynamicResolveEnabled', 'onlyConnectedPlatforms', 'allowNoCouponProducts', 'noCouponRebateEnabled', 'strictCompare', 'taobaoPurchaseOpen'];
   for (const k of boolKeys) {
     if (patch[k] !== undefined) {
       if (typeof patch[k] !== 'boolean') throw badRequest(`${k} 必须为布尔值`);
@@ -123,6 +131,8 @@ const REVIEW_ACTION_PERMS = {
   beans_adjust: 'finance:write',
   channel_config_save: 'channels:write',
   withdraw_pay: 'withdraw:write',
+  withdraw_approve: 'withdraw:write',
+  withdraw_reject: 'withdraw:write',
   payout_batch_pay: 'withdraw:write',
   product_create: 'finance:write',
   product_update: 'finance:write',
@@ -157,34 +167,44 @@ async function createReviewGrant(ctx, reviewer, input, meta = {}) {
   });
 }
 
-async function verifyDualReview(tx, actor, reviewInput, action, target, allowedRoles = ['super_admin', 'ops', 'finance']) {
-  if (!actor || actor.type !== 'admin') throw forbidden('仅管理员可执行该操作');
-  const grantId = typeof reviewInput === 'string'
-    ? reviewInput
-    : (reviewInput && (reviewInput.reviewGrantId || reviewInput.grantId));
-  if (!grantId) throw badRequest('该操作需由第二复核人先生成一次性复核授权（reviewGrantId）');
-  const grant = await tx.get('review_grants', String(grantId));
-  if (!grant) throw badRequest('复核授权不存在');
-  const nowMs = Date.now();
-  if (grant.usedAt) throw badRequest('复核授权已使用，请重新申请');
-  if (grant.expiresAt <= nowMs) throw badRequest('复核授权已过期，请重新申请');
-  if (grant.action !== action) throw badRequest('复核授权动作不匹配');
-  const expectedTarget = String(target === undefined || target === null ? '' : target);
-  if (String(grant.target || '') !== expectedTarget) throw badRequest('复核授权对象不匹配');
-  if (grant.reviewerId === actor.id) throw badRequest('复核人不能与操作人相同');
-  const reviewer = await tx.get('admin_users', grant.reviewerId);
-  if (!reviewer || reviewer.status !== 'active') throw badRequest('复核人不存在或已停用');
-  if (!allowedRoles.includes(reviewer.role)) throw badRequest('复核人角色无复核权限');
-  const { hasPerm } = require('../http/permissions');
-  if (grant.permission && !hasPerm(reviewer.role, grant.permission)) throw badRequest('复核人已无该操作权限');
-  await tx.update('review_grants', grant.id, { usedAt: nowMs, usedBy: actor.id }, { expectedVersion: grant._v });
-  return { reviewer, action, grantId: grant.id };
+/**
+ * 高风险操作确认（已取消双人复核与二次密码验证）：
+ * 管理端修改操作直接执行，仅保留操作人审计留痕。
+ * 保持函数名与调用签名兼容，返回 { reviewer: actor, action, singleConfirm: true }。
+ */
+async function verifyDualReview(tx, actor, reviewInput, action, target) {
+  if (!actor || (actor.type !== 'admin' && actor.type !== 'partner')) throw forbidden('仅管理员或合作伙伴可执行该操作');
+  return { ok: true, reviewer: actor, action, grantId: null, singleConfirm: true };
 }
+
+const COMMISSION_CONFIG_VERSION = 5;
 
 async function getCommissionConfig(storeOrTx) {
   const doc = await storeOrTx.get('configs', 'commission');
   if (!doc) return { ...normalizeConfig(DEFAULT_CONFIG), configVersion: DEFAULT_CONFIG.version };
-  return normalizeConfig({ ...DEFAULT_CONFIG, ...doc.config, version: doc.version });
+  const raw = { ...DEFAULT_CONFIG, ...doc.config };
+  let version = Number(doc.version) || 0;
+  // v5 平滑迁移：自购 45%；分享 Lv1/Lv2/Lv3 20%/25%/30%；团长管理津贴 5%；
+  // 区域代理津贴 10%（基数为平台实际分给用户/推客/团长的佣金，不再是订单净佣金 C）；
+  // 封顶：普通 75%、团内 80%、区域代理城市本地生活 90%（平台至少留存 10%）
+  if (version < COMMISSION_CONFIG_VERSION) {
+    raw.rSelf = { ...DEFAULT_CONFIG.rSelf };
+    raw.rSelfTeam = { ...DEFAULT_CONFIG.rSelfTeam };
+    raw.rShareNormal = { ...DEFAULT_CONFIG.rShareNormal };
+    raw.rShareTeam = { ...DEFAULT_CONFIG.rShareTeam };
+    raw.rShare = { ...DEFAULT_CONFIG.rShare };
+    raw.rLeader = DEFAULT_CONFIG.rLeader;
+    raw.rRegional = DEFAULT_CONFIG.rRegional;
+    raw.rRoleShare = DEFAULT_CONFIG.rRoleShare;
+    raw.rEmployeeOrder = DEFAULT_CONFIG.rEmployeeOrder;
+    raw.rEmployeeExpand = DEFAULT_CONFIG.rEmployeeExpand;
+    raw.capNormalBps = DEFAULT_CONFIG.capNormalBps;
+    raw.capTeamBps = DEFAULT_CONFIG.capTeamBps;
+    raw.capRegionalBps = DEFAULT_CONFIG.capRegionalBps;
+    if (raw.activityRateBps === undefined) raw.activityRateBps = DEFAULT_CONFIG.activityRateBps;
+    version = COMMISSION_CONFIG_VERSION;
+  }
+  return normalizeConfig({ ...raw, version });
 }
 
 async function getPromoterLevels(storeOrTx) {
@@ -200,7 +220,18 @@ async function getParam(storeOrTx, key, fallback) {
 }
 
 async function getWithdrawRules(storeOrTx) {
-  return getParam(storeOrTx, 'withdraw_rules', DEFAULT_WITHDRAW_RULES);
+  const doc = await storeOrTx.get('system_params', 'withdraw_rules');
+  if (!doc) return { ...DEFAULT_WITHDRAW_RULES };
+  const saved = doc.value || {};
+  const merged = { ...DEFAULT_WITHDRAW_RULES, ...saved };
+  // 历史数据迁移：未带规则版本且字段仍等于旧默认值的，升级为新默认规则；后台已自定义过的值保持不变
+  if (!saved.rulesVersion) {
+    for (const k of Object.keys(LEGACY_WITHDRAW_RULES)) {
+      if (saved[k] === undefined || saved[k] === LEGACY_WITHDRAW_RULES[k]) merged[k] = DEFAULT_WITHDRAW_RULES[k];
+    }
+    merged.rulesVersion = DEFAULT_WITHDRAW_RULES.rulesVersion;
+  }
+  return merged;
 }
 
 async function getRiskRules(storeOrTx) {

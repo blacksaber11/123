@@ -1,0 +1,26 @@
+/* 关于算利聚合 */
+.about-page { background: linear-gradient(180deg, #FFF3E8 0%, #F4F6F9 380rpx); min-height: 100vh; }
+.about-wrap { padding-top: 30rpx; padding-bottom: 48rpx; }
+.about-hero { display: flex; flex-direction: column; align-items: center; padding: 18rpx 0 30rpx; }
+.about-logo { width: 132rpx; height: 132rpx; border-radius: 34rpx; background: linear-gradient(135deg, #FF8A3D 0%, #FF4D2D 100%); box-shadow: 0 14rpx 30rpx rgba(255, 90, 31, .28); display: flex; align-items: baseline; justify-content: center; padding-top: 26rpx; box-sizing: border-box; }
+.about-logo-txt { color: #fff; font-size: 62rpx; font-weight: 900; line-height: 1; }
+.about-logo-sub { color: rgba(255, 255, 255, .92); font-size: 30rpx; font-weight: 800; margin-left: 4rpx; }
+.about-name { margin-top: 20rpx; font-size: 38rpx; font-weight: 900; color: #1F2329; letter-spacing: 2rpx; }
+.about-slogan { margin-top: 10rpx; font-size: 24rpx; color: #8B93A1; }
+.about-ver { margin-top: 16rpx; font-size: 22rpx; font-weight: 700; color: #FF6A1F; background: #FFF1E8; padding: 8rpx 22rpx; border-radius: 999rpx; }
+
+.about-card { background: #fff; border-radius: 26rpx; padding: 28rpx; margin-bottom: 20rpx; box-shadow: 0 10rpx 28rpx rgba(31, 35, 41, .05); }
+.about-card-title { display: flex; align-items: center; gap: 14rpx; font-size: 29rpx; font-weight: 800; color: #1F2329; margin-bottom: 18rpx; }
+.at-bar { width: 8rpx; height: 28rpx; border-radius: 6rpx; background: linear-gradient(180deg, #FF8A3D, #FF4D2D); }
+.about-p { font-size: 25rpx; color: #4B5363; line-height: 1.85; margin-bottom: 14rpx; }
+.about-p:last-child { margin-bottom: 0; }
+.about-li { font-size: 24rpx; color: #5B6373; line-height: 1.8; margin-bottom: 10rpx; }
+.about-li:last-child { margin-bottom: 0; }
+
+.about-feat { display: flex; align-items: flex-start; gap: 16rpx; padding: 12rpx 0; }
+.af-ic { flex: none; width: 64rpx; height: 64rpx; border-radius: 20rpx; display: flex; align-items: center; justify-content: center; }
+.af-ic + .flex1 b { display: block; font-size: 27rpx; color: #1F2329; margin-bottom: 6rpx; }
+.af-desc { font-size: 23rpx; color: #7A8291; line-height: 1.65; }
+
+.about-foot { text-align: center; font-size: 25rpx; font-weight: 700; color: #FF6A1F; margin-top: 10rpx; }
+.about-copy { text-align: center; font-size: 21rpx; color: #A5ADBA; margin-top: 12rpx; }

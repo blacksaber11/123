@@ -10175,7 +10175,9 @@
       })
       if (!root) return
       const box = root.body.querySelector('#pd-target-list')
-      const okBtn = root.body.querySelector('#pd-target-ok')
+      /* 确认按钮在 modal-foot 里，不在 modal-body，取错容器会让 okBtn 为 null，
+         后续绑定点击与启用逻辑全部失效，表现为按钮一直是灰色 */
+      const okBtn = root.foot.querySelector('#pd-target-ok')
 
       function renderTargets(items) {
         if (!items.length) {
@@ -10226,7 +10228,7 @@
           })
           closeModal()
           PRODUCT_PICK.clear()
-          toast('已转移 ' + num(res.moved) + ' 个商品' + (res.skipped && res.skipped.length ? '，跳过 ' + res.skipped.length + ' 个' : ''))
+          toast('已转移 ' + num(res.moved) + ' 个商品' + (res.movedChats ? '、' + num(res.movedChats) + ' 条对话' : '') + (res.skipped && res.skipped.length ? '，跳过 ' + res.skipped.length + ' 个' : ''))
           load()
         } catch (err) {
           toast(err.message, 'err')
@@ -10578,7 +10580,8 @@
       })
       if (!root) return
       const box = root.body.querySelector('#dm-target-list')
-      const okBtn = root.body.querySelector('#dm-target-ok')
+      /* 与商品转移同因：确认按钮在 modal-foot，必须从 root.foot 取 */
+      const okBtn = root.foot.querySelector('#dm-target-ok')
 
       function renderTargets(items) {
         if (!items.length) {
@@ -10629,7 +10632,7 @@
           })
           closeModal()
           DEMAND_PICK.clear()
-          toast('已转移 ' + num(res.moved) + ' 个需求' + (res.skipped && res.skipped.length ? '，跳过 ' + res.skipped.length + ' 个' : ''))
+          toast('已转移 ' + num(res.moved) + ' 个需求' + (res.movedChats ? '、' + num(res.movedChats) + ' 条对话' : '') + (res.skipped && res.skipped.length ? '，跳过 ' + res.skipped.length + ' 个' : ''))
           load()
         } catch (err) {
           toast(err.message, 'err')

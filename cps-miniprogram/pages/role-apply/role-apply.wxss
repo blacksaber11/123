@@ -1,0 +1,11 @@
+.ap-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 18rpx; margin-bottom: 14rpx; }
+.ap-price { text-align: right; flex: none; }
+.ap-price b { font-size: 38rpx; font-weight: 800; }
+.ap-ori { display: block; font-size: 20rpx; color: #B1B7C2; text-decoration: line-through; }
+.city-tabs { display: flex; flex-wrap: wrap; gap: 12rpx; margin: 18rpx 0 14rpx; }
+.city-empty { text-align: center; padding: 30rpx 0; font-size: 23rpx; color: #8B93A1; }
+.city-list { max-height: 520rpx; overflow-y: auto; }
+.city-item { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; padding: 18rpx 6rpx; border-top: 1rpx dashed #EEF1F5; }
+.city-item b { font-size: 26rpx; font-weight: 600; }
+.city-item.cur b { color: #E8430C; }
+.city-item.disabled { opacity: .55; }

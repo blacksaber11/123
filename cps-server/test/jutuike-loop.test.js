@@ -166,7 +166,7 @@ test('聚推客真实交易闭环：活动转链 sid → click_log → 订单归
     return {
       ok: true, status: 200, json: async () => ({
         code: 1, msg: '【success】',
-        data: { total: 1, per_page: 100, current_page: 1, last_page: 1, data: [{ order_sn: 'JT-NO-SID-1', sid: 'unknown_sid', act_id: 999, status: 1, pay_price: '10.00', jtk_share_fee: '1.00' }] }
+        data: { total: 1, per_page: 100, current_page: 1, last_page: 1, data: [{ order_sn: 'JT-NO-SID-1', sid: 'unknown_sid', act_id: 999, status: 1, pay_price: '10.00', jtk_share_fee: '1.00', pay_time: '2020-01-01 00:00:00', create_time: '2020-01-01 00:00:00' }] }
       })
     };
   };

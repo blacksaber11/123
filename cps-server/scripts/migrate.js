@@ -14,7 +14,7 @@ const { createStore } = require('../src/store');
 
 /* 热点字段生成列与索引（供 src/store/query.js 下推使用；百万级商品/订单避免全表解析 JSON） */
 const FIELD_SPECS = {
-  products: [['status', 's'], ['scene', 's'], ['platform', 's'], ['category', 's'], ['channelKey', 's'], ['sortWeight', 'n'], ['priceCents', 'n'], ['netCCents', 'n'], ['updatedAt', 'n'], ['createdAt', 'n']],
+  products: [['status', 's'], ['scene', 's'], ['platform', 's'], ['category', 's'], ['channelKey', 's'], ['sortWeight', 'n'], ['priceCents', 'n'], ['netCCents', 'n'], ['updatedAt', 'n'], ['createdAt', 'n'], ['city', 's'], ['catalogScope', 's'], ['nearbyGrid', 's'], ['distanceKm', 'd'], ['couponCents', 'n'], ['ecSource', 's'], ['goodsSource', 's'], ['platformItemId', 's'], ['itemId', 's'], ['skuId', 's'], ['synthetic', 'b'], ['showcaseScore', 'score']],
   orders: [['status', 's'], ['settleAt', 'n'], ['createdAt', 'n'], ['creditedAt', 'n'], ['channelKey', 's'], ['orderType', 's'], ['buyerId', 's'], ['sharerId', 's'], ['teamId', 's'], ['productId', 's'], ['upstreamOrderId', 's'], ['partialRefundedCents', 'n'], ['payAmountCents', 'n'], ['netCCents', 'n']],
   users: [['createdAt', 'n'], ['opened', 'b'], ['riskStatus', 's'], ['leaderStatus', 's'], ['level', 'n'], ['nickname', 's'], ['phoneMask', 's']],
   withdraws: [['status', 's'], ['createdAt', 'n'], ['userId', 's'], ['batchId', 's'], ['realNameMask', 's']],
@@ -48,11 +48,23 @@ const FIELD_SPECS = {
 const INDEX_SPECS = {
   products: [
     ['idx_products_status_scene_sort', '(g_status, g_scene, g_sortWeight)'],
+    ['idx_products_status_channel_sort', '(g_status, g_channelKey, g_sortWeight)'],
+    ['idx_products_status_scene_channel_sort', '(g_status, g_scene, g_channelKey, g_sortWeight)'],
     ['idx_products_status_platform_sort', '(g_status, g_platform, g_sortWeight)'],
     ['idx_products_status_category_sort', '(g_status, g_category, g_sortWeight)'],
     ['idx_products_status_sort', '(g_status, g_sortWeight)'],
     ['idx_products_status_price', '(g_status, g_priceCents)'],
-    ['idx_products_status_updated', '(g_status, g_updatedAt)']
+    ['idx_products_status_updated', '(g_status, g_updatedAt)'],
+    ['idx_products_status_city_scope_scene_sort', '(g_status, g_city, g_catalogScope, g_scene, g_sortWeight)'],
+    ['idx_products_status_city_sort', '(g_status, g_city, g_sortWeight)'],
+    ['idx_products_status_scope_grid_dist', '(g_status, g_catalogScope, g_nearbyGrid, g_distanceKm)'],
+    ['idx_products_status_scene_netc', '(g_status, g_scene, g_netCCents)'],
+    ['idx_products_status_scene_price', '(g_status, g_scene, g_priceCents)'],
+    ['idx_products_status_platform_item', '(g_status, g_platformItemId)'],
+    ['idx_products_status_item', '(g_status, g_itemId)'],
+    ['idx_products_status_sku', '(g_status, g_skuId)'],
+    ['idx_products_status_synthetic', '(g_status, g_synthetic)'],
+    ['idx_products_status_scene_showcase', '(g_status, g_scene, g_showcaseScore)']
   ],
   orders: [
     ['idx_orders_status_settle', '(g_status, g_settleAt)'],
@@ -103,14 +115,25 @@ async function applyQueryOptimizations(conn, database) {
   const q = (lit) => `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.${lit}'))`;
   const clean = (lit) => `NULLIF(${q(lit)}, 'null')`;
   const colExpr = (field, kind) => {
+    if (kind === 'score') return `CASE WHEN JSON_EXTRACT(doc, '$.tbkClickUrl') IS NOT NULL AND CAST(${clean('priceCents')} AS SIGNED) BETWEEN 500 AND 29900 THEN GREATEST(0, CAST(${clean('netCCents')} AS SIGNED)) ELSE 0 END`;
     if (kind === 'n') return `CAST(${clean(field)} AS SIGNED)`;
+    if (kind === 'd') return `CAST(${clean(field)} AS DECIMAL(12,3))`;
     if (kind === 'b') return `CASE WHEN ${clean(field)} IN ('true','1') THEN 1 ELSE 0 END`;
     return clean(field);
+  };
+  // 新增字段按实际长度建列，避免组合索引超过 utf8mb4 3072 字节键长上限
+  const FIELD_TYPE_OVERRIDES = {
+    products: {
+      city: 'VARCHAR(64)', catalogScope: 'VARCHAR(32)', nearbyGrid: 'VARCHAR(64)',
+      ecSource: 'VARCHAR(32)', goodsSource: 'VARCHAR(32)',
+      platformItemId: 'VARCHAR(128)', itemId: 'VARCHAR(128)', skuId: 'VARCHAR(128)'
+    }
   };
   for (const [table, fields] of Object.entries(FIELD_SPECS)) {
     for (const [field, kind] of fields) {
       const colName = `g_${field}`;
-      const type = kind === 'n' ? 'BIGINT' : (kind === 'b' ? 'TINYINT' : 'VARCHAR(255)');
+      const override = FIELD_TYPE_OVERRIDES[table] && FIELD_TYPE_OVERRIDES[table][field];
+      const type = override || (kind === 'n' || kind === 'score' ? 'BIGINT' : (kind === 'b' ? 'TINYINT' : (kind === 'd' ? 'DECIMAL(12,3)' : 'VARCHAR(255)')));
       try {
         await conn.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${colName}\` ${type} GENERATED ALWAYS AS (${colExpr(field, kind)}) STORED`);
       } catch (e) {
@@ -131,6 +154,22 @@ async function applyQueryOptimizations(conn, database) {
     await conn.query(`ALTER TABLE \`products\` ADD COLUMN \`g_search\` TEXT GENERATED ALWAYS AS (CONCAT_WS(' ', ${safe('title')}, ${safe('spec')}, ${safe('brand')}, ${safe('platform')}, ${safe('category')})) STORED`);
   } catch (e) {
     if (e.code !== 'ER_DUP_FIELDNAME') throw new Error('创建商品检索生成列失败（需 MySQL 5.7+/8.0）：' + (e.code || e.message));
+  }
+  // 短检索列：与 g_search 同口径截断到 191 字，放进覆盖索引，关键词检索不再回表
+  try {
+    await conn.query('ALTER TABLE `products` ADD COLUMN `g_search_short` VARCHAR(191) GENERATED ALWAYS AS (LEFT(`g_search`, 191)) STORED');
+  } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw new Error('创建商品短检索生成列失败：' + (e.code || e.message));
+  }
+  for (const [idx, cols] of [
+    ['idx_products_kw_city', '(g_status, g_city, g_catalogScope, g_sortWeight, g_search_short)'],
+    ['idx_products_kw_scene_channel', '(g_status(16), g_scene(16), g_channelKey(32), g_sortWeight, g_search_short)']
+  ]) {
+    try {
+      await conn.query(`ALTER TABLE \`products\` ADD INDEX \`${idx}\` ${cols}`);
+    } catch (e) {
+      if (e.code !== 'ER_DUP_KEYNAME') throw e;
+    }
   }
   try {
     await conn.query('ALTER TABLE \`products\` ADD FULLTEXT INDEX \`ft_products_search\` (\`g_search\`) WITH PARSER ngram');

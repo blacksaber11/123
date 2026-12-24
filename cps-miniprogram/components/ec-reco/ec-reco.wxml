@@ -1,0 +1,32 @@
+<view class="ec-reco" wx:if="{{items.length}}">
+  <view class="er-head">
+    <view class="er-title">猜你喜欢</view>
+    <text class="er-sub">{{isEmployee ? '精选好物 · 本地团购 · 优惠下单' : '精选好物 · 本地团购 · 下单返金豆'}}</text>
+    <text class="er-pref" catchtap="openPref">偏好设置</text>
+  </view>
+  <view class="er-grid {{bounce ? 'lm-bounce' : ''}}">
+    <view class="er-card" wx:for="{{items}}" wx:key="rid" data-id="{{item.id}}" bindtap="open">
+      <view class="er-pic" style="background:{{item.bg}}">
+        <image wx:if="{{item.imageUrl}}" class="er-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+        <text wx:else class="er-emoji">{{item.emoji}}</text>
+        <text class="er-saved" wx:if="{{item.saved}}">券 ¥{{item.saved}}</text>
+      </view>
+      <view class="er-info">
+        <view class="er-name" wx:if="{{item.storeName}}">{{item.storeName}}</view>
+        <view class="er-title-tx">{{item.title}}</view>
+        <view class="er-beans" wx:if="{{item.beansText || item.afterText}}">
+          <text class="er-bean" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+          <text class="er-after" wx:if="{{item.afterText}}">{{item.afterText}}</text>
+        </view>
+        <view class="er-bottom">
+          <view class="er-price"><text class="er-rmb">¥</text>{{item.price}}</view>
+          <text class="er-ori" wx:if="{{item.hasSave}}">¥{{item.origPrice}}</text>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view class="er-more {{loadingMore ? 'lm-loading' : ''}}">
+    <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
+    <text wx:else>上拉加载更多好物</text>
+  </view>
+</view>

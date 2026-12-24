@@ -1,0 +1,55 @@
+<view class="page benefits-page">
+  <view class="benefit-hero">
+    <view class="bh-title">高返福利专区</view>
+    <view class="bh-sub">霸王餐 · 试吃官 · 免单卡 · 新客礼 · 打车/酒店高返</view>
+    <view class="bh-tip">点击活动直接生成专属入口，下单自动同步返金豆</view>
+  </view>
+
+  <view class="tip orange" style="margin-bottom:16rpx">
+    <icon name="info" color="brand" size="{{26}}" />
+    <text>部分活动仅限新客/首单、指定城市或指定时段参与；返利与结算周期以活动页实际规则为准，同一用户同一活动一般仅可享受一次优惠。</text>
+  </view>
+
+  <view wx:if="{{offline}}" class="tip orange" style="margin-bottom:16rpx">
+    <icon name="info" color="brand" size="{{26}}" />
+    <text>当前网络不可用，已展示本地缓存活动；联网后可下拉刷新最新活动。</text>
+  </view>
+
+  <view wx:if="{{loading}}" class="loading">正在加载福利活动…</view>
+  <block wx:else>
+    <view class="benefit-group" wx:for="{{groups}}" wx:for-item="grp" wx:key="key">
+      <view class="sec-head">
+        <view class="sec-title"><view class="sec-bar"></view><b>{{grp.name}}</b></view>
+        <text class="sec-count">{{grp.items.length}} 个可选</text>
+      </view>
+      <view class="act-grid">
+        <view class="act-card" wx:for="{{grp.items}}" wx:for-item="item" wx:key="id" data-id="{{item.id}}" bindtap="openAct">
+          <view class="act-pic">
+            <image wx:if="{{item.image}}" class="act-pic-img" src="{{item.image}}" mode="aspectFill" lazy-load="{{true}}" />
+            <view wx:else class="act-pic-empty"><icon name="gift" color="brand" size="{{48}}" /></view>
+            <view class="act-pic-badge">{{item.rewardLabel}}</view>
+            <view wx:if="{{item.sceneName}}" class="act-pic-scene">{{item.sceneName}}</view>
+          </view>
+          <view class="act-body">
+            <view class="act-title">{{item.title}}</view>
+            <view class="act-note">{{item.rules}}</view>
+            <view class="act-foot">
+              <text class="act-platform">{{item.platform}}</text>
+              <text class="act-go">去领取 ›</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{!groups.length}}" class="card">
+      <view class="empty">
+        <view class="empty-ic"><icon name="gift" color="brand" size="{{46}}" /></view>
+        <view class="empty-title">暂无可用的高返活动</view>
+        <view class="empty-desc">活动会持续上新，稍后再来看看</view>
+      </view>
+    </view>
+    <view wx:elif="{{total}}" class="end-note">— 已展示全部 {{total}} 个高返福利，下面继续看好物 —</view>
+    <ec-reco id="ecReco" page-key="benefits" />
+  </block>
+</view>

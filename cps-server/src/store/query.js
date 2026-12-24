@@ -7,12 +7,12 @@
  *   in: { field: [values] },          // IN 过滤
  *   search: { keyword, fields },      // 任一字段包含关键字（不区分大小写）
  *   orderBy, orderDir: 'asc'|'desc',
- *   limit (默认 50，最大 500), offset
+ *   limit (默认 50，最大 10000), offset
  * }
  * 文件存储：内存过滤排序后仅克隆当前页；MySQL：JSON_EXTRACT + LIMIT/OFFSET 下推数据库，避免整表加载。
  */
 function normSpec(spec = {}) {
-  const limit = Math.min(500, Math.max(1, Number(spec.limit) || 50));
+  const limit = Math.min(10000, Math.max(1, Number(spec.limit) || 50));
   const offset = Math.max(0, Number(spec.offset) || 0);
   const where = {};
   for (const [k, v] of Object.entries(spec.where || {})) {
@@ -43,9 +43,25 @@ function normSpec(spec = {}) {
   let search = null;
   if (spec.search && spec.search.keyword && Array.isArray(spec.search.fields) && spec.search.fields.length) {
     search = { keyword: String(spec.search.keyword).toLowerCase(), fields: spec.search.fields.map(String) };
+    // 召回词分组（别名/拼音/同义词/二元组）：词内 OR、词间 AND
+    if (Array.isArray(spec.search.tokenGroups)) {
+      const groups = spec.search.tokenGroups
+        .map(g => (Array.isArray(g) ? g.map(t => String(t).toLowerCase()).filter(Boolean) : []))
+        .filter(g => g.length);
+      if (groups.length) search.tokenGroups = groups;
+    }
   }
   const orderDir = String(spec.orderDir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
-  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset };
+  // 轻量字段投影：批量同步/对账只需少量字段时避免拉取整条大文档（JSON 体积可达数 KB）
+  let fields = null;
+  if (Array.isArray(spec.fields) && spec.fields.length) {
+    fields = spec.fields.map(f => assertField(String(f)));
+  }
+  const forceIndex = typeof spec.forceIndex === 'string' && /^[a-zA-Z0-9_]+$/.test(spec.forceIndex) ? spec.forceIndex : null;
+  const noIdOrder = spec.noIdOrder === true;
+  const likeSearch = spec.likeSearch === true;
+  const fulltextOrder = spec.fulltextOrder === true && !likeSearch && !!search && search.keyword.length >= 2;
+  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset, skipCount: spec.skipCount === true, fields, forceIndex, noIdOrder, likeSearch, fulltextOrder };
 }
 
 function matchesJs(doc, spec) {
@@ -152,8 +168,16 @@ const COLUMN_MAP = {
     status: { col: 'g_status' }, scene: { col: 'g_scene' }, platform: { col: 'g_platform' },
     category: { col: 'g_category' }, channelKey: { col: 'g_channelKey' },
     sortWeight: { col: 'g_sortWeight', num: true }, priceCents: { col: 'g_priceCents', num: true },
-    netCCents: { col: 'g_netCCents', num: true }, updatedAt: { col: 'g_updatedAt', num: true },
-    createdAt: { col: 'g_createdAt', num: true }
+    netCCents: { col: 'g_netCCents', num: true },
+    // updated_at / created_at 与生成列同值且有索引，排序走原生列避免全表扫描
+    updatedAt: { col: 'updated_at', num: true },
+    createdAt: { col: 'created_at', num: true },
+    city: { col: 'g_city' }, catalogScope: { col: 'g_catalogScope' }, nearbyGrid: { col: 'g_nearbyGrid' },
+    distanceKm: { col: 'g_distanceKm', num: true }, couponCents: { col: 'g_couponCents', num: true },
+    ecSource: { col: 'g_ecSource' }, goodsSource: { col: 'g_goodsSource' },
+    platformItemId: { col: 'g_platformItemId' }, itemId: { col: 'g_itemId' }, skuId: { col: 'g_skuId' },
+    synthetic: { col: 'g_synthetic', bool: true },
+    showcaseScore: { col: 'g_showcaseScore', num: true }
   },
   orders: {
     status: { col: 'g_status' }, settleAt: { col: 'g_settleAt', num: true },
@@ -221,6 +245,18 @@ function paramValue(table, field, v) {
   return String(v);
 }
 
+// 商品关键词检索的检索字段与 g_search 生成列口径一致：直接复用 STORED 生成列，避免逐行解析 5 个 JSON 字段；
+// 命中过滤/排序使用 g_search_short（VARCHAR(191)，已包含在检索覆盖索引里），索引扫描不再回表，冷查询从十余秒降到百毫秒级
+const PRODUCT_SEARCH_FIELDS = ['title', 'spec', 'brand', 'platform', 'category'];
+function productSearchHaystack(table, spec, forLike = true) {
+  const fields = (spec.search && spec.search.fields) || [];
+  if (tableKey(table) === 'products' && fields.length === PRODUCT_SEARCH_FIELDS.length && PRODUCT_SEARCH_FIELDS.every(f => fields.includes(f))) {
+    return forLike ? '`g_search_short`' : '`g_search`';
+  }
+  const cols = fields.map(f => fieldExpr(table, f));
+  return `CONCAT_WS(' ', ${cols.join(', ')})`;
+}
+
 function buildWhere(table, spec) {
   const params = [];
   const clauses = [];
@@ -245,7 +281,25 @@ function buildWhere(table, spec) {
   }
   if (spec.search) {
     const keyword = String(spec.search.keyword || '').trim();
-    if (tableKey(table) === 'products' && keyword.length >= 2) {
+    if (tableKey(table) === 'products' && keyword.length >= 2 && spec.likeSearch) {
+      // 索引范围扫描 + LIKE 检索：按二元组拆分关键词做 OR 匹配，召回口径对齐 ngram 全文索引（任一二元组命中即可），
+      // 再用 CONCAT_WS 拼接检索字段，避免逐字段 × 逐词重复解析 JSON
+      const haystack = productSearchHaystack(table, spec);
+      const groups = Array.isArray(spec.search.tokenGroups)
+        ? spec.search.tokenGroups.map(g => (Array.isArray(g) ? g : []).filter(Boolean).slice(0, 8)).filter(g => g.length)
+        : [];
+      if (groups.length) {
+        // 多词检索：每个词内部 OR（别名/同义词/二元组），词与词之间 AND（类京东/淘宝多关键词同时命中）
+        for (const group of groups) {
+          clauses.push(`(${group.map(() => `${haystack} LIKE ?`).join(' OR ')})`);
+          for (const t of group) params.push(`%${escapeLike(t)}%`);
+        }
+      } else {
+        const tokens = likeTokens(keyword);
+        clauses.push(`(${tokens.map(() => `${haystack} LIKE ?`).join(' OR ')})`);
+        for (const t of tokens) params.push(`%${escapeLike(t)}%`);
+      }
+    } else if (tableKey(table) === 'products' && keyword.length >= 2) {
       // 百万商品关键词检索走 ngram 全文索引；单字关键词回退 LIKE
       clauses.push('MATCH(g_search) AGAINST (? IN NATURAL LANGUAGE MODE)');
       params.push(keyword);
@@ -285,24 +339,74 @@ function assertField(f) {
 function jsonPath(f) { return `$.${assertField(f)}`; }
 function unquote(f) { return `JSON_UNQUOTE(JSON_EXTRACT(doc, '${jsonPath(f)}'))`; }
 function escapeLike(s) { return String(s).replace(/[\\%_]/g, '\\$&'); }
+/** 检索词拆分为二元组（与 MySQL ngram 分词口径一致），单字/单词保持原样，最多 12 个 token */
+function likeTokens(keyword) {
+  const runs = String(keyword || '').toLowerCase().split(/[\s,，。、;；:：/\\|()（）\[\]【】"'“”‘’!！?？]+/).filter(Boolean);
+  const tokens = [];
+  const seen = new Set();
+  const push = (t) => {
+    if (!t || seen.has(t)) return;
+    seen.add(t);
+    tokens.push(t);
+  };
+  for (const run of runs) {
+    if (run.length <= 2) push(run);
+    else for (let i = 0; i < run.length - 1; i += 1) push(run.slice(i, i + 2));
+    if (tokens.length >= 12) break;
+  }
+  return tokens.slice(0, 12);
+}
 
 function buildMysqlQuery(table, rawSpec) {
   const spec = normSpec(rawSpec);
   const where = buildWhere(table, spec);
+  // 可选强制索引：低配 MySQL 优化器在「按排序索引倒序扫描」与「按渠道等值索引范围」间可能误判，
+  // 导致为找少量聚推客/京东商品扫完数十万淘宝行；调用方明确知道选择性索引时可强制指定
+  const fromSql = `${table}${spec.forceIndex ? ` FORCE INDEX (\`${spec.forceIndex}\`)` : ''}`;
   let orderSql = '';
-  if (spec.orderBy) {
+  const orderParams = [];
+  if (spec.fulltextOrder && tableKey(table) === 'products' && spec.search && spec.search.keyword.length >= 2) {
+    // 关键词检索按全文相关度排序：MySQL 沿全文索引按相关度顺序扫描，凑够 LIMIT 即提前结束，
+    // 避免对全部命中行按 sortWeight 做全量 filesort（大关键词从数秒降到百毫秒级）
+    orderSql = ' ORDER BY MATCH(g_search) AGAINST (? IN NATURAL LANGUAGE MODE) DESC, id DESC';
+    orderParams.push(spec.search.keyword);
+  } else if (spec.likeSearch && tableKey(table) === 'products' && spec.search && spec.search.keyword.length >= 2) {
+    // LIKE 检索：完整关键词命中的商品优先，其余按默认排序权重，保证精确匹配不会被二元组泛命中挤掉
+    const haystack = productSearchHaystack(table, spec);
+    const dir = spec.orderDir === 'asc' ? 'ASC' : 'DESC';
+    const f = spec.orderBy ? assertField(spec.orderBy) : 'sortWeight';
+    const d = colDef(table, f);
+    const expr = f === 'id' ? 'id' : (d ? `\`${d.col}\`` : `JSON_EXTRACT(doc, '${jsonPath(f)}')`);
+    orderSql = ` ORDER BY (${haystack} LIKE ?) DESC, ${expr} ${dir}, id ${dir}`;
+    orderParams.push(`%${escapeLike(spec.search.keyword)}%`);
+  } else if (spec.orderBy) {
     const f = assertField(spec.orderBy);
     const d = colDef(table, f);
-    const expr = d ? `\`${d.col}\`` : `JSON_EXTRACT(doc, '${jsonPath(f)}')`;
-    orderSql = ` ORDER BY ${expr} ${spec.orderDir === 'asc' ? 'ASC' : 'DESC'}, id ASC`;
+    const expr = f === 'id' ? 'id' : (d ? `\`${d.col}\`` : `JSON_EXTRACT(doc, '${jsonPath(f)}')`);
+    // 次级排序列与主排序同方向：与索引 (…排序字段, id) 的正向/反向扫描一致，避免额外 filesort 导致全表扫描
+    const dir = spec.orderDir === 'asc' ? 'ASC' : 'DESC';
+    orderSql = spec.noIdOrder ? ` ORDER BY ${expr} ${dir}` : ` ORDER BY ${expr} ${dir}, id ${dir}`;
   } else {
     orderSql = ' ORDER BY id ASC';
   }
+  if (spec.fields && spec.fields.length) {
+    const cols = spec.fields.map((f, i) => `${fieldExpr(table, f)} AS f${i}`).join(', ');
+    return {
+      countSql: spec.skipCount ? null : `SELECT COUNT(*) AS c FROM ${fromSql}${where.sql}`,
+      dataSql: `SELECT id, ${cols} FROM ${fromSql}${where.sql}${orderSql} LIMIT ? OFFSET ?`,
+      countParams: spec.skipCount ? [] : where.params.slice(),
+      dataParams: [...where.params, ...orderParams, spec.limit, spec.offset],
+      limit: spec.limit,
+      offset: spec.offset,
+      fields: spec.fields,
+      fieldNums: spec.fields.map(f => !!(colDef(table, f) && colDef(table, f).num))
+    };
+  }
   return {
-    countSql: `SELECT COUNT(*) AS c FROM ${table}${where.sql}`,
-    dataSql: `SELECT doc FROM ${table}${where.sql}${orderSql} LIMIT ? OFFSET ?`,
-    countParams: where.params.slice(),
-    dataParams: [...where.params, spec.limit, spec.offset],
+    countSql: spec.skipCount ? null : `SELECT COUNT(*) AS c FROM ${fromSql}${where.sql}`,
+    dataSql: `SELECT doc FROM ${fromSql}${where.sql}${orderSql} LIMIT ? OFFSET ?`,
+    countParams: spec.skipCount ? [] : where.params.slice(),
+    dataParams: [...where.params, ...orderParams, spec.limit, spec.offset],
     limit: spec.limit,
     offset: spec.offset
   };

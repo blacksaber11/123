@@ -1,0 +1,11 @@
+<view class="page">
+  <view class="container">
+    <view class="card" style="margin-top:120rpx;text-align:center">
+      <view class="empty-ic"><icon name="{{failed ? 'info' : 'shield'}}" color="brand" size="{{46}}" /></view>
+      <view class="strong" style="font-size:31rpx">{{failed ? '重新登录失败' : '重新登录中'}}</view>
+      <view class="small muted" style="margin:12rpx 0 24rpx">{{message}}</view>
+      <button class="btn block" bindtap="refresh" loading="{{loading}}" disabled="{{loading}}">{{loading ? '处理中…' : '重试登录'}}</button>
+      <button class="btn ghost block" style="margin-top:12rpx" bindtap="goHome">返回首页</button>
+    </view>
+  </view>
+</view>

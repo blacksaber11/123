@@ -15,20 +15,47 @@
  */
 const jutuikeClient = require('../integrations/jutuike');
 
+// 合规下线渠道：公开展示、转链、归因点击与下单均不对外露出（仅保留渠道后台配置）
+const BLOCKED_PUBLIC_CHANNEL_KEYS = new Set(['pdd']);
+function isPublicChannelBlocked(key) {
+  return BLOCKED_PUBLIC_CHANNEL_KEYS.has(String(key || '').trim());
+}
+
+// 暂未形成真实归因闭环、暂时对用户隐藏的平台：原平台不识别本平台专属码、无真实订单回传。
+// 恢复条件：接入真实联盟转链（sid / 推广位可回传订单）或配置真实 wxAppId + miniPath 直跳并验证归因闭环后，从名单移除即可。
+const HIDDEN_PLATFORM_NAMES = [
+  '携程', '中石化', '中国石化', '中石油', '中国石油', '特来电', '星星充电',
+  '万达影城', '万达电影', '猫眼电影', '猫眼', '菜鸟裹裹', '菜鸟',
+  '顺丰速运', '顺丰', '腾讯视频', '网易云音乐'
+];
+function isHiddenPlatform(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return HIDDEN_PLATFORM_NAMES.some(name => s === name || s.startsWith(name));
+}
+function isHiddenProduct(p) {
+  if (!p) return false;
+  return isHiddenPlatform(p.platform) || isHiddenPlatform(p.brand) || isHiddenPlatform(p.title);
+}
+function isHiddenActivity(a) {
+  if (!a) return false;
+  return isHiddenPlatform(a.platform) || isHiddenPlatform(a.title);
+}
+
 const CHANNEL_DEFS = [
   {
-    key: 'pdd', name: '拼多多（多多进宝）', shortName: '拼多多', type: 'direct', status: 'connected', env: 'production',
+    key: 'pdd', name: '拼多多（多多进宝）', shortName: '拼多多', type: 'direct', status: 'pending', env: 'sandbox',
     authType: 'app_key + app_secret，MD5 签名',
     secretFields: ['appSecret'], configFields: ['appKey', 'appSecret', 'pId', 'customParameters'],
     attribution: 'p_id（推广位）+ custom_parameters（≤64 字节透传 click_token）',
     windowDays: 15, settleCycle: '每月 20 日（确认收货后）',
     scenes: ['ec', 'waimai', 'hotel'],
     testItems: ['MD5 签名', 'p_id', '商品详情与取链', '订单增量与 custom_parameters'],
-    note: '已登录多多进宝（多多客ID 45075932，昵称 甄选eca09b），已提交企业账户实名认证（管理人饶小宝、南京启宁新数科技有限公司、统一社会信用代码 91320191MAKC6NUF36、法人身份证及营业执照），页面提示认证信息提交成功，审核中（2~3天）；待审核通过后绑定银行卡并申请多多进宝 API 权限'
+    note: '拼多多开放平台已登录并完成企业资质审核（管理员饶小宝，身份证截止日期 2030-03-09）；开放平台「开发者资质」需缴纳保证金 5000 元，当前选择暂不缴纳（先用聚推客补位），且多多进宝实名与 API 权限仍待审核/申请；待后续决定缴纳保证金后再创建应用并获取 client_id/client_secret'
   },
   {
-    key: 'meituan', name: '美团联盟', shortName: '美团', type: 'direct', status: 'connected', env: 'production',
-    note: '渠道 UID 490766；企业资质已认证成功（authStatus 认证成功），美团商家钱包已实名并绑定对公银行卡（工商银行南京草场门支行 4301016309100295370），点击协议已签署；已向 union@meituan.com 发送供应商联系人信息同步邮件并确认投递成功（2026-12-17 16:24），当前提交基本信息仍提示供应商联系人姓名 null，等待人工同步后继续签署合同',
+    key: 'meituan', name: '美团联盟', shortName: '美团', type: 'direct', status: 'pending', env: 'sandbox',
+    note: '新美团联盟 media.meituan.com 已接入：账号 cCl658445024，联盟ID 2133776922660093978，企业：南京启宁新数科技有限公司；媒体“算利聚合”（媒体ID 1000671941，自有平台/小程序/快应用，AppKey dc79500040f140449caf4e44ac339f61）、推广位 SID suanli；AppSecret 已从美团联盟后台获取并加密保存，已按新站 media.meituan.com 请求头签名（S-Ca-Signature）实测 query_order 拉单、query_coupon 拉商品、get_referral_link 转链全部通过，渠道已启用；可选 wxAppId 未配置时转链返回 H5 链接，配置美团小程序 AppId 后可返回小程序路径',
     authType: 'appkey + secret；sid 为 appkey-sid 两级参数',
     secretFields: ['secret'], configFields: ['appKey', 'secret', 'sid', 'actId', 'wxAppId'],
     attribution: 'sid（推广位）+ act_id / link（活动推广位）；指定商品用 productViewSign + linkType=4 换小程序路径',
@@ -38,23 +65,23 @@ const CHANNEL_DEFS = [
   },
   {
     key: 'taobao', name: '淘宝联盟', shortName: '淘宝', type: 'direct', status: 'pending', env: 'sandbox',
-    authType: 'app_key + app_secret + PID',
-    secretFields: ['appSecret'], configFields: ['appKey', 'appSecret', 'pid', 'adzoneId'],
+    authType: 'app_key + app_secret + PID + OAuth2.0 推广者授权（sessionKey / refreshToken）',
+    secretFields: ['appSecret', 'sessionKey', 'refreshToken'], configFields: ['appKey', 'appSecret', 'pid', 'adzoneId', 'sessionKey', 'refreshToken', 'productKeyword'],
     attribution: 'adzone_id / pid + 淘口令 tpwd',
     windowDays: 15, settleCycle: '按类目；月结',
     scenes: ['ec', 'waimai', 'instant'],
     testItems: ['app_key / secret', 'adzone_id / pid', '淘口令生成', '订单查询'],
-    note: '已登录淘宝联盟，已有审核通过媒体“爱分享(手机客户端专享)”（媒体ID 3452900390）及推广位 PID mm_11120644307_3452900390_116361400309（adzoneId 116361400309）；已在淘宝联盟开放平台创建应用“算利聚合”（AppKey 35551003，APPKEY 申请状态：审核通过），已获物料信息查询/物料搜索/物料精选/官方活动转链/淘口令生成/长链转短链/私域用户管理权限，商品物料获取申请中；AppSecret 与 PID 待填入中台后测通'
+    note: '已登录淘宝联盟，媒体“爱分享(手机客户端专享)”（媒体ID 3452900390）审核通过，PID mm_11120644307_3452900390_116361400309（adzoneId 116361400309）；联盟开放平台应用“算利聚合” AppKey 35551003 已上线，AppSecret 已加密配置到中台；已完成 OAuth2.0 淘宝客授权（账号月光星夜1），sessionKey 与 refreshToken 已加密保存并支持到期自动刷新回写；商品同步改用有权限的新版物料搜索接口 taobao.tbk.dg.material.optional.upgrade（旧版 material.optional 与商品转链 taobao.tbk.item.convert 返回 Insufficient isv permissions，当前用新版接口返回的推广链接直接生成淘口令，转链失败时回退聚推客）；订单接口 taobao.tbk.sc.order.details.get 带有效 session 实测仍返回 Insufficient isv permissions（淘宝客订单查询/万能转链为邀约制权限，需平台邀请开通），订单同步待权限开通后自动恢复'
   },
   {
     key: 'jd', name: '京东联盟', shortName: '京东', type: 'direct', status: 'pending', env: 'sandbox',
     authType: 'app_key + app_secret + unionId',
-    secretFields: ['appSecret'], configFields: ['appKey', 'appSecret', 'unionId', 'positionId', 'subUnionId'],
+    secretFields: ['appSecret'], configFields: ['appKey', 'appSecret', 'unionId', 'positionId', 'subUnionId', 'siteId', 'eliteId'],
     attribution: 'subUnionId / positionId（推广位）',
     windowDays: 15, settleCycle: '按类目；月结',
     scenes: ['ec', 'express', 'instant'],
     testItems: ['app_key / secret', 'unionId', 'subUnionId / positionId', '商品与订单查询'],
-    note: '已登录京东联盟（联盟ID 2038979053）；已开通京东金融企业账户并完成企业实名（南京启宁新数科技有限公司，客户ID 197410387），已上传营业执照与盖章版《企业授权书》并提交企业推客资质，状态：审核中（1-3 个工作日）；审核通过后绑定京东钱包/设置推广位，有量后申请生产权限'
+    note: '京东联盟入驻完成（联盟ID 2038979053，企业资质审核通过）；开放平台已创建导购媒体“算利聚合”（媒体ID 4111896083，聊天工具/微信）与默认推广位（positionId 3112398783），另创建导购媒体“算利聚合小程序”（媒体ID 4111899085，小程序/微信小程序）；AppKey/AppSecret 已加密配置；真实联调通过新版网关 api.jd.com/routerjson 调用 jd.union.open.order.row.query 订单查询（单次窗口≤1小时）；转链接口受导购媒体权限限制（bysubunionid 返回无访问权限、common.get 要求网站/APP媒体 siteId），商品接口 goods.query 无权限，均待申请权限或创建网站/APP媒体'
   },
   {
     key: 'fliggy', name: '飞猪 / 四海通', shortName: '飞猪', type: 'direct', status: 'pending', env: 'sandbox',
@@ -74,7 +101,7 @@ const CHANNEL_DEFS = [
     windowDays: 15, settleCycle: '按确认收货；按平台月结',
     scenes: ['ec'],
     testItems: ['client_key / client_secret 签名', '精选联盟授权', '商品与推广链接生成', '订单 / 结算 / 退款回传'],
-    note: '已找到官方自助路径：穿山甲媒体平台 → 成长工具 → 电商联盟 → 签订合作协议 → 添加应用（无 APP 的推广渠道可填测试应用，正常结算佣金）→ 接入 CPS 商品分销 API；当前在穿山甲媒体平台注册登录环节，短信验证码接口返回“网络错误”，需手动完成注册/登录后继续签约'
+    note: '已接入聚推客聚合抖音精选联盟（dyfx）商品/转链接口：聚推客后台开通“抖音精选联盟/抖音电商”权限后，点击“聚推客同步”或定时任务即自动同步抖音电商商品；也可走穿山甲媒体平台 → 电商联盟签约后直连 CPS API'
   },
   {
     key: 'douyin_local', name: '抖音生活服务团购', shortName: '抖音团购', type: 'direct', status: 'pending', env: 'sandbox',
@@ -84,7 +111,7 @@ const CHANNEL_DEFS = [
     windowDays: 15, settleCycle: '按核销；按合同',
     scenes: ['groupbuy', 'waimai'],
     testItems: ['团购分销授权', '团购券与转链', '核销 / 订单回传'],
-    note: '沙箱待接入；需申请生活服务团购分销 / 服务商权限；与抖音电商精选联盟权限、账单独立'
+    note: '已接入聚推客聚合抖音团购分销接口（search_product_list / command_parse_and_share / life_orders）：聚推客后台开通“抖音团购分销”权限后，点击“聚推客同步”或定时任务即自动同步抖音团购商品、口令转链与订单回流'
   },
   {
     key: 'vipshop', name: '唯品会联盟', shortName: '唯品会', type: 'direct', status: 'pending', env: 'sandbox',
@@ -97,14 +124,14 @@ const CHANNEL_DEFS = [
     note: '已注册并提交唯品会联盟机构（渠道商）资料（含营业执照、法人及受托人身份证、盖章委托书、收款信息与开户许可证），状态：审核中；审核通过后获取推广位与 API 凭证'
   },
   {
-    key: 'jutuike', name: '聚推客联盟（补充聚合）', shortName: '聚推客', type: 'aggregator', status: 'connected', env: 'production',
+    key: 'jutuike', name: '聚推客联盟（补充聚合）', shortName: '聚推客', type: 'aggregator', status: 'pending', env: 'sandbox',
     authType: 'API Key + sid（推广位）',
     secretFields: ['apiKey'], configFields: ['apiKey', 'sid', 'actId', 'enterpriseAccount', 'settlementMode', 'feeRateBps', 'enabledScenes', 'guideOnly'],
     attribution: 'sid（推广位）+ sub_channel / click_token 透传；无法透传时走推广位映射表',
     windowDays: 15, settleCycle: '按合同月结 / 日结；以聚推客账单为准',
     scenes: ['waimai', 'groupbuy', 'hotel', 'ticket', 'travel', 'instant', 'movie', 'ec', 'ride', 'express', 'software'],
     testItems: ['API Key / sid 鉴权', '活动与商品转链', '订单查询', '退款 / 结算 / 对账'],
-    note: '联盟ID 490068；服务端已接入聚推客真实 API：活动分类 / 活动列表 / 统一活动转链 / 统一订单查询，已用真实 API Key 测通（12 个分类、130 个活动、活动转链成功、近 1 小时订单查询正常）；支持手动触发及定时同步活动/订单，未匹配本地订单的回传订单进入异常队列待归因；作为补充聚合渠道承接景点门票、机票火车票、闪购即时零售、酒店民宿、会员卡券/数字权益、快递/打车/电影票/外卖酒店补充',
+    note: '联盟ID 490068；已从聚推客后台获取真实 API Key 并加密保存，live 实测通过（12 个活动分类、130 个活动、活动转链与订单查询正常），渠道已启用；服务端已内置活动分类 / 活动列表 / 统一活动转链 / 统一订单查询；作为补充聚合渠道承接景点门票、机票火车票、闪购即时零售、酒店民宿、会员卡券/数字权益、快递/打车/电影票/外卖酒店等直连未覆盖类目',
     aggregator: true
   }
 ];
@@ -121,9 +148,14 @@ const FIELD_LABELS = {
   pId: '推广位 p_id',
   pid: '推广位 PID',
   adzoneId: '推广位 adzoneId',
+  sessionKey: '推广者授权 session（订单同步必需，密钥）',
+  refreshToken: '推广者授权 refreshToken（刷新 session，密钥）',
   unionId: '联盟 unionId',
   positionId: '推广位 positionId',
   subUnionId: '子渠道 subUnionId',
+  siteId: '网站 / APP 媒体 siteId（仅网站/APP媒体可用；小程序/聊天工具媒体不支持）',
+  eliteId: '京粉精选频道 ID（默认 1）',
+  productKeyword: '商品同步关键词（可选）',
   sid: '推广位 sid',
   actId: '活动 ID（可选）',
   customParameters: '透传参数名（如 ct，用于 click_token 归因）',
@@ -204,8 +236,8 @@ async function testChannel(def, cfg, opts = {}) {
     jutuike: ['actId', 'enterpriseAccount', 'feeRateBps'],
     meituan: ['actId', 'wxAppId'],
     pdd: ['customParameters'],
-    taobao: ['adzoneId'],
-    jd: ['positionId', 'subUnionId'],
+    taobao: ['adzoneId', 'sessionKey', 'refreshToken', 'productKeyword'],
+    jd: ['positionId', 'subUnionId', 'siteId', 'eliteId'],
     fliggy: ['srId', 'activityId'],
     douyin_ec: ['externalPid'],
     douyin_local: ['trackId'],
@@ -213,8 +245,11 @@ async function testChannel(def, cfg, opts = {}) {
   })[def.key] || [];
   for (const field of def.configFields) {
     if (def.secretFields.includes(field)) {
-      const saved = !!(cfg && cfg[field] && (cfg[field].startsWith('v1:') || cfg[field].startsWith('enc:')));
-      if (!saved) { ok = false; items.push({ item: `密钥 ${field}`, ok: false, detail: '未配置或未加密保存' }); }
+      const provided = !!(cfg && cfg[field]);
+      const saved = !!(provided && (cfg[field].startsWith('v1:') || cfg[field].startsWith('enc:')));
+      if (optionalFields.includes(field) && !provided) {
+        items.push({ item: `密钥 ${field}`, ok: true, detail: '可选（淘宝客授权后填写，订单同步必需）' });
+      } else if (!saved) { ok = false; items.push({ item: `密钥 ${field}`, ok: false, detail: '未配置或未加密保存' }); }
       else items.push({ item: `密钥 ${field}`, ok: true, detail: '已加密保存，服务端可解密' });
     } else if (field === 'enabledScenes' || field === 'guideOnly' || field === 'settlementMode') {
       const present = !!(cfg && cfg[field] !== undefined && cfg[field] !== null && cfg[field] !== '');
@@ -347,4 +382,4 @@ function displayPlatform(def, productPlatform) {
   return productPlatform || def.shortName;
 }
 
-module.exports = { CHANNEL_DEFS, FIELD_LABELS, findChannelDef, resolveChannelDef, normalizeCustomChannelDef, testChannel, buildAttributionParams, displayPlatform };
+module.exports = { CHANNEL_DEFS, FIELD_LABELS, findChannelDef, resolveChannelDef, normalizeCustomChannelDef, testChannel, buildAttributionParams, displayPlatform, isPublicChannelBlocked, HIDDEN_PLATFORM_NAMES, isHiddenPlatform, isHiddenProduct, isHiddenActivity };

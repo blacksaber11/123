@@ -1,0 +1,7 @@
+{
+  "usingComponents": {
+    "tabbar": "/components/tabbar/tabbar",
+    "ec-reco": "/components/ec-reco/ec-reco"
+  },
+  "onReachBottomDistance": 200
+}

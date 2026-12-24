@@ -138,27 +138,31 @@ class FileStore {
   async transaction(fn) {
     return this._enqueue(async () => {
       if (this.closed) throw new Error('存储已关闭');
+      // 按需克隆集合：事务未触及的集合不复制，避免商品量增大后每次写入都全量克隆
       const draft = new Map();
-      for (const [col, map] of this.data) {
-        const m = new Map();
-        for (const [id, doc] of map) m.set(id, clone(doc));
+      const ensureCol = (col) => {
+        let m = draft.get(col);
+        if (m) return m;
+        const src = this.data.get(col);
+        m = new Map();
+        if (src) for (const [id, doc] of src) m.set(id, clone(doc));
         draft.set(col, m);
-      }
+        return m;
+      };
       const ops = [];
       const now = Date.now();
       const tx = {
         _draft: draft,
         async get(col, id) {
           assertCollection(col);
-          const m = draft.get(col);
-          const d = m && m.get(String(id));
+          const m = ensureCol(col);
+          const d = m.get(String(id));
           return d ? clone(d) : null;
         },
         async insert(col, id, doc) {
           assertCollection(col);
           const sid = String(id);
-          let m = draft.get(col);
-          if (!m) { m = new Map(); draft.set(col, m); }
+          const m = ensureCol(col);
           if (m.has(sid)) throw new ConflictError(`记录已存在: ${col}/${sid}`);
           const record = clone(doc || {});
           record.id = sid;
@@ -172,8 +176,8 @@ class FileStore {
         async update(col, id, patch, opts = {}) {
           assertCollection(col);
           const sid = String(id);
-          const m = draft.get(col);
-          const existing = m && m.get(sid);
+          const m = ensureCol(col);
+          const existing = m.get(sid);
           if (!existing) throw new ConflictError(`记录不存在: ${col}/${sid}`);
           if (opts.expectedVersion !== undefined && existing._v !== opts.expectedVersion) throw new VersionConflictError();
           const p = typeof patch === 'function' ? await patch(clone(existing)) : patch;
@@ -185,8 +189,8 @@ class FileStore {
         async remove(col, id) {
           assertCollection(col);
           const sid = String(id);
-          const m = draft.get(col);
-          if (m && m.has(sid)) {
+          const m = ensureCol(col);
+          if (m.has(sid)) {
             m.delete(sid);
             ops.push({ op: 'del', col, id: sid });
             return true;
@@ -195,27 +199,24 @@ class FileStore {
         },
         async list(col, filter) {
           assertCollection(col);
-          const m = draft.get(col);
-          if (!m) return [];
+          const m = ensureCol(col);
           const out = [];
           for (const doc of m.values()) if (matches(doc, filter)) out.push(clone(doc));
           return out;
         },
         async reserve(scope, key, docId) {
           const id = `${scope}:${String(key)}`;
-          const m = draft.get('unique_keys');
-          if (m && m.has(id)) throw new ConflictError('重复请求 / 幂等冲突');
+          const um = ensureCol('unique_keys');
+          if (um.has(id)) throw new ConflictError('重复请求 / 幂等冲突');
           const rec = { id, scope, key: String(key), docId: docId || null, createdAt: Date.now(), _v: 1, updatedAt: Date.now() };
-          let um = draft.get('unique_keys');
-          if (!um) { um = new Map(); draft.set('unique_keys', um); }
           um.set(id, rec);
           ops.push({ op: 'put', col: 'unique_keys', id, doc: clone(rec) });
           return rec;
         },
         async release(scope, key) {
           const id = `${scope}:${String(key)}`;
-          const um = draft.get('unique_keys');
-          if (um && um.has(id)) {
+          const um = ensureCol('unique_keys');
+          if (um.has(id)) {
             um.delete(id);
             ops.push({ op: 'del', col: 'unique_keys', id });
             return true;
@@ -226,9 +227,13 @@ class FileStore {
       const result = await fn(tx);
       if (ops.length > 0) {
         this._appendJournalSync(ops);
-        this.data = draft;
+        const next = new Map(this.data);
+        for (const [col, m] of draft) next.set(col, m);
+        this.data = next;
         this.commitsSinceCompact += 1;
-        if (this.commitsSinceCompact >= 100 || this.commitsSinceCompact % 25 === 0) {
+        // 批量同步期间写快照会阻塞事件循环：百次提交必压缩，25 次节点仅在距上次压缩超过 90 秒时才压缩
+        const dueStep = this.commitsSinceCompact % 25 === 0 && (Date.now() - this.lastCompactAt > 90000 || this.lastCompactAt === 0);
+        if (this.commitsSinceCompact >= 100 || dueStep) {
           try { this._writeSnapshotSync(); } catch (e) { /* 压缩失败不阻断主流程，日志仍完整 */ }
         }
       }

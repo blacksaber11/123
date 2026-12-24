@@ -1,0 +1,51 @@
+/* 商品详情页使用 app.wxss 公共类 */
+.pd-hero-img { width: 100%; height: auto; display: block; }
+/* 图片按原比例完整展示：主图宽度撑满、高度自适应；多图轮播用方形容器等比适配，不裁剪上下左右 */
+.pd-hero { height: auto; min-height: 360rpx; align-items: flex-start; background: #fff; }
+.pd-hero.ec-hero { height: auto; min-height: 360rpx; background: #fff; border: 0; box-sizing: border-box; }
+.pd-ref-note { font-size: 21rpx; color: #9A7B52; line-height: 1.55; margin: 4rpx 0 8rpx; padding: 0 4rpx; }
+.mt-meta { display: flex; flex-direction: column; gap: 8rpx; margin: 0 0 14rpx; padding: 18rpx 22rpx; background: #fff; border-radius: 24rpx; font-size: 24rpx; color: #4E5663; line-height: 1.5; }
+
+/* 电商商品详情：多图轮播、促销标签、优惠券、评价与店铺 */
+.pd-gallery { position: relative; border-radius: 34rpx; overflow: hidden; height: calc(100vw - 52rpx); margin-bottom: 21rpx; background: #fff; }
+.pd-gallery.ec-gallery { height: calc(100vw - 52rpx); background: #fff; border: 0; box-sizing: border-box; }
+.pd-img-tip { font-size: 20rpx; color: #9AA2AD; text-align: center; margin: 4rpx 0 14rpx; }
+.pd-swiper { width: 100%; height: 100%; }
+.pd-swiper-img { width: 100%; height: 100%; display: block; }
+.pd-gallery .pd-plat { position: absolute; left: 22rpx; top: 22rpx; background: rgba(255, 255, 255, .9); border-radius: 15rpx; padding: 6rpx 15rpx; font-size: 20rpx; font-weight: 700; color: #4E5663; display: inline-flex; }
+.pd-shopline { display: flex; flex-wrap: wrap; gap: 14rpx; margin: 8rpx 0 4rpx; font-size: 22rpx; color: #8B93A1; line-height: 1.5; }
+.pd-coupon-chip { display: inline-flex; align-items: center; height: 34rpx; padding: 0 12rpx; margin-left: 10rpx; border-radius: 8rpx; background: #FFF0E6; color: #E8430C; font-size: 20rpx; font-weight: 700; }
+.pd-promos { display: flex; flex-wrap: wrap; gap: 10rpx; margin: 14rpx 0 4rpx; }
+.pd-promo { font-size: 20rpx; line-height: 1; padding: 8rpx 14rpx; border-radius: 8rpx; background: #FFE9EC; color: #D9364A; font-weight: 700; }
+.pd-promo.soft { background: #FFF0E6; color: #E8430C; }
+/* 金豆返现卡片 */
+.pd-beans { margin: 16rpx 0 8rpx; padding: 20rpx 22rpx; border-radius: 22rpx; background: linear-gradient(135deg, #FFF8EC 0%, #FFF1E4 100%); border: 1rpx solid #FFE2BF; }
+.pd-beans-row { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; padding: 8rpx 0; }
+.pd-beans-row.share { border-top: 1rpx dashed #FFD9AE; margin-top: 8rpx; padding-top: 16rpx; }
+.pd-beans-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pd-beans-l b { font-size: 27rpx; font-weight: 750; color: #3A2A12; line-height: 1.4; }
+.pd-beans-l text { font-size: 21rpx; color: #9A7B52; margin-top: 4rpx; line-height: 1.4; }
+.pd-beans-r { flex: none; display: flex; flex-direction: column; align-items: flex-end; }
+.pd-beans-r b { font-size: 32rpx; font-weight: 800; color: #E8430C; line-height: 1.2; }
+.pd-beans-r text { font-size: 20rpx; color: #B26A3A; margin-top: 2rpx; }
+.pd-beans-note { font-size: 20rpx; color: #A38A6A; line-height: 1.5; margin-top: 10rpx; }
+.pd-beans-actions { margin-top: 14rpx; }
+.pd-share-btn { width: 100% !important; height: 68rpx !important; line-height: 68rpx !important; border-radius: 999rpx !important; font-size: 25rpx !important; font-weight: 700 !important; padding: 0 24rpx !important; margin: 0 !important; }
+.pd-share-btn-vivid { background: linear-gradient(135deg, #FF7A00 0%, #FF3B30 55%, #FF2E63 100%) !important; color: #fff !important; box-shadow: 0 12rpx 28rpx rgba(255, 59, 48, .38) !important; font-weight: 800 !important; letter-spacing: 1rpx; }
+.pd-coupons { display: flex; flex-direction: column; gap: 14rpx; width: 100%; box-sizing: border-box; }
+.pd-coupon { display: flex; align-items: center; gap: 18rpx; padding: 16rpx 18rpx; border-radius: 20rpx; background: linear-gradient(120deg, #FFF7F1, #FFF2E8); border: 1rpx dashed #FFC9A6; width: 100%; box-sizing: border-box; overflow: hidden; }
+.pd-cp-amt { min-width: 130rpx; padding: 0 4rpx; flex: none; display: flex; align-items: baseline; justify-content: center; color: #E8430C; font-weight: 800; }
+.pd-cp-amt text { font-size: 22rpx; }
+.pd-cp-amt b { font-size: 40rpx; line-height: 1; }
+.pd-cp-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 22rpx; color: #4E5663; line-height: 1.5; }
+.pd-cp-tx text:last-child { font-size: 20rpx; color: #9AA2AD; }
+.pd-cp-tag { flex: none; font-size: 18rpx; font-weight: 700; color: #fff; background: #FF6A1F; padding: 4rpx 10rpx; border-radius: 8rpx; }
+.pd-cp-btn { flex: none; margin: 0 !important; padding: 0 24rpx !important; height: 54rpx !important; line-height: 54rpx !important; font-size: 22rpx !important; font-weight: 700 !important; color: #fff !important; background: #FF6A1F !important; border-radius: 999rpx !important; white-space: nowrap; }
+.pd-cp-btn.used { color: #E8430C !important; background: #FFE9DC !important; }
+.pd-cp-note { font-size: 20rpx; color: #9A7B52; line-height: 1.5; padding: 2rpx 4rpx 0; }
+.pd-cp-used { flex: none; font-size: 20rpx; font-weight: 700; color: #E8430C; padding: 4rpx 10rpx; border-radius: 8rpx; background: #FFE9DC; }
+.pd-coupon-fallback { display: flex; align-items: center; gap: 18rpx; padding: 16rpx 18rpx; border-radius: 20rpx; background: linear-gradient(120deg, #FFF7F1, #FFF2E8); border: 1rpx dashed #FFC9A6; width: 100%; box-sizing: border-box; overflow: hidden; }
+.pd-review-top { display: flex; gap: 18rpx; margin-bottom: 12rpx; }
+.pd-rate { flex: 1; background: #F7F9FC; border-radius: 18rpx; padding: 18rpx; display: flex; flex-direction: column; align-items: center; }
+.pd-rate b { font-size: 34rpx; font-weight: 800; color: #E8430C; line-height: 1.2; }
+.pd-rate text { font-size: 20rpx; color: #8B93A1; margin-top: 4rpx; }

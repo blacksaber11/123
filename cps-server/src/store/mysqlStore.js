@@ -149,6 +149,48 @@ class MysqlStore {
           const id = `${scope}:${String(key)}`;
           const [res] = await conn.query(`DELETE FROM ${table} WHERE id = ?`, [id]);
           return res.affectedRows > 0;
+        },
+        /** 批量读取文档（可选行锁）：返回已解析文档数组 */
+        async bulkGet(col, ids, opts = {}) {
+          const table = tableOf(col);
+          const list = Array.from(new Set((ids || []).map(String))).filter(Boolean);
+          const out = [];
+          const lockSql = opts.lock === false ? '' : ' FOR UPDATE';
+          for (let i = 0; i < list.length; i += 500) {
+            const chunk = list.slice(i, i + 500);
+            const [rows] = await conn.query(`SELECT doc FROM ${table} WHERE id IN (?)${lockSql}`, [chunk]);
+            for (const r of rows) { const d = parseDoc(r.doc); if (d) out.push(d); }
+          }
+          return out;
+        },
+        /** 批量写入整条文档（INSERT ... ON DUPLICATE KEY UPDATE），用于商品批量落库，避免逐条往返 */
+        async bulkPut(col, docs) {
+          const table = tableOf(col);
+          const list = Array.isArray(docs) ? docs : [];
+          for (let i = 0; i < list.length; i += 200) {
+            const chunk = list.slice(i, i + 200);
+            if (!chunk.length) continue;
+            const placeholders = [];
+            const params = [];
+            for (const d of chunk) {
+              const sid = String(d.id);
+              const rec = { ...d, id: sid, _v: Number(d._v) || 1, createdAt: d.createdAt || Date.now(), updatedAt: d.updatedAt || d.createdAt || Date.now() };
+              placeholders.push('(?, ?, ?, ?, ?)');
+              params.push(sid, JSON.stringify(rec), rec._v, rec.createdAt, rec.updatedAt);
+            }
+            await conn.query(`INSERT INTO ${table} (id, doc, version, created_at, updated_at) VALUES ${placeholders.join(', ')} ON DUPLICATE KEY UPDATE doc = VALUES(doc), version = VALUES(version), updated_at = VALUES(updated_at)`, params);
+          }
+        },
+        async bulkRemove(col, ids) {
+          const table = tableOf(col);
+          const list = Array.from(new Set((ids || []).map(String))).filter(Boolean);
+          let removed = 0;
+          for (let i = 0; i < list.length; i += 500) {
+            const chunk = list.slice(i, i + 500);
+            const [res] = await conn.query(`DELETE FROM ${table} WHERE id IN (?)`, [chunk]);
+            removed += Number(res.affectedRows || 0);
+          }
+          return removed;
         }
       };
       const result = await fn(tx);
@@ -188,10 +230,23 @@ class MysqlStore {
     const table = this._table(col);
     const q = buildMysqlQuery(table, spec);
     return this._withConn(async conn => {
-      const [countRows] = await conn.query(q.countSql, q.countParams);
+      const [countRows] = q.countSql ? await conn.query(q.countSql, q.countParams) : [[]];
       const [rows] = await conn.query(q.dataSql, q.dataParams);
       const items = [];
-      for (const r of rows) { const d = parseDoc(r.doc); if (d) items.push(d); }
+      if (q.fields && q.fields.length) {
+        for (const r of rows) {
+          const d = { id: r.id };
+          for (let i = 0; i < q.fields.length; i += 1) {
+            const f = q.fields[i];
+            if (f === 'id') continue;
+            const v = r[`f${i}`];
+            d[f] = q.fieldNums[i] ? (v === null || v === undefined ? null : Number(v)) : v;
+          }
+          items.push(d);
+        }
+      } else {
+        for (const r of rows) { const d = parseDoc(r.doc); if (d) items.push(d); }
+      }
       return { total: Number(countRows[0] && countRows[0].c || 0), limit: q.limit, offset: q.offset, items };
     });
   }

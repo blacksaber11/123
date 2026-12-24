@@ -111,7 +111,9 @@ test('直连渠道指定商品转链：拼多多 / 京东 / 淘宝 签名请求�
         return { ok: true, status: 200, text: async () => JSON.stringify({ tbk_item_convert_response: { results: { n_tbk_item: [{ click_url: 'https://s.click.taobao.com/xyz' }] } } }) };
       }
       assert.equal(body.get('method'), 'taobao.tbk.tpwd.create');
-      assert.equal(body.get('url'), 'https://s.click.taobao.com/xyz');
+      // 转链 URL 会追加归属参数（external_id/sub_pid），便于订单回传归因
+      assert.ok(String(body.get('url')).startsWith('https://s.click.taobao.com/xyz?'));
+      assert.ok(String(body.get('url')).includes('external_id=ct_tb'));
       return { ok: true, status: 200, text: async () => JSON.stringify({ tbk_tpwd_create_response: { data: { model: JSON.stringify({ tpwd: '￥ABCD1234￥', short_url: 'https://s.click.taobao.com/xyz' }) } } }) };
     }
   });
@@ -174,7 +176,7 @@ test('直连渠道商品同步：拼多多商品搜索 → 写入商品库并去
   assert.equal(all.length, 2);
 });
 
-test('用户端商品转链：拼多多直连 API 生成小程序直达，上游报错时降级且附原因', async () => {
+test('用户端商品转链：拼多多渠道已按合规下线，接口拒绝转链且不触达上游', async () => {
   const app = await createApp({
     NODE_ENV: 'test', DB_DRIVER: 'file', DATA_DIR: tmpDir(), HOST: '127.0.0.1', PORT: '0',
     APP_SECRET: 'test-app-secret-0123456789abcdef', SEED_ADMIN_USERNAME: 'admin', SEED_ADMIN_PASSWORD: '123456',
@@ -197,47 +199,21 @@ test('用户端商品转链：拼多多直连 API 生成小程序直达，上游
       cGrossCents: 200, feeRateBps: 0, netCCents: 200, status: 'active', platformItemId: '990001',
       createdAt: now, updatedAt: now
     });
-    const postLink = async () => {
-      const raw = '{}';
-      const headers = {
-        'Content-Type': 'application/json', Authorization: `Bearer ${login.token}`,
-        ...buildSignHeaders(login.csrfToken, 'POST', '/api/products/p_pdd_link/link', raw)
-      };
-      const res = await fetch(addr.url + '/api/products/p_pdd_link/link', { method: 'POST', headers, body: raw });
-      const data = await res.json().catch(() => null);
-      assert.equal(res.status, 200, JSON.stringify(data));
-      return data;
+    let upstreamCalled = false;
+    app.ctx.fetchImpl = async () => {
+      upstreamCalled = true;
+      return { ok: true, status: 200, text: async () => '{}' };
     };
-
-    let seenType = '';
-    let seenPid = 'x';
-    app.ctx.fetchImpl = async (url, init) => {
-      const body = new URLSearchParams(init.body);
-      seenType = body.get('type');
-      seenPid = body.get('p_id');
-      return {
-        ok: true, status: 200, text: async () => JSON.stringify({
-          goods_promotion_url_generate_response: {
-            goods_promotion_url_list: [{
-              we_app_info: { app_id: 'wx32540bd863b27570', page_path: 'pages/goods_detail/index?goods_id=990001' },
-              mobile_short_url: 'https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=990001'
-            }]
-          }
-        })
-      };
+    const raw = '{}';
+    const headers = {
+      'Content-Type': 'application/json', Authorization: `Bearer ${login.token}`,
+      ...buildSignHeaders(login.csrfToken, 'POST', '/api/products/p_pdd_link/link', raw)
     };
-    const linked = await postLink();
-    assert.equal(seenType, 'pdd.ddk.goods.promotion.url.generate');
-    assert.equal(seenPid, 'demo_pid_1001', '应使用服务端解密的渠道 pId');
-    assert.equal(linked.linkMode, 'mini_program');
-    assert.equal(linked.exact, true);
-    assert.equal(linked.source, 'pdd_api');
-    assert.equal(linked.miniPath, 'pages/goods_detail/index?goods_id=990001');
-
-    app.ctx.fetchImpl = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ error_response: { error_code: 50001, message: 'p_id 不存在' } }) });
-    const fallback = await postLink();
-    assert.equal(fallback.linkMode, 'generic');
-    assert.match(fallback.fallbackReason, /p_id 不存在/);
+    const res = await fetch(addr.url + '/api/products/p_pdd_link/link', { method: 'POST', headers, body: raw });
+    const data = await res.json().catch(() => null);
+    assert.equal(res.status, 404, JSON.stringify(data));
+    assert.equal(data.code, 'NOT_FOUND');
+    assert.equal(upstreamCalled, false, '合规下线渠道不应调用上游转链接口');
   } finally {
     await app.close();
   }

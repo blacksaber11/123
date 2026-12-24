@@ -1031,6 +1031,15 @@ async function notifyNewBizMatch(repo, subscribe, options) {
   const blockedRecipients = new Set((await repo.find('userBlocks', {
     peerUid: publisher
   }, { limit: 500 })).map((row) => row.uid))
+  /* 发布方自己的商机列表同样会过滤「我拉黑的人」「只看公开主体」和时间范围，
+     聚焦目标必须真的能出现在发布方的列表里，否则点开还是「没有匹配的商机」 */
+  const publisherBlocked = await blockedPeerIds(repo, publisher)
+  const publisherSince = at - (Number(publisherPref.days) || BIZ_PREF_DAYS_DEFAULT) * DAY_MS
+  const focusVisible = (ownerId, rowAt) => {
+    if (publisherBlocked.has(String(ownerId || ''))) return false
+    if (publisherPref.onlyOpenSubject && !openOwners.has(ownerId)) return false
+    return (Number(rowAt) || 0) >= publisherSince
+  }
 
   /* 按对方主体聚合：一个会员有多条库存 / 需求也只提醒一次 */
   const byOwner = new Map()
@@ -1046,6 +1055,9 @@ async function notifyNewBizMatch(repo, subscribe, options) {
   let matchedOpenOwners = 0
   let matchedOpenProductOwners = 0
   let notified = 0
+  /* 发布方汇总提醒要点进去看哪一条：自己的发布不会出现在自己的商机列表里，
+     聚焦 doc.id 永远「没有匹配」。这里记下对方命中的记录，优先会进列表的货源 / 求购。 */
+  const focusRows = []
   for (const [ownerId, ownerRows] of byOwner) {
     if (disabledOwners.has(ownerId) || blockedRecipients.has(ownerId)) continue
     /* 会员 / 非会员都提醒：会员可直接查看，非会员文案引导开通 */
@@ -1054,38 +1066,52 @@ async function notifyNewBizMatch(repo, subscribe, options) {
     const pref = normalizeBizPrefs(prefRow)
     let hit = false
     let hitProduct = false
+    /* 发布方汇总 / 聚焦单独判定：要按发布方自己的筛选也命中，否则会出现
+       「通知说匹配到了，点进商机列表什么都没有」 */
+    let pubHit = false
+    let pubFocus = null
     if (kind === 'demand') {
       for (const row of ownerRows) {
-        const rowHit = stockMatch([row], doc.cat, doc.model, doc.brand, {
+        const opts = {
           qty: doc.qty, price: doc.budget, priceMax: doc.budgetMax,
           cond: doc.cond, city: doc.city, tax: doc.tax, supply: doc.supply,
-          series: doc.series, pref
-        }).ok
-        if (!rowHit) continue
-        hit = true
-        if (row.__bizSource === 'product') {
-          hitProduct = true
-          break
+          series: doc.series
         }
+        if (!stockMatch([row], doc.cat, doc.model, doc.brand, Object.assign({ pref }, opts)).ok) continue
+        hit = true
+        const viaProduct = row.__bizSource === 'product'
+        if (viaProduct) hitProduct = true
+        if (!stockMatch([row], doc.cat, doc.model, doc.brand, Object.assign({ pref: publisherPref }, opts)).ok) continue
+        const rowAt = Number(row.createdAt) || 0
+        if (!focusVisible(ownerId, rowAt)) continue
+        pubHit = true
+        /* 库存行不在商机列表里，取它的来源商品；商品行优先，货源比历史库存更容易点开 */
+        const id = viaProduct ? row.id : (row.sourceProductId || '')
+        if (!id) continue
+        if (!pubFocus || (viaProduct && !pubFocus.product)) pubFocus = { id, at: rowAt, product: viaProduct }
       }
     } else {
       for (const demandRow of ownerRows) {
-        const rowHit = stockMatch([doc], demandRow.cat, demandRow.model, demandRow.brand, {
+        const opts = {
           qty: demandRow.qty, price: demandRow.budget, priceMax: demandRow.budgetMax,
           cond: demandRow.cond, city: demandRow.city, tax: demandRow.tax, supply: demandRow.supply,
-          series: demandRow.series, pref
-        }).ok
-        if (rowHit) { hit = true; break }
+          series: demandRow.series
+        }
+        if (!stockMatch([doc], demandRow.cat, demandRow.model, demandRow.brand, Object.assign({ pref }, opts)).ok) continue
+        hit = true
+        if (stockMatch([doc], demandRow.cat, demandRow.model, demandRow.brand, Object.assign({ pref: publisherPref }, opts)).ok) {
+          const rowAt = Number(demandRow.createdAt) || 0
+          if (focusVisible(ownerId, rowAt)) {
+            pubHit = true
+            pubFocus = { id: demandRow.id, at: rowAt, product: true }
+          }
+        }
+        /* 同一个人的多条求购只取第一条，汇总按人算 */
+        break
       }
     }
+    if (pubFocus) focusRows.push(pubFocus)
     if (!hit) continue
-    matchedOwners += 1
-    if (hitProduct) matchedProductOwners += 1
-    const ownerIsOpen = openOwners.has(ownerId)
-    if (ownerIsOpen) {
-      matchedOpenOwners += 1
-      if (hitProduct) matchedOpenProductOwners += 1
-    }
     /* 提醒跟随接收方筛选：只看公开主体时，发布方未公开就不打扰 */
     if (pref.onlyOpenSubject && !publisherOpen) continue
     /* 命中来源决定文案：商机池商品写「发布的货源」，本人库存才写「库存」 */
@@ -1106,6 +1132,15 @@ async function notifyNewBizMatch(repo, subscribe, options) {
       at
     })
     if (sent) notified += 1
+
+    /* 发布方汇总口径：只有发布方自己的商机列表里也能看到的命中才计数 */
+    if (!pubHit) continue
+    matchedOwners += 1
+    if (hitProduct) matchedProductOwners += 1
+    if (openOwners.has(ownerId)) {
+      matchedOpenOwners += 1
+      if (hitProduct) matchedOpenProductOwners += 1
+    }
   }
 
   /* 发布者汇总：按发布方自己的「只看公开主体」口径统计；
@@ -1118,12 +1153,16 @@ async function notifyNewBizMatch(repo, subscribe, options) {
     const summary = publisherAccess.unlocked
       ? `已有 ${publisherMatches} ${verb}与「${title}」匹配，可在商机页查看`
       : `已有 ${publisherMatches} ${verb}与「${title}」匹配，开通商机会员即可查看`
+    /* 优先货源 / 求购这类会进商机列表的记录，其次取最新；都没有就不带 id，只打开完整列表 */
+    const focusRow = focusRows.filter((row) => row.id && row.product)
+      .sort((a, b) => b.at - a.at)[0] ||
+      focusRows.filter((row) => row.id).sort((a, b) => b.at - a.at)[0]
     await pushBizPublishNotice(repo, subscribe, {
       uid: publisher,
       key: `publisher:${kind}:${doc.id}`,
       title: publisherAccess.unlocked ? '有新的商机匹配' : '有新的商机匹配，开通会员查看',
       body: summary,
-      targetId: doc.id,
+      targetId: focusRow ? focusRow.id : '',
       at
     })
   }
@@ -2794,6 +2833,65 @@ function createMarketUserHandlers(deps) {
     return repo.find('stocks', { ownerId: uid, status: '在售', deleted: { $ne: true } }, { limit: 200 })
   }
 
+  /**
+   * 我的可售货源：库存记录 + 已发布的在售商品。
+   * 商品发布只有「勾选同步库存且价格大于 0」才会写入 stocks，价格面议 / 管理端批量导入的商品
+   * 没有库存行；而商机匹配本身是按 products + stocks 两条线算的。
+   * 列表 / 角标 / 领取如果只认 stocks，就会出现「通知说匹配到了，点进商机列表却是空的」。
+   * 已有 sk_<商品ID> 库存行的商品不重复计入，避免同一批货被算两次。
+   */
+  async function ownSupply(uid, knownStocks) {
+    const stocks = knownStocks || await ownStocks(uid)
+    const has = new Set()
+    stocks.forEach((row) => {
+      if (!row) return
+      if (row.id) has.add(String(row.id))
+      if (row.sourceProductId) {
+        has.add('sk_' + String(row.sourceProductId))
+        has.add('p:' + String(row.sourceProductId))
+      }
+    })
+    let products = []
+    try {
+      products = await repo.find('products', {
+        ownerId: uid,
+        status: '在售',
+        tradeMode: '出售',
+        visibility: { $ne: VISIBILITIES.PRIVATE },
+        deleted: { $ne: true }
+      }, { limit: 200 })
+    } catch (err) {
+      /* 老数据字段缺失时不影响商机列表，退回只按库存匹配 */
+      return stocks
+    }
+    const extra = []
+    products.forEach((p) => {
+      if (!p || !p.id) return
+      if (has.has('sk_' + String(p.id)) || has.has('p:' + String(p.id))) return
+      const qty = Math.floor(Number(p.qty)) || 0
+      if (!(qty > 0)) return
+      extra.push({
+        id: 'sk_' + String(p.id),
+        ownerId: uid,
+        cat: p.cat || '',
+        brand: p.brand || '',
+        model: p.model || p.title || '',
+        series: p.series || '',
+        qty,
+        minQty: Math.max(1, Math.min(qty, Math.floor(Number(p.minQty) || 1))),
+        price: Number(p.price) || 0,
+        city: p.city || p.province || '',
+        cond: p.cond || '',
+        status: '在售',
+        sourceProductId: p.id,
+        fromProduct: true,
+        createdAt: p.createdAt,
+        at: p.createdAt
+      })
+    })
+    return extra.length ? stocks.concat(extra) : stocks
+  }
+
   async function ownAccess(uid) {
     return repo.get('bizAccess', uid)
   }
@@ -4454,6 +4552,9 @@ function createMarketUserHandlers(deps) {
       const view = accessView(access, at)
       const unlocked = view.unlocked
       const stocks = await ownStocks(uid)
+      /* 匹配口径必须和「发布即提醒」一致：库存 + 已发布在售商品，
+         否则价格面议等没有库存行的商品会「通知说匹配到了，列表却是空的」 */
+      const supply = await ownSupply(uid, stocks)
       /* 提示力度：决定商机检索的严格程度，未设置时按标准档 */
       const prefRow = await repo.get('bizPrefs', uid)
       const prefs = normalizeBizPrefs(prefRow)
@@ -4588,7 +4689,7 @@ function createMarketUserHandlers(deps) {
       const supplyItems = []
       for (const demand of demandRows) {
         if (demand.ownerId === uid) continue
-        const match = stockMatch(stocks, demand.cat, demand.model, demand.brand, {
+        const match = stockMatch(supply, demand.cat, demand.model, demand.brand, {
           qty: demand.qty,
           price: demand.budget,
           priceMax: demand.budgetMax,
@@ -4690,7 +4791,7 @@ function createMarketUserHandlers(deps) {
           matchVia = '我的需求'
           matchText = `基于我发布的需求《${hitDemand.title || hitDemand.model || '我的求购'}》`
         } else {
-          match = stockMatch(stocks, agency.itemCat || '', agency.item, agency.brand, {
+          match = stockMatch(supply, agency.itemCat || '', agency.item, agency.brand, {
             qty: agency.qty,
             /* 委托价格口径与供需不同（可能含服务费 / 整单），价格档位只作用于求购与货源 */
             city: agency.city,
@@ -4960,7 +5061,8 @@ function createMarketUserHandlers(deps) {
       await mustUser(ctx)
       const at = now()
       const access = accessView(await ownAccess(uid), at)
-      const stocks = await ownStocks(uid)
+      /* 与商机列表同一口径：库存 + 已发布在售商品 */
+      const supply = await ownSupply(uid)
       const prefRow = await repo.get('bizPrefs', uid)
       const prefs = normalizeBizPrefs(prefRow)
       /* 会员查看过商机后（seenAt）只统计之后新增的商机，实现「看过即清零」；
@@ -4980,7 +5082,7 @@ function createMarketUserHandlers(deps) {
         if (row && row.targetId) markSet.add(`${row.targetType}:${row.targetId}`)
       })
       let count = 0
-      const demandRows = stocks.length
+      const demandRows = supply.length
         ? await sharedPool('open-demands', 20, () => repo.find('demands', {
           status: '求购中',
           visibility: { $ne: VISIBILITIES.PRIVATE },
@@ -5001,7 +5103,7 @@ function createMarketUserHandlers(deps) {
         if (prefs.onlyOpenSubject && !isOpenOwner(demand.ownerId)) return
         /* 超出显示时间范围：不计入角标 */
         if (!inWindow({ at: demand.createdAt })) return
-        const match = stockMatch(stocks, demand.cat, demand.model, demand.brand, {
+        const match = stockMatch(supply, demand.cat, demand.model, demand.brand, {
           qty: demand.qty,
           price: demand.budget,
           priceMax: demand.budgetMax,
@@ -5022,7 +5124,7 @@ function createMarketUserHandlers(deps) {
       }, { sort: { field: 'createdAt', dir: 'desc' }, limit: 50 })
       const myDemands = myDemandsAll.filter((row) =>
         row && row.visibility !== VISIBILITIES.PRIVATE)
-      if (stocks.length || myDemandsAll.length) {
+      if (supply.length || myDemandsAll.length) {
         const agencyRows = await sharedPool('open-agencies', 20, () => repo.find('agencies', {
           status: AGENCY_STATUS.ACTIVE,
           visibility: { $ne: VISIBILITIES.PRIVATE },
@@ -5068,7 +5170,7 @@ function createMarketUserHandlers(deps) {
               if (hit.ok) { match = hit; break }
             }
           } else {
-            match = stockMatch(stocks, agency.itemCat || '', agency.item, agency.brand, {
+            match = stockMatch(supply, agency.itemCat || '', agency.item, agency.brand, {
               qty: agency.qty,
               /* 委托价格口径与供需不同（可能含服务费 / 整单），价格档位只作用于求购与货源 */
               city: agency.city,
@@ -5181,7 +5283,8 @@ function createMarketUserHandlers(deps) {
         throw new AppError(CODES.FORBIDDEN, '该商机暂不可领取，请通过在线客服咨询')
       }
       const existing = await repo.get('bizClaims', claimId)
-      const stocks = await ownStocks(uid)
+      /* 与商机列表同一口径：库存 + 已发布在售商品（价格面议的商品没有库存行） */
+      const stocks = await ownSupply(uid)
       /* 提示力度：与商机列表保持同一口径，列表能看到的才能领取 */
       const prefs = normalizeBizPrefs(await repo.get('bizPrefs', uid))
 
@@ -5213,7 +5316,7 @@ function createMarketUserHandlers(deps) {
           series: demand.series,
           pref: prefs
         })
-        if (!match.ok) throw new AppError(CODES.FORBIDDEN, '我的库存中没有匹配的型号，无法领取')
+        if (!match.ok) throw new AppError(CODES.FORBIDDEN, '我的库存/在售商品中没有匹配的型号，无法领取')
         must = Array.isArray(demand.must) ? demand.must : []
         contact = await contactOfUser(demand.ownerId)
         ownerId = demand.ownerId
@@ -5695,7 +5798,7 @@ function createMarketUserHandlers(deps) {
       }
       /* 咨询对接不再要求公开主体：会员校验通过即可，主体信息仅在展示时脱敏 */
 
-      const stocks = await ownStocks(uid)
+      const stocks = await ownSupply(uid)
       const prefs = normalizeBizPrefs(await repo.get('bizPrefs', uid))
       /* 代采（平台代买）对应货主方：用我的库存匹配；代售（平台代卖）对应需求方：用我的求购需求匹配 */
       const isSell = agency.side === 'sell'
@@ -5751,7 +5854,7 @@ function createMarketUserHandlers(deps) {
           CODES.FORBIDDEN,
           isSell
             ? '我发布的需求中没有匹配的型号，无法申请平台对接'
-            : '我的库存中没有匹配的型号，无法申请平台对接'
+            : '我的库存/在售商品中没有匹配的型号，无法申请平台对接'
         )
       }
 

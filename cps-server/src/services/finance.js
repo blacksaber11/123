@@ -32,15 +32,42 @@ async function insertCashFlow(tx, { userId, type, deltaCents, balanceAfter, refI
 }
 
 async function refreshPendingBeans(tx, userId) {
-  const orders = (await tx.findBy('orders', 'buyerId', userId)).filter(o => o.status === 'pending_review');
+  // 待结算金豆可能来自自购返现（买家）、分享佣金（分享人）或团长管理奖（团长），三种角色订单都要汇总
+  const seen = new Set();
+  const orders = [];
+  const addOrders = (list) => {
+    for (const o of list) {
+      if (o.status === 'pending_review' && !seen.has(o.id)) { seen.add(o.id); orders.push(o); }
+    }
+  };
+  addOrders(await tx.findBy('orders', 'buyerId', userId));
+  addOrders(await tx.findBy('orders', 'sharerId', userId));
+  const userDoc = await tx.get('users', userId);
+  if (userDoc && userDoc.leaderTeamId) {
+    addOrders((await tx.findBy('orders', 'teamId', userDoc.leaderTeamId)).filter(o => o.leaderId === userId));
+  }
+  // 区域运营奖（城市代理）与员工贡献归集：按订单归属字段补充待结算订单
+  try {
+    const regOrders = typeof tx.query === 'function'
+      ? ((await tx.query('orders', { where: { status: 'pending_review', regionalAgentId: userId }, limit: 2000 })).items || [])
+      : await tx.list('orders', { status: 'pending_review', regionalAgentId: userId });
+    addOrders(regOrders);
+  } catch {}
+  try {
+    const empOrders = typeof tx.query === 'function'
+      ? ((await tx.query('orders', { where: { status: 'pending_review', employeeOwnerUserId: userId }, limit: 2000 })).items || [])
+      : await tx.list('orders', { status: 'pending_review', employeeOwnerUserId: userId });
+    addOrders(empOrders);
+  } catch {}
   let pending = 0;
   for (const o of orders) {
     const snap = o.commissionSnapshot;
     if (!snap || !Array.isArray(snap.roles)) continue;
     for (const r of snap.roles) if (r.userId === userId) pending += r.beans || 0;
   }
-  const acc = await tx.get('gold_bean_accounts', userId);
-  if (acc && acc.pendingBeans !== pending) await tx.update('gold_bean_accounts', userId, { pendingBeans: pending, updatedAt: Date.now() });
+  // 未开通推客/尚无账户的用户也要落账户，确保待结算金豆可见（不计入可用）
+  const { beans: acc } = await ensureAccounts(tx, userId);
+  if (acc.pendingBeans !== pending) await tx.update('gold_bean_accounts', userId, { pendingBeans: pending, updatedAt: Date.now() }, { expectedVersion: acc._v });
   return pending;
 }
 
@@ -52,35 +79,53 @@ async function creditCommissions(tx, order, nowMs = Date.now()) {
   if (!snap) return { credited: [] };
   const credited = [];
   for (const role of snap.roles || []) {
-    const key = `${order.channelKey}:${order.upstreamOrderId}:${role.type}:${role.userId}`;
+    const key = `${order.channelKey}:${order.upstreamOrderId}:${role.type}:${role.userId}${role.subKey ? `:${role.subKey}` : ''}`;
     try {
       await tx.reserve('flow_credit', key, order.id);
     } catch (e) {
       if (e.code === 'CONFLICT') continue; // 已发放，幂等忽略
       throw e;
     }
-    const { beans } = await ensureAccounts(tx, role.userId, nowMs);
+    const { beans, cash } = await ensureAccounts(tx, role.userId, nowMs);
     const flowId = newId('pf');
     await tx.insert('profit_flows', flowId, {
       orderId: order.id, productId: order.productId || null, upstreamOrderId: order.upstreamOrderId, channelKey: order.channelKey, channelType: order.channelType,
       userId: role.userId, role: role.role, type: role.type, amountCents: role.amountCents, beans: role.beans,
       rateBps: role.rateBps, rateType: role.rateType, level: role.level,
+      orgType: role.orgType || null, orgId: role.orgId || role.userId, employeeId: role.employeeId || null,
+      subKey: role.subKey || null, cityCode: role.cityCode || null, productCity: order.productCity || null,
       netCCents: snap.netCCents, orderType: snap.orderType, teamId: snap.teamId || null,
       status: 'settled', reversalOf: null, idempotencyKey: key, createdAt: nowMs, settledAt: nowMs
     });
-    const newAvailable = (beans.availableBeans || 0) + role.beans;
+    // 历史欠款（退款冲正时现金余额不足形成的负余额）在后续金豆入账时自动抵扣
+    let beansAdded = role.beans;
+    let debtRepaid = 0;
+    if ((cash.availableCents || 0) < 0) {
+      debtRepaid = Math.min(role.beans, -(cash.availableCents || 0));
+      beansAdded = role.beans - debtRepaid;
+      const newCash = (cash.availableCents || 0) + debtRepaid;
+      await tx.update('cash_accounts', role.userId, { availableCents: newCash, updatedAt: nowMs }, { expectedVersion: cash._v });
+      await insertCashFlow(tx, {
+        userId: role.userId, type: 'debt_offset', deltaCents: debtRepaid, balanceAfter: newCash,
+        refId: order.id, note: `订单入账金豆自动抵扣历史欠款 ¥${yuan(debtRepaid)}`
+      });
+    }
+    const newAvailable = (beans.availableBeans || 0) + beansAdded;
     const updated = await tx.update('gold_bean_accounts', role.userId, {
       availableBeans: newAvailable,
       totalEarnedBeans: (beans.totalEarnedBeans || 0) + role.beans,
       updatedAt: nowMs
     }, { expectedVersion: beans._v });
     await insertBeanFlow(tx, {
-      userId: role.userId, type: 'order_income', deltaBeans: role.beans, balanceAfter: updated.availableBeans,
-      refId: order.id, note: '订单返现金豆入账', idempotencyKey: key
+      userId: role.userId, type: 'order_income', deltaBeans: beansAdded, balanceAfter: updated.availableBeans,
+      refId: order.id, note: debtRepaid > 0 ? `订单返现金豆入账（其中 ${debtRepaid} 豆抵扣历史欠款）` : '订单返现金豆入账', idempotencyKey: key
     });
+    const creditTitle = role.type === 'leader_award' ? '团长管理津贴已入账'
+      : role.type === 'regional_award' ? '区域代理津贴已入账'
+        : role.type === 'employee_contribution' ? '员工贡献佣金已入账'
+          : '金豆已入账';
     await tx.insert('notifications', newId('ntf'), {
-      userId: role.userId, type: 'beans_credited',
-      title: role.type === 'leader_award' ? '团长管理奖已入账' : '金豆已入账',
+      userId: role.userId, type: 'beans_credited', title: creditTitle,
       content: `订单 ${order.orderNo} 已入账 ${role.beans} 金豆`, read: false, createdAt: nowMs
     });
     credited.push({ userId: role.userId, type: role.type, beans: role.beans, flowId });
@@ -92,7 +137,7 @@ async function creditCommissions(tx, order, nowMs = Date.now()) {
  * 退款冲正：独立负向流水 + 幂等；先扣可用金豆，不足转现金可用余额扣减（可形成负余额）。
  */
 async function reverseOrderCommissions(tx, order, nowMs = Date.now()) {
-  const flows = (await tx.findBy('profit_flows', 'orderId', order.id)).filter(f => ['buyer_self', 'share', 'leader_award'].includes(f.type) && f.status === 'settled');
+  const flows = (await tx.findBy('profit_flows', 'orderId', order.id)).filter(f => ['buyer_self', 'share', 'leader_award', 'regional_award', 'employee_contribution'].includes(f.type) && f.status === 'settled');
   const reversed = [];
   for (const flow of flows) {
     const revKey = `${order.channelKey}:${order.upstreamOrderId}:reversal:${flow.id}`;
@@ -166,7 +211,12 @@ async function listBeanFlows(ctx, user, query = {}) {
   flows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
-  return { total: flows.length, page, pageSize, items: flows.slice((page - 1) * pageSize, page * pageSize) };
+  // 用户端金豆明细仅返回展示所需字段，不暴露幂等键、操作人等内部/渠道字段
+  const items = flows.slice((page - 1) * pageSize, page * pageSize).map(f => ({
+    id: f.id, type: f.type, deltaBeans: f.deltaBeans, balanceAfter: f.balanceAfter,
+    refId: f.refId || null, note: f.note || null, status: 'done', createdAt: f.createdAt
+  }));
+  return { total: flows.length, page, pageSize, items };
 }
 
 async function exchangeBeans(ctx, user, input, meta = {}) {

@@ -97,7 +97,7 @@ async function userWxLogin(ctx, input, meta = {}) {
   if (!code || code.length > 200) throw badRequest('登录凭证不能为空');
   const wx = await wxCode2Session(config, code);
   const nowMs = Date.now();
-  return store.transaction(async (tx) => {
+  const result = await store.transaction(async (tx) => {
     let user = (await tx.findBy('users', 'openid', wx.openid))[0];
     const created = !user;
     if (!user) {
@@ -138,20 +138,44 @@ async function userWxLogin(ctx, input, meta = {}) {
       if (input.inviteCode) {
         const ic = String(input.inviteCode).trim().toUpperCase();
         const inviter = (await tx.findBy('users', 'inviteCode', ic))[0];
-        if (inviter && inviter.id !== id) {
-          const lockDays = 30;
+        const inviterCanBind = !!(inviter && (inviter.opened || ((inviter.role === 'leader' || inviter.role === 'region_agent') && (!inviter.roleExpireAt || Number(inviter.roleExpireAt) > nowMs))));
+        if (inviter && inviter.id !== id && inviterCanBind && inviter.riskStatus !== 'banned' && inviter.riskStatus !== 'frozen') {
+          const bindSource = 'login';
+          const expiresAt = nowMs + 15 * 86400000;
+          // 用户档案与关系表同步记录 inviterId / 上级邀请码 / 绑定时间 / 来源/有效期，便于后台核对与审计
           await tx.insert('user_relations', newId('rel'), {
-            inviterId: inviter.id, inviteeId: id, lockedUntil: nowMs + lockDays * 86400000, status: 'active', createdAt: nowMs
+            inviterId: inviter.id, inviteeId: id, inviteCode: ic, bindSource, boundAt: nowMs,
+            lastOrderAt: null, expiresAt, lockedUntil: expiresAt, inviteWindowDays: 15, status: 'active', createdAt: nowMs
           });
-          user = await tx.update('users', id, { inviterId: inviter.id });
+          user = await tx.update('users', id, { inviterId: inviter.id, inviterInviteCode: ic, boundAt: nowMs, bindSource, inviterExpiresAt: expiresAt });
         }
       }
     }
     if (user.riskStatus === 'banned') throw forbidden('账号已被封禁，请联系客服');
     const session = await createSession(tx, 'user_sessions', 'userId', user.id, config.session.userTtlMs, meta);
     await audit(tx, { action: created ? 'user_register' : 'user_login', module: 'auth', actor: { type: 'user', id: user.id, name: user.nickname, role: 'user' }, detail: { openid: '***' }, ip: meta.ip, requestId: meta.requestId });
-    return { token: session.token, csrfToken: session.csrfSecret, expiresAt: session.expiresAt, user: publicUser(user) };
+    return { token: session.token, csrfToken: session.csrfSecret, expiresAt: session.expiresAt, user: publicUser(user), userId: user.id };
   });
+  // 已报备待认领的员工手机号：登录后自动认领并切换员工模式
+  let claimed = 0;
+  try {
+    if (!result.user.phoneBound) { /* 未授权手机号，等待绑定手机号时再认领 */ }
+    else {
+      const empSvc = require('./employees');
+      const freshUser = await store.get('users', result.userId).catch(() => null);
+      if (freshUser) {
+        const c = await empSvc.claimPendingByUser(ctx, freshUser);
+        claimed = c.claimed || 0;
+        if (claimed) {
+          const reloaded = await store.get('users', result.userId);
+          if (reloaded) result.user = publicUser(reloaded);
+        }
+      }
+    }
+  } catch (e) { /* 认领失败不阻断登录 */ }
+  const out = { token: result.token, csrfToken: result.csrfToken, expiresAt: result.expiresAt, user: result.user };
+  if (claimed) out.employeeClaimed = true;
+  return out;
 }
 
 async function bindPhone(ctx, user, input, meta = {}) {
@@ -168,17 +192,27 @@ async function bindPhone(ctx, user, input, meta = {}) {
     throw badRequest('手机号格式不正确');
   }
   const phoneHash = blindIndex(phone, config.appSecret);
-  return store.transaction(async (tx) => {
+  const updated = await store.transaction(async (tx) => {
     const dup = (await tx.findBy('users', 'phoneHash', phoneHash)).filter(u => u.id !== user.id);
     if (dup.length) throw conflict('该手机号已绑定其他账号');
-    const updated = await tx.update('users', user.id, {
+    const doc = await tx.update('users', user.id, {
       phoneEnc: encryptField(phone, config.fieldKey),
       phoneMask: maskPhone(phone),
       phoneHash
     });
     await audit(tx, { action: 'bind_phone', module: 'auth', actor: { type: 'user', id: user.id, name: user.nickname, role: 'user' }, target: user.id, ip: meta.ip, requestId: meta.requestId });
-    return publicUser(updated);
+    return doc;
   });
+  // 绑定手机号后若命中待认领员工记录，自动绑定为员工
+  try {
+    const empSvc = require('./employees');
+    const c = await empSvc.claimPendingByUser(ctx, updated);
+    if (c.claimed) {
+      const reloaded = await store.get('users', user.id);
+      if (reloaded) return publicUser(reloaded);
+    }
+  } catch (e) { /* 认领失败不阻断绑定手机号 */ }
+  return publicUser(updated);
 }
 
 async function adminLogin(ctx, input, meta = {}) {
@@ -194,6 +228,11 @@ async function adminLogin(ctx, input, meta = {}) {
       verifyPassword(password, DUMMY_PASSWORD_HASH); // 对齐未知账号与密码错误的计算耗时，降低账号枚举风险
       await audit(tx, { action: 'admin_login_failed', module: 'auth', actorType: 'anonymous', actorName: username.slice(0, 32), detail: { reason: 'unknown_user' }, ip: meta.ip, requestId: meta.requestId });
       return { error: unauthorized('账号或密码错误') };
+    }
+    if (admin.accountType === 'partner') {
+      verifyPassword(password, DUMMY_PASSWORD_HASH);
+      await audit(tx, { action: 'admin_login_blocked', module: 'auth', actor: { type: 'partner', id: admin.id, name: admin.name, role: admin.partnerRole }, detail: { reason: 'partner_wrong_entry' }, ip: meta.ip, requestId: meta.requestId });
+      return { error: forbidden('合作伙伴账号请从合作伙伴入口登录') };
     }
     if (admin.status !== 'active') {
       await audit(tx, { action: 'admin_login_blocked', module: 'auth', actor: { type: 'admin', id: admin.id, name: admin.name, role: admin.role }, detail: { reason: 'disabled' }, ip: meta.ip, requestId: meta.requestId });
@@ -265,6 +304,17 @@ async function refreshUserSession(ctx, token, meta = {}) {
 }
 
 function publicUser(u) {
+  // 延迟加载避免循环依赖
+  let role = u.role || 'normal';
+  let roleLabel = '普通用户';
+  let isEmployee = false;
+  try {
+    const rolesSvc = require('./roles');
+    role = rolesSvc.effectiveRoleOf(u);
+    roleLabel = rolesSvc.roleLabelOf(role);
+    isEmployee = role === 'employee';
+  } catch (e) { isEmployee = u.role === 'employee' || u.isEmployee === true; role = isEmployee ? 'employee' : role; }
+  const isAgent = role === 'region_agent' || role === 'leader';
   return {
     id: u.id,
     nickname: u.nickname,
@@ -272,12 +322,21 @@ function publicUser(u) {
     level: u.level,
     opened: !!u.opened,
     realNameVerified: !!u.realNameVerified,
+    ...(u.realNameVerified ? { gender: u.gender || 'unknown', ageGroup: u.ageGroup || 'unknown' } : {}),
     realNameMask: u.realNameMask || '',
     phone: u.phoneMask || '',
     phoneBound: !!u.phoneMask,
     city: u.city || '',
     riskStatus: u.riskStatus,
-    isLeader: !!u.isLeader,
+    role,
+    roleLabel,
+    isEmployee,
+    employeeNoticeAck: !!u.employeeNoticeAck,
+    employeeOrgType: isEmployee ? (u.employeeOrgType || null) : null,
+    serviceCity: role === 'region_agent' ? (u.serviceCity || '') : '',
+    tierPlanKey: isAgent ? (u.tierPlanKey || null) : null,
+    roleExpireAt: isAgent ? (Number(u.roleExpireAt) || null) : null,
+    isLeader: isAgent || !!u.isLeader && !isEmployee,
     leaderStatus: u.leaderStatus || null,
     teamId: u.teamId || null,
     leaderTeamId: u.leaderTeamId || null,
@@ -286,12 +345,25 @@ function publicUser(u) {
   };
 }
 
+async function createAdminSession(tx, adminId, meta = {}, ttlMs = 8 * 3600 * 1000) {
+  return createSession(tx, 'admin_sessions', 'adminId', adminId, ttlMs, meta);
+}
+
 function publicAdmin(a) {
+  const accountType = a.accountType || 'platform';
+  let permissions = [];
+  if (accountType === 'platform') {
+    const { ROLE_PERMS } = require('../http/permissions');
+    permissions = Object.keys(ROLE_PERMS[a.role] || {});
+  }
   return {
     id: a.id,
     username: a.username,
     name: a.name,
     role: a.role,
+    accountType,
+    mustChangePassword: !!a.mustChangePassword,
+    permissions,
     avatarText: String(a.name || a.username || '管').slice(0, 1),
     lastLoginAt: a.lastLoginAt || null
   };
@@ -309,12 +381,66 @@ async function recordAgreement(ctx, user, input, meta = {}) {
   });
 }
 
+const AVATAR_DATA_RE = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/** 保存用户微信头像与昵称（小程序 chooseAvatar / nickname 输入组件获取后上报） */
+async function updateUserProfile(ctx, user, input = {}, meta = {}) {
+  const { store } = ctx;
+  const patch = {};
+  if (input && input.nickname !== undefined) {
+    const nick = String(input.nickname || '').replace(/[<>\u0000-\u001f]/g, '').trim().slice(0, 20);
+    if (!nick) throw badRequest('昵称不能为空');
+    patch.nickname = nick;
+  }
+  if (input && input.avatar !== undefined) {
+    const av = String(input.avatar || '').trim();
+    if (av) {
+      if (av.length > 400 * 1024) throw badRequest('头像图片过大，请重新选择');
+      if (!AVATAR_DATA_RE.test(av)) throw badRequest('头像格式不支持');
+      patch.avatar = av;
+    } else {
+      patch.avatar = '';
+    }
+  }
+  if (!Object.keys(patch).length) throw badRequest('没有需要保存的资料');
+  const fresh = await store.transaction(async (tx) => {
+    await tx.update('users', user.id, patch);
+    await audit(tx, {
+      action: 'update_profile', module: 'users',
+      actor: { type: 'user', id: user.id, name: patch.nickname || user.nickname, role: 'user' },
+      target: user.id, ip: meta.ip, requestId: meta.requestId, detail: { fields: Object.keys(patch) }
+    });
+    return tx.get('users', user.id);
+  });
+  return { user: publicUser(fresh || { ...user, ...patch }) };
+}
+
+/** 仅从身份证提取最小画像数据；15 位号码按旧制 19YY 转换。 */
+function deriveIdentityProfile(idNumber, now = new Date()) {
+  const normalized = idNumber.length === 15
+    ? `${idNumber.slice(0, 6)}19${idNumber.slice(6)}`
+    : idNumber;
+  const year = Number(normalized.slice(6, 10));
+  const month = Number(normalized.slice(10, 12));
+  const day = Number(normalized.slice(12, 14));
+  const birthDate = new Date(Date.UTC(year, month - 1, day));
+  if (birthDate.getUTCFullYear() !== year || birthDate.getUTCMonth() !== month - 1 || birthDate.getUTCDate() !== day) {
+    throw badRequest('身份证出生日期无效');
+  }
+  let age = now.getFullYear() - year;
+  if (now.getMonth() + 1 < month || (now.getMonth() + 1 === month && now.getDate() < day)) age -= 1;
+  const ageGroup = age < 18 ? 'under18' : age <= 24 ? '18-24' : age <= 34 ? '25-34' : age <= 44 ? '35-44' : '45plus';
+  const sequence = Number(normalized.slice(14, 17));
+  return { gender: sequence % 2 === 1 ? 'male' : 'female', ageGroup };
+}
+
 async function verifyRealName(ctx, user, input, meta = {}) {
   const { store, config } = ctx;
   const name = String(input.name || '').trim();
   const idNumber = String(input.idNumber || '').trim();
   if (!/^[\u4e00-\u9fa5·A-Za-z\s]{2,20}$/.test(name)) throw badRequest('姓名格式不正确');
   if (!/^[1-9]\d{14}(\d{2}[\dXx])?$/.test(idNumber)) throw badRequest('身份证号格式不正确');
+  const identityProfile = deriveIdentityProfile(idNumber);
   if (input.taxAgreed !== true) throw badRequest('请勾选同意税务信息报送授权');
   if (input.realNameAgreed !== true) throw badRequest('请勾选同意实名授权');
   if (!config.allowMockKyc) {
@@ -336,6 +462,8 @@ async function verifyRealName(ctx, user, input, meta = {}) {
       idNumberEnc: encryptField(idNumber, config.fieldKey),
       idNumberHash,
       idNumberMask: idNumber.slice(0, 3) + '*'.repeat(Math.max(4, idNumber.length - 7)) + idNumber.slice(-4),
+      gender: identityProfile.gender,
+      ageGroup: identityProfile.ageGroup,
       realNameVerifiedAt: Date.now()
     });
     const nowMs = Date.now();
@@ -349,6 +477,7 @@ async function verifyRealName(ctx, user, input, meta = {}) {
 
 module.exports = {
   LOCK_THRESHOLD, LOCK_MS, CURRENT_AGREEMENT_VERSION,
-  createSession, userWxLogin, bindPhone, adminLogin, verifySession, logoutSession,
-  refreshUserSession, publicUser, publicAdmin, recordAgreement, verifyRealName
+  createSession, createAdminSession, userWxLogin, bindPhone, adminLogin, verifySession, logoutSession,
+  refreshUserSession, publicUser, publicAdmin, recordAgreement, verifyRealName, updateUserProfile,
+  deriveIdentityProfile
 };

@@ -7,6 +7,16 @@ const { calcWithholdingCents } = require('../src/domain/tax');
 const { canTransition, refundable } = require('../src/domain/orders');
 const { toCsv, safeCell } = require('../src/security/csv');
 const { hashPassword, verifyPassword, encryptField, decryptField, maskSecret } = require('../src/security/crypto');
+const { deriveIdentityProfile } = require('../src/services/auth');
+
+test('身份证解析提取性别与年龄段，兼容旧 15 位且拒绝无效日期', () => {
+  const today = new Date(2026, 5, 15);
+  assert.deepEqual(deriveIdentityProfile('110101200806150011', today), { gender: 'male', ageGroup: '18-24' });
+  assert.deepEqual(deriveIdentityProfile('110101200806160022', today), { gender: 'female', ageGroup: 'under18' });
+  assert.deepEqual(deriveIdentityProfile('110101900615001', today), { gender: 'male', ageGroup: '35-44' });
+  assert.deepEqual(deriveIdentityProfile('110101198106150022', today), { gender: 'female', ageGroup: '45plus' });
+  assert.throws(() => deriveIdentityProfile('110101200802300011', today), /出生日期无效/);
+});
 
 const C = 720; // ¥7.20
 
@@ -16,50 +26,50 @@ function team(qualified = true, extra = {}) {
   return { id: 'team1', leaderId: 'leader', leaderLevel: 3, leaderQualified: qualified, leaderFrozen: false, ...extra };
 }
 function run(input) {
-  return computeCommission({ netCCents: C, configVersion: 2, ...input });
+  return computeCommission({ netCCents: C, ...input });
 }
 
-test('自购返现所有用户统一 35%：Lv1/Lv2/Lv3 均为 252 金豆（未开通推客也享有）', () => {
+test('自购返现所有用户统一 45%：Lv1/Lv2/Lv3 均为 324 金豆（未开通推客也享有）', () => {
   for (const lv of [1, 2, 3]) {
     const r = run({ buyer: buyer(lv, lv !== 2), sharer: null });
     assert.equal(r.ok, true);
     assert.equal(r.snapshot.orderType, 'normal');
-    assert.equal(r.snapshot.buyerSelfCents, 252);
+    assert.equal(r.snapshot.buyerSelfCents, 324);
     assert.equal(r.snapshot.sharerCommissionCents, 0);
     assert.equal(r.snapshot.leaderAwardCents, 0);
-    assert.equal(r.snapshot.buyerRateBps, 3500);
+    assert.equal(r.snapshot.buyerRateBps, 4500);
     assert.equal(r.snapshot.chainTotalCents + r.snapshot.platformRetentionCents, C);
   }
 });
 
-test('未开通买家从公共位下单：仍享 35% 自购返现 252 豆', () => {
+test('未开通买家从公共位下单：仍享 45% 自购返现 324 豆', () => {
   const r = run({ buyer: { id: 'b', level: 1, opened: false }, sharer: null });
   assert.equal(r.ok, true);
-  assert.equal(r.snapshot.buyerSelfCents, 252);
-  assert.equal(r.snapshot.chainTotalCents, 252);
-  assert.equal(r.snapshot.platformRetentionCents, C - 252);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
+  assert.equal(r.snapshot.chainTotalCents, 324);
+  assert.equal(r.snapshot.platformRetentionCents, C - 324);
 });
 
-test('未加团分享 Lv1/Lv2/Lv3 = 20%/25%/30% → 144/180/216 豆；买家自购 252 豆', () => {
+test('未加团分享 Lv1/Lv2/Lv3 = 20%/25%/30% → 144/180/216 豆；买家自购 324 豆', () => {
   for (const [lv, expected] of [[1, 144], [2, 180], [3, 216]]) {
     const r = run({ buyer: { id: 'buyer', level: 1, opened: false }, sharer: sharer(lv) });
     assert.equal(r.ok, true);
-    assert.equal(r.snapshot.buyerSelfCents, 252);
+    assert.equal(r.snapshot.buyerSelfCents, 324);
     assert.equal(r.snapshot.sharerCommissionCents, expected);
     assert.equal(r.snapshot.sharerRateType, 'r_share_normal');
     assert.equal(r.snapshot.leaderAwardCents, 0);
-    assert.ok(r.snapshot.chainTotalCents <= Math.floor(C * 0.65));
+    assert.ok(r.snapshot.chainTotalCents <= Math.floor(C * 0.75));
   }
 });
 
-test('普通分享单 A Lv3 → B：买家 252 + 分享 216 = 468（65% 封顶），平台留存 252', () => {
+test('普通分享单 A Lv3 → B：买家 324 + 分享 216 = 540（75% 封顶），平台留存 180', () => {
   const r = run({ buyer: buyer(3), sharer: sharer(3) });
   assert.equal(r.ok, true);
-  assert.equal(r.snapshot.buyerSelfCents, 252);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
   assert.equal(r.snapshot.sharerCommissionCents, 216);
-  assert.equal(r.snapshot.chainTotalCents, 468);
-  assert.equal(r.snapshot.platformRetentionCents, C - 468);
-  assert.equal(r.snapshot.chainTotalCents, Math.floor(C * 0.65));
+  assert.equal(r.snapshot.chainTotalCents, 540);
+  assert.equal(r.snapshot.platformRetentionCents, C - 540);
+  assert.equal(r.snapshot.chainTotalCents, Math.floor(C * 0.75));
   assert.equal(r.snapshot.leaderAwardCents, 0);
 });
 
@@ -67,53 +77,53 @@ test('A 分享人 == 买家时按自购，不产生分享佣金', () => {
   const same = run({ buyer: { id: 'u1', level: 3, opened: true }, sharer: { id: 'u1', level: 3, opened: true } });
   assert.equal(same.ok, true);
   assert.equal(same.snapshot.sharerCommissionCents, 0);
-  assert.equal(same.snapshot.buyerSelfCents, 252);
+  assert.equal(same.snapshot.buyerSelfCents, 324);
 });
 
 test('未开通推客的分享人不拿分享佣金（仅买家自购返现）', () => {
   const r = run({ buyer: buyer(3), sharer: sharer(3, false) });
   assert.equal(r.ok, true);
-  assert.equal(r.snapshot.buyerSelfCents, 252);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
   assert.equal(r.snapshot.sharerCommissionCents, 0);
   assert.ok(r.snapshot.notes.includes('SHARER_NOT_OPENED_NO_COMMISSION'));
 });
 
-test('团内：团员自购 252 + 团长管理奖 10% 72 = 324，平台留存 396', () => {
+test('团内：团员自购 324 + 团长管理奖 5% 36 = 360，平台留存 360', () => {
   const r = run({ buyer: { id: 'member', level: 3, opened: true, isTeamMember: true }, team: team(true) });
   assert.equal(r.ok, true);
   assert.equal(r.snapshot.orderType, 'team');
-  assert.equal(r.snapshot.buyerSelfCents, 252);
-  assert.equal(r.snapshot.leaderAwardCents, 72);
-  assert.equal(r.snapshot.chainTotalCents, 324);
-  assert.equal(r.snapshot.platformRetentionCents, C - 324);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
+  assert.equal(r.snapshot.leaderAwardCents, 36);
+  assert.equal(r.snapshot.chainTotalCents, 360);
+  assert.equal(r.snapshot.platformRetentionCents, C - 360);
   assert.equal(r.snapshot.roles.find(x => x.role === 'leader').userId, 'leader');
 });
 
-test('团内：团长自购只拿自购 252，不产生管理奖', () => {
+test('团内：团长自购只拿自购 324，不产生管理奖', () => {
   const r = run({ buyer: { id: 'leader', level: 3, opened: true, isLeaderOfTeam: true }, team: team(true) });
   assert.equal(r.ok, true);
   assert.equal(r.snapshot.orderType, 'team');
-  assert.equal(r.snapshot.buyerSelfCents, 252);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
   assert.equal(r.snapshot.leaderAwardCents, 0);
-  assert.equal(r.snapshot.chainTotalCents, 252);
+  assert.equal(r.snapshot.chainTotalCents, 324);
 });
 
-test('团长直接分享 → 团员 Lv3 买：自购 252 + 加团分享 35% 252 = 504，不叠加管理奖', () => {
+test('团长直接分享 → 团员 Lv3 买：自购 324 + 加团分享 30% 216 = 540，不叠加管理奖', () => {
   const r = run({
     buyer: { id: 'member', level: 3, opened: true, isTeamMember: true },
     sharer: { id: 'leader', level: 3, opened: true, isLeaderOfTeam: true },
     team: team(true)
   });
   assert.equal(r.ok, true);
-  assert.equal(r.snapshot.buyerSelfCents, 252);
-  assert.equal(r.snapshot.sharerCommissionCents, 252);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
+  assert.equal(r.snapshot.sharerCommissionCents, 216);
   assert.equal(r.snapshot.sharerRateType, 'r_share_team');
   assert.equal(r.snapshot.leaderAwardCents, 0);
-  assert.equal(r.snapshot.chainTotalCents, 504);
-  assert.equal(r.snapshot.platformRetentionCents, C - 504);
+  assert.equal(r.snapshot.chainTotalCents, 540);
+  assert.equal(r.snapshot.platformRetentionCents, C - 540);
 });
 
-test('单层：a 团长 → b 团员 Lv3 分享 → c（未开通）下单：仅 c 自购 252 + b 加团分享 252 + 团长管理奖削减至 36，共 540（75% 封顶），a 不参与', () => {
+test('单层：a 团长 → b 团员 Lv3 分享 → c（未开通）下单：仅 c 自购 324 + b 加团分享 216 + 团长管理奖 36，共 576（80% 封顶），a 不参与', () => {
   const r = run({
     buyer: { id: 'c', level: 1, opened: false },
     sharer: { id: 'b', level: 3, opened: true, isTeamMember: true },
@@ -121,19 +131,18 @@ test('单层：a 团长 → b 团员 Lv3 分享 → c（未开通）下单：仅
   });
   assert.equal(r.ok, true);
   assert.equal(r.snapshot.orderType, 'team');
-  assert.equal(r.snapshot.buyerSelfCents, 252);
-  assert.equal(r.snapshot.sharerCommissionCents, 252);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
+  assert.equal(r.snapshot.sharerCommissionCents, 216);
   assert.equal(r.snapshot.leaderAwardCents, 36);
-  assert.equal(r.snapshot.chainTotalCents, 540);
-  assert.equal(r.snapshot.chainTotalCents, Math.floor(C * 0.75));
-  assert.equal(r.snapshot.platformRetentionCents, C - 540);
-  assert.equal(r.snapshot.reductionTrace[0].target, 'leaderAward');
+  assert.equal(r.snapshot.chainTotalCents, 576);
+  assert.equal(r.snapshot.chainTotalCents, Math.floor(C * 0.80));
+  assert.equal(r.snapshot.platformRetentionCents, C - 576);
   const roles = r.snapshot.roles.map(x => x.userId);
   assert.deepEqual(roles.sort(), ['b', 'c', 'a'].sort());
 });
 
-test('加团分享 Lv1/Lv2/Lv3 = 25%/30%/35%，且团员 Lv1 分享给普通用户不超 75% 封顶', () => {
-  for (const [lv, expected] of [[1, 180], [2, 216], [3, 252]]) {
+test('加团分享 Lv1/Lv2/Lv3 = 20%/25%/30%，且团员分享单不超 80% 团内封顶', () => {
+  for (const [lv, expected] of [[1, 144], [2, 180], [3, 216]]) {
     const r = run({
       buyer: { id: 'c', level: 1, opened: true },
       sharer: { id: 'b', level: lv, opened: true, isTeamMember: true },
@@ -141,34 +150,27 @@ test('加团分享 Lv1/Lv2/Lv3 = 25%/30%/35%，且团员 Lv1 分享给普通用�
     });
     assert.equal(r.ok, true);
     assert.equal(r.snapshot.sharerRateType, 'r_share_team');
-    // Lv3 时 252+252+72=576 超 540 → 管理奖被削减
-    if (lv === 3) {
-      assert.equal(r.snapshot.sharerCommissionCents, 252);
-      assert.equal(r.snapshot.leaderAwardCents, 36);
-      assert.equal(r.snapshot.chainTotalCents, 540);
-    } else {
-      assert.equal(r.snapshot.sharerCommissionCents, expected);
-      assert.equal(r.snapshot.leaderAwardCents, 72);
-      assert.equal(r.snapshot.chainTotalCents, 252 + expected + 72);
-    }
+    assert.equal(r.snapshot.sharerCommissionCents, expected);
+    assert.equal(r.snapshot.leaderAwardCents, 36);
+    assert.equal(r.snapshot.chainTotalCents, 324 + expected + 36);
   }
 });
 
 test('团长未达标 / 体系关闭：回到普通规则，无管理奖', () => {
   const notQualified = run({ buyer: { id: 'member', level: 3, opened: true, isTeamMember: true }, team: team(false) });
   assert.equal(notQualified.snapshot.orderType, 'normal');
-  assert.equal(notQualified.snapshot.buyerSelfCents, 252);
+  assert.equal(notQualified.snapshot.buyerSelfCents, 324);
   assert.equal(notQualified.snapshot.leaderAwardCents, 0);
   const disabled = run({ buyer: { id: 'member', level: 3, opened: true, isTeamMember: true }, team: team(true), config: { ...DEFAULT_CONFIG, leaderSystemEnabled: false } });
   assert.equal(disabled.snapshot.orderType, 'normal');
-  assert.equal(disabled.snapshot.buyerSelfCents, 252);
+  assert.equal(disabled.snapshot.buyerSelfCents, 324);
   assert.equal(disabled.snapshot.leaderAwardCents, 0);
 });
 
 test('风控冻结：冻结买家 / 分享人 / 团长对应角色分润为 0', () => {
   const frozenSharer = run({ buyer: buyer(3), sharer: { id: 'sharer', level: 3, opened: true, frozen: true } });
   assert.equal(frozenSharer.snapshot.sharerCommissionCents, 0);
-  assert.equal(frozenSharer.snapshot.buyerSelfCents, 252);
+  assert.equal(frozenSharer.snapshot.buyerSelfCents, 324);
   const frozenBuyer = run({ buyer: { id: 'buyer', level: 3, opened: true, frozen: true }, sharer: sharer(3) });
   assert.equal(frozenBuyer.snapshot.buyerSelfCents, 0);
   assert.equal(frozenBuyer.snapshot.sharerCommissionCents, 216);
@@ -184,7 +186,7 @@ test('无法归因 / 仅导购场景不产生分润', () => {
   assert.equal(r.snapshot.platformRetentionCents, C);
 });
 
-test('活动加码导致超封顶时按 活动→管理奖→分享→自购 顺序削减', () => {
+test('活动加码导致超封顶时按 活动→管理奖→区域→分享→自购 顺序削减', () => {
   const r = run({
     buyer: buyer(3),
     sharer: sharer(3),
@@ -192,10 +194,10 @@ test('活动加码导致超封顶时按 活动→管理奖→分享→自购 顺
     activityEligible: true
   });
   assert.equal(r.ok, true);
-  assert.equal(r.snapshot.chainTotalCents, 468);
+  assert.equal(r.snapshot.chainTotalCents, 540);
   assert.equal(r.snapshot.activityBonusCents, 0);
   assert.equal(r.snapshot.reductionTrace[0].target, 'activityBonus');
-  assert.equal(r.snapshot.buyerSelfCents, 252);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
   assert.equal(r.snapshot.sharerCommissionCents, 216);
 });
 
@@ -213,7 +215,7 @@ test('单人专属佣金覆盖：买家自购覆盖 40%、分享人覆盖 10%，
     buyer: { id: 'b', level: 1, opened: false, override: { rSelfBps: 4000, expiresAt: Date.now() - 1000 } },
     sharer: null
   });
-  assert.equal(expired.snapshot.buyerSelfCents, 252);
+  assert.equal(expired.snapshot.buyerSelfCents, 324);
 });
 
 test('超封顶削减顺序：无管理奖/活动时先削分享佣金，保护自购返现', () => {
@@ -223,10 +225,10 @@ test('超封顶削减顺序：无管理奖/活动时先削分享佣金，保护�
   });
   assert.equal(r.ok, true);
   assert.equal(r.snapshot.buyerSelfCents, 360);
-  assert.equal(r.snapshot.sharerCommissionCents, 108);
-  assert.equal(r.snapshot.chainTotalCents, 468);
+  assert.equal(r.snapshot.sharerCommissionCents, 180);
+  assert.equal(r.snapshot.chainTotalCents, 540);
   assert.equal(r.snapshot.reductionTrace[0].target, 'sharerCommission');
-  assert.equal(r.snapshot.reductionTrace[0].cut, 252);
+  assert.equal(r.snapshot.reductionTrace[0].cut, 180);
 });
 
 test('配置校验：非法系数 / 管理奖 / 封顶被拦截', () => {

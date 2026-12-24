@@ -1,0 +1,18 @@
+<view class="page">
+  <view class="card">
+    <view class="row gap" style="gap:14rpx">
+      <view class="entry-ic" style="background:#FFF1E8"><icon name="{{exact ? 'bag' : 'link'}}" color="brand" size="{{34}}" /></view>
+    </view>
+    <view class="title">{{title}}</view>
+    <view class="meta">{{platform}}<text wx:if="{{price}}"> · {{price}}</text></view>
+    <view class="tip" wx:if="{{!error}}">
+      <icon name="shield" color="blue" size="{{26}}" />
+      <text>进入后可选择{{exact ? '已选好的商品 / 套餐' : '对应活动'}}，确认订单并支付；本平台不接收付款，也不参与退款与售后。</text>
+    </view>
+    <view class="tip error" wx:if="{{error}}"><icon name="info" color="red" size="{{26}}" /><text>{{error}}</text></view>
+    <button class="btn" wx:if="{{!error}}" bindtap="openTarget" loading="{{opening}}" disabled="{{opening}}">打开{{platform}}小程序下单</button>
+    <button class="btn soft" wx:if="{{fallbackUrl}}" style="margin-top:14rpx" bindtap="openFallback">打开备用链接</button>
+    <button class="btn ghost" wx:if="{{fallbackUrl}}" style="margin-top:14rpx" bindtap="copyFallback">复制备用链接</button>
+    <button class="btn ghost" style="margin-top:14rpx" bindtap="backToApp">返回算利聚合</button>
+  </view>
+</view>

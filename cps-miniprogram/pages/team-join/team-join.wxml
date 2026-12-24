@@ -1,0 +1,67 @@
+<view class="page">
+  <view class="container">
+    <view class="loading" wx:if="{{loading}}">正在加载团队邀请…</view>
+
+    <!-- 无团队邀请码：手动输入邀请码绑定好友 -->
+    <block wx:elif="{{!code}}">
+      <view class="card">
+        <view class="strong" style="font-size:30rpx;margin-bottom:10rpx">输入邀请码绑定好友</view>
+        <view class="small muted" style="line-height:1.8;margin-bottom:14rpx">填写好友分享的邀请码即可绑定邀请关系，用于等级统计（仅一层分佣，不设多级分销、不按人头计酬）；15天内未使用小程序下单将自动解绑，解绑后可重新绑定，两个账号不可互为下级。</view>
+        <input class="input" value="{{bindCode}}" maxlength="16" placeholder="请输入邀请码（不区分大小写）" bindinput="onBindCodeInput" />
+        <view wx:if="{{bindMsg}}" class="small" style="margin-top:12rpx;line-height:1.7;color:{{bindOk ? '#008F5D' : '#D92D20'}}">{{bindMsg}}</view>
+        <button class="btn block" style="margin-top:16rpx" bindtap="bindInvite" loading="{{binding}}" disabled="{{binding}}">绑定邀请关系</button>
+        <button class="btn ghost block" style="margin-top:12rpx" bindtap="goHome">返回首页</button>
+      </view>
+    </block>
+
+    <view class="state" wx:elif="{{error}}">
+      <view class="state-ic"><icon name="info" color="brand" size="{{46}}" /></view>
+      <view class="state-title">无法打开团队邀请</view>
+      <view class="state-desc">{{error}}</view>
+      <button class="btn" bindtap="retry">重新加载</button>
+      <button class="btn ghost" style="margin-top:12rpx" bindtap="goHome">返回首页</button>
+    </view>
+
+    <block wx:elif="{{card}}">
+      <view class="card">
+        <view class="row gap">
+          <view class="mine-av" style="width:96rpx;height:96rpx;font-size:36rpx;background:linear-gradient(140deg,#FFB02E,#FF6A1F)">{{card.leaderInitial}}</view>
+          <view class="flex1">
+            <view class="strong" style="font-size:31rpx">{{card.leaderNickname}}</view>
+            <view class="small muted" style="margin-top:4rpx">邀请你加入团队「{{card.teamName}}」{{card.memberCount !== '' ? ' · 当前 ' + card.memberCount + ' 人' : ''}}</view>
+          </view>
+          <text class="badge orange">团长</text>
+        </view>
+      </view>
+
+      <view class="tip orange">
+        <icon name="info" color="brand" size="{{26}}" /><text>你通过团长发送的团队邀请进入本页；确认后加入团队。邀请码：{{code}}</text>
+      </view>
+
+      <view class="card">
+        <view class="strong" style="margin-bottom:10rpx">入团说明</view>
+        <view class="small muted" style="line-height:1.9">· 同一时间只能加入一个团；入团后 30 天锁定期内不可更换团队，退出后 30 天内不可加入新团。</view>
+        <view class="small muted" style="line-height:1.9">· 加入后团员与团长的绑定关系长期有效，不因一段时间没有下单而自动解除。</view>
+        <view class="small muted" style="line-height:1.9">· 未开通推客会自动 0 元开通后入团；未确认不会绑定团队关系。</view>
+        <view class="small muted" style="line-height:1.9">· 自购返现、分享佣金均结算到你本人金豆账户；团长可查看脱敏昵称、等级与订单数汇总。</view>
+      </view>
+
+      <view class="card" wx:if="{{joined}}">
+        <view class="tip green"><icon name="check" color="green" size="{{26}}" /><text>{{message}}</text></view>
+        <button class="btn block" bindtap="goHome">去首页选优惠</button>
+        <button class="btn soft block" style="margin-top:12rpx" bindtap="goOrders">查看订单</button>
+      </view>
+      <block wx:else>
+        <view class="card" bindtap="toggleAgree">
+          <view class="row gap">
+            <icon name="{{agreed ? 'check' : 'info'}}" color="{{agreed ? 'brand' : 'gray'}}" size="{{34}}" />
+            <text class="small">我已阅读并同意《团规》与《信息授权》，确认加入「{{card.teamName}}」。</text>
+          </view>
+        </view>
+        <view class="tip orange" wx:if="{{message}}"><icon name="info" color="brand" size="{{26}}" /><text>{{message}}</text></view>
+        <button class="btn block" bindtap="join" loading="{{acting}}" disabled="{{acting}}">{{acting ? '处理中…' : '同意并加入团队'}}</button>
+        <button class="btn ghost block" style="margin-top:12rpx" bindtap="goHome">暂不加入</button>
+      </block>
+    </block>
+  </view>
+</view>

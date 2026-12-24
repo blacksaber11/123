@@ -305,12 +305,19 @@ async function triggerSync(ctx, actor, key, meta = {}) {
     if (!ctx.config.liveChannelCalls) {
       note = '当前渠道未开启真实联调（LIVE_CHANNEL_CALLS=false），仅记录任务；开启后将同步活动与订单';
     } else {
-      const res = await jutuikeSync.syncAll(ctx, { ...ch, key }, {});
+      const res = await jutuikeSync.syncAll(ctx, { ...ch, key }, { includeEcommerce: true, sources: ['taobao'], pagesPerCat: 10, includeDouyin: true });
       result = res;
       const ok = !!res.ok;
       runStatus = ok ? 'success' : 'error';
+      const ecNote = res.ecommerce
+        ? `，电商商品 ${res.ecommerce.upserted || 0} 个（京东/淘宝）`
+        : '';
+      const dy = res.douyin;
+      const dyNote = dy
+        ? `，抖音电商 ${dy.ecommerce ? dy.ecommerce.upserted || 0 : 0} 个 / 抖音团购 ${dy.local ? dy.local.upserted || 0 : 0} 个${dy.errors && dy.errors.length ? '（' + dy.errors.slice(0, 2).join('；') + '）' : ''}`
+        : '';
       note = ok
-        ? `商品/活动同步 ${res.activities ? res.activities.upserted : 0} 个，订单拉取 ${res.orders ? res.orders.fetched : 0} 条（匹配 ${res.orders ? res.orders.matched : 0}，待归因 ${res.orders ? res.orders.unmatched : 0}）`
+        ? `商品/活动同步 ${res.activities ? res.activities.upserted : 0} 个${ecNote}${dyNote}，订单拉取 ${res.orders ? res.orders.fetched : 0} 条（匹配 ${res.orders ? res.orders.matched : 0}，待归因 ${res.orders ? res.orders.unmatched : 0}）`
         : (res.errors && res.errors.length ? res.errors.join('；') : '聚推客同步失败');
     }
   } else if (cap.pull) {
@@ -318,7 +325,9 @@ async function triggerSync(ctx, actor, key, meta = {}) {
       note = `当前渠道未开启真实联调（LIVE_CHANNEL_CALLS=false），仅记录任务；开启后将按 ${def && def.name ? def.name : key} 订单适配器拉单`;
     } else {
       try {
-        const res = await channelSync.syncChannel(ctx, { ...ch, key }, { includeProducts: true });
+        const searchText = meta.searchText ? String(meta.searchText).trim().slice(0, 60) : '';
+        const productOpts = key === 'jd' ? { pageSize: 50, maxPages: 100, multiElite: true } : (key === 'taobao' ? { pageSize: 20, maxPages: 10 } : {});
+        const res = await channelSync.syncChannel(ctx, { ...ch, key }, { includeProducts: true, searchText, ...productOpts });
         result = res;
         runStatus = 'success';
         const prodNote = res.products
@@ -353,6 +362,18 @@ async function triggerSync(ctx, actor, key, meta = {}) {
 }
 
 /* ================= 用户管理 / 风控 ================= */
+const USER_ROLE_LABELS = { normal: '普通用户', promoter: '推客', leader: '团长', region_agent: '区域代理', employee: '员工' };
+function userRoleInfo(u) {
+  const role = u.role || (u.isLeader ? 'leader' : (u.opened ? 'promoter' : 'normal'));
+  return {
+    role,
+    roleLabel: USER_ROLE_LABELS[role] || role,
+    isEmployee: role === 'employee',
+    serviceCity: u.serviceCity || null,
+    roleExpireAt: u.roleExpireAt || null,
+    roleSource: u.roleSource || null
+  };
+}
 async function adminListUsers(ctx, query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
@@ -370,7 +391,8 @@ async function adminListUsers(ctx, query = {}) {
     id: u.id, nickname: u.nickname, phoneMask: u.phoneMask || '', realNameVerified: !!u.realNameVerified,
     realNameMask: u.realNameMask || '', level: u.level || 1, opened: !!u.opened,
     isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null, teamId: u.teamId || null,
-    riskStatus: u.riskStatus || 'normal', city: u.city || '', createdAt: u.createdAt
+    riskStatus: u.riskStatus || 'normal', city: u.city || '', createdAt: u.createdAt,
+    ...userRoleInfo(u)
   }));
   return { total: res.total, page, pageSize, items };
 }
@@ -396,7 +418,8 @@ async function adminUserDetail(ctx, userId) {
       realNameVerified: !!u.realNameVerified, realNameMask: u.realNameMask || '', idNumberMask: u.idNumberMask || '',
       level: u.level || 1, opened: !!u.opened, isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null,
       teamId: u.teamId || null, riskStatus: u.riskStatus, city: u.city || '', inviteCode: u.inviteCode,
-      inviterId: u.inviterId || null, createdAt: u.createdAt, promoterActivatedAt: u.promoterActivatedAt || null
+      inviterId: u.inviterId || null, createdAt: u.createdAt, promoterActivatedAt: u.promoterActivatedAt || null,
+      ...userRoleInfo(u)
     },
     beans: beans ? { availableBeans: beans.availableBeans, pendingBeans: beans.pendingBeans, totalEarnedBeans: beans.totalEarnedBeans, totalExchangedBeans: beans.totalExchangedBeans } : null,
     cash: cash ? { availableYuan: yuan(cash.availableCents), frozenYuan: yuan(cash.frozenCents), totalWithdrawnYuan: yuan(cash.totalWithdrawnCents) } : null,
@@ -704,11 +727,25 @@ async function getSystemAdmin(ctx) {
 }
 async function updateSystemParams(ctx, actor, input, meta = {}) {
   const patch = input.system || input;
-  const allowed = ['siteName', 'afterSaleDays', 'attributionWindowDays', 'maintenanceMode', 'statementNote'];
+  const allowed = ['siteName', 'afterSaleDays', 'attributionWindowDays', 'maintenanceMode', 'statementNote', 'homeSceneOrder'];
   const update = {};
   for (const k of allowed) if (patch[k] !== undefined) update[k] = patch[k];
   if (update.afterSaleDays !== undefined) { const n = Number(update.afterSaleDays); if (!Number.isInteger(n) || n < 1 || n > 60) throw badRequest('售后期天数不合法'); update.afterSaleDays = n; }
   if (update.attributionWindowDays !== undefined) { const n = Number(update.attributionWindowDays); if (!Number.isInteger(n) || n < 1 || n > 60) throw badRequest('归因窗口不合法'); update.attributionWindowDays = n; }
+  if (update.homeSceneOrder !== undefined) {
+    const arr = update.homeSceneOrder;
+    if (!Array.isArray(arr)) throw badRequest('首页入口顺序必须为数组');
+    const sceneKeys = ['waimai', 'ec', 'groupbuy', 'price-tool', 'instant', 'hotel', 'movie', 'ticket', 'ride', 'express', 'software', 'travel'];
+    const cleaned = [];
+    for (const item of arr) {
+      const k = String(item || '').trim();
+      if (!k) continue;
+      if (!sceneKeys.includes(k)) throw badRequest('首页入口包含未知场景：' + k.slice(0, 20));
+      if (!cleaned.includes(k)) cleaned.push(k);
+    }
+    if (!cleaned.length) throw badRequest('首页入口顺序不能为空');
+    update.homeSceneOrder = cleaned;
+  }
   const rawPolicy = patch.productPolicy !== undefined ? patch.productPolicy : patch.product_policy;
   let nextPolicy = null;
   const result = await ctx.store.transaction(async (tx) => {
@@ -739,12 +776,20 @@ async function updateWithdrawRules(ctx, actor, input, meta = {}) {
   const next = { ...current };
   if (pull.minAmountCents !== undefined) next.minAmountCents = Math.max(1, Math.round(Number(pull.minAmountCents)));
   if (pull.maxAmountCents !== undefined) next.maxAmountCents = Math.min(5000000, Math.round(Number(pull.maxAmountCents)));
+  if (pull.dailyMaxAmountCents !== undefined) next.dailyMaxAmountCents = Math.max(0, Math.min(5000000, Math.round(Number(pull.dailyMaxAmountCents))));
   if (pull.dailyMaxCount !== undefined) next.dailyMaxCount = Math.max(1, Math.min(20, Math.round(Number(pull.dailyMaxCount))));
   if (pull.dailyAutoApproveThresholdCents !== undefined) next.dailyAutoApproveThresholdCents = Math.max(0, Math.round(Number(pull.dailyAutoApproveThresholdCents)));
   if (pull.approvalMode !== undefined) { if (!['auto', 'human', 'hybrid'].includes(pull.approvalMode)) throw badRequest('审核方式不合法'); next.approvalMode = pull.approvalMode; }
   if (pull.feeRateBps !== undefined) next.feeRateBps = Math.max(0, Math.min(1000, Math.round(Number(pull.feeRateBps))));
+  if (pull.autoPayoutEnabled !== undefined) next.autoPayoutEnabled = pull.autoPayoutEnabled === true || pull.autoPayoutEnabled === 'true';
+  if (pull.autoPayoutMaxCents !== undefined) next.autoPayoutMaxCents = Math.max(1, Math.min(5000000, Math.round(Number(pull.autoPayoutMaxCents))));
   if (pull.note !== undefined) next.note = String(pull.note).slice(0, 200);
   if (next.minAmountCents >= next.maxAmountCents) throw badRequest('最低提现需小于单次最高');
+  if (next.autoPayoutEnabled) {
+    const wechatTransfer = require('../integrations/wechatTransfer');
+    const missing = wechatTransfer.missingFields(ctx.config);
+    if (missing.length) throw badRequest(`开启自动打款前请先在服务端配置微信支付参数：${missing.join('、')}`);
+  }
   return ctx.store.transaction(async (tx) => {
     await verifyDualReview(tx, actor, input, 'withdraw_rules_update', 'withdraw_rules');
     const existing = await tx.get('system_params', 'withdraw_rules');
@@ -965,6 +1010,146 @@ async function reportByChannelOrProduct(ctx, query = {}) {
   return build();
 }
 
+/**
+ * 实时佣金看板：按「直连渠道 / 聚推客 + 平台」聚合订单真实佣金与成本，不走缓存。
+ * 毛佣金 cGrossCents → 渠道费 (cGross - netC) → 净佣金 netC → 返利成本 chainTotalCents → 扣成本后留存。
+ * 已确认订单以分润快照为准；在途订单（已付款未确认）按订单归属快照试算返利成本并单独标记。
+ */
+async function estimateOrderChain(order, computeCommission) {
+  if (order.commissionSnapshot) {
+    return { chainCents: order.chainTotalCents != null ? Number(order.chainTotalCents) || 0 : (Number(order.commissionSnapshot.chainTotalCents) || 0), estimated: false };
+  }
+  const b = order.attribution;
+  if (!b || !b.configSnapshot || !(Number(order.netCCents) > 0)) return { chainCents: 0, estimated: false };
+  try {
+    const calc = computeCommission({
+      netCCents: Number(order.netCCents),
+      config: b.configSnapshot,
+      configVersion: b.configSnapshot.version,
+      attributed: true,
+      buyer: { id: b.buyerId, level: b.buyerLevel, opened: b.buyerOpened, frozen: false, isTeamMember: b.buyerIsMember, isLeaderOfTeam: b.buyerIsLeaderOfTeam, override: b.buyerOverride || null },
+      sharer: b.sharerId ? { id: b.sharerId, level: b.sharerLevel, opened: b.sharerOpened, frozen: false, isTeamMember: b.sharerIsMember, isLeaderOfTeam: b.sharerIsLeaderOfTeam, override: b.sharerOverride || null } : null,
+      team: b.team ? { ...b.team } : null
+    });
+    if (calc && calc.ok && !calc.suspended && calc.snapshot) return { chainCents: Number(calc.snapshot.chainTotalCents) || 0, estimated: true };
+  } catch (e) { /* 试算失败按 0 计，不影响看板 */ }
+  return { chainCents: 0, estimated: false };
+}
+
+async function reportRealtimeCommission(ctx, query = {}) {
+  const { computeCommission } = require('../domain/commission');
+  const REFUNDED = ['refunded', 'reversed'];
+  const days = query.days === undefined || query.days === '' ? 1 : Math.max(0, Math.min(90, Number(query.days) || 0));
+  const now = Date.now();
+  const since = days <= 0 ? 0 : (days === 1 ? startOfDayMs(now) : now - days * 86400000);
+  const orders = [];
+  for (let offset = 0; ;) {
+    const res = await ctx.store.query('orders', {
+      range: since ? { createdAt: { gte: since } } : undefined,
+      orderBy: 'createdAt', orderDir: 'asc', limit: 1000, offset
+    });
+    const items = res.items || [];
+    orders.push(...items);
+    offset += items.length;
+    if (!items.length || orders.length >= (Number(res.total) || 0)) break;
+  }
+  const map = new Map();
+  const refundedByKey = new Map();
+  const emptyGroup = (key, channelKey, source, platform) => ({
+    key, channelKey, source, platform,
+    orders: 0, validOrders: 0, pendingOrders: 0, pendingNetCCents: 0,
+    gmvCents: 0, cGrossCents: 0, feeCents: 0, netCCents: 0,
+    rebateCents: 0, estimatedRebateCents: 0, remainCents: 0, refundedOrders: 0
+  });
+  for (const o of orders) {
+    const channelKey = String(o.channelKey || 'unknown');
+    const source = channelKey === 'jutuike' ? 'jutuike' : 'direct';
+    const platform = String(o.platform || '').trim() || '未标注平台';
+    const key = `${channelKey}|${platform}`;
+    if (REFUNDED.includes(o.status)) {
+      const r = refundedByKey.get(key) || { count: 0, netCCents: 0 };
+      r.count += 1; r.netCCents += Number(o.netCCents) || 0;
+      refundedByKey.set(key, r);
+      if (!map.has(key)) map.set(key, emptyGroup(key, channelKey, source, platform));
+      continue;
+    }
+    let g = map.get(key);
+    if (!g) {
+      g = emptyGroup(key, channelKey, source, platform);
+      map.set(key, g);
+    }
+    g.orders += 1;
+    const gross = Number(o.cGrossCents) || 0;
+    const net = o.netCCents != null ? Number(o.netCCents) || 0 : gross;
+    const fee = Math.max(0, gross - net);
+    const est = await estimateOrderChain(o, computeCommission);
+    g.validOrders += 1;
+    g.gmvCents += Number(o.payAmountCents) || 0;
+    g.cGrossCents += gross;
+    g.feeCents += fee;
+    g.netCCents += net;
+    g.rebateCents += est.chainCents;
+    if (est.estimated) {
+      g.pendingOrders += 1;
+      g.pendingNetCCents += net;
+      g.estimatedRebateCents += est.chainCents;
+    }
+    g.remainCents += net - est.chainCents;
+  }
+  const nameCache = new Map();
+  async function channelMeta(key) {
+    if (nameCache.has(key)) return nameCache.get(key);
+    let meta = { name: key, shortName: key };
+    if (key === 'jutuike') meta = { name: '聚推客', shortName: '聚推客' };
+    else {
+      try {
+        const def = await resolveChannelDef(ctx.store, key);
+        if (def) meta = { name: def.name || def.shortName || key, shortName: def.shortName || def.name || key };
+      } catch (e) { /* 保留 key */ }
+    }
+    nameCache.set(key, meta);
+    return meta;
+  }
+  const rows = [];
+  for (const g of map.values()) {
+    const r = refundedByKey.get(g.key) || { count: 0, netCCents: 0 };
+    const meta = await channelMeta(g.channelKey);
+    const row = {
+      key: g.key, source: g.source, sourceLabel: g.source === 'jutuike' ? '聚推客' : '直连',
+      channelKey: g.channelKey, channelName: meta.shortName || meta.name, platform: g.platform,
+      orders: (g.validOrders || 0) + r.count, validOrders: g.validOrders || 0, refundedOrders: r.count,
+      pendingOrders: g.pendingOrders || 0, pendingNetCCents: g.pendingNetCCents || 0,
+      gmvCents: g.gmvCents || 0, cGrossCents: g.cGrossCents || 0, feeCents: g.feeCents || 0,
+      netCCents: g.netCCents || 0, rebateCents: g.rebateCents || 0, estimatedRebateCents: g.estimatedRebateCents || 0,
+      costCents: (g.feeCents || 0) + (g.rebateCents || 0), remainCents: g.remainCents || 0,
+      remainRateBps: (g.netCCents || 0) > 0 ? Math.round(((g.remainCents || 0) / g.netCCents) * 10000) : 0,
+      refundedNetCCents: r.netCCents || 0
+    };
+    for (const f of ['gmvCents', 'cGrossCents', 'feeCents', 'netCCents', 'rebateCents', 'estimatedRebateCents', 'costCents', 'remainCents', 'pendingNetCCents']) {
+      row[f.replace(/Cents$/, 'Yuan')] = yuan(row[f]);
+    }
+    rows.push(row);
+  }
+  rows.sort((a, b) => b.netCCents - a.netCCents || b.validOrders - a.validOrders);
+  const totals = {
+    orders: 0, validOrders: 0, refundedOrders: 0, pendingOrders: 0, pendingNetCCents: 0,
+    gmvCents: 0, cGrossCents: 0, feeCents: 0, netCCents: 0, rebateCents: 0, estimatedRebateCents: 0,
+    costCents: 0, remainCents: 0, remainRateBps: 0
+  };
+  for (const r of rows) {
+    totals.orders += r.orders; totals.validOrders += r.validOrders; totals.refundedOrders += r.refundedOrders;
+    totals.pendingOrders += r.pendingOrders; totals.pendingNetCCents += r.pendingNetCCents || 0;
+    totals.gmvCents += r.gmvCents; totals.cGrossCents += r.cGrossCents; totals.feeCents += r.feeCents;
+    totals.netCCents += r.netCCents; totals.rebateCents += r.rebateCents; totals.estimatedRebateCents += r.estimatedRebateCents;
+    totals.costCents += r.costCents; totals.remainCents += r.remainCents;
+  }
+  totals.remainRateBps = totals.netCCents > 0 ? Math.round((totals.remainCents / totals.netCCents) * 10000) : 0;
+  for (const f of ['gmvCents', 'cGrossCents', 'feeCents', 'netCCents', 'rebateCents', 'estimatedRebateCents', 'costCents', 'remainCents', 'pendingNetCCents']) {
+    totals[f.replace(/Cents$/, 'Yuan')] = yuan(totals[f]);
+  }
+  return { generatedAt: now, days, since, rows, totals };
+}
+
 async function reportPromoters(ctx) {
   const build = async () => {
     const [buyerAgg, shareAgg, leaderAgg, selfOrderAgg, shareOrderAgg] = await Promise.all([
@@ -992,6 +1177,186 @@ async function reportPromoters(ctx) {
     return rows.sort((a, b) => (b.buyerBeans + b.shareBeans + b.leaderBeans) - (a.buyerBeans + a.shareBeans + a.leaderBeans));
   };
   if (ctx.cache) return ctx.cache.getOrSet('admin:report:promoters', 30000, build);
+  return build();
+}
+
+/**
+ * 渠道利润表（按时间段）：
+ * - 订单维度按订单创建时间过滤；固定渠道费按录入时间过滤
+ * - 已结算用户收益按分润流水创建时间（含退款冲正负流水）
+ * - 已提现金额取已打款提现，按用户在各渠道的历史已结算收益占比分摊到渠道
+ * - 未提现金额 = 区间已结算用户收益 - 已提现金额（不低于 0）
+ * - 平台净收益 = 净佣金 C - 用户返利成本 - 固定渠道费
+ */
+async function reportChannelProfit(ctx, query = {}) {
+  const now = Date.now();
+  let end = Number(query.end || query.endAt);
+  if (!Number.isFinite(end) || end <= 0) end = now;
+  let start = Number(query.start || query.startAt);
+  if (!Number.isFinite(start) || start < 0) {
+    const days = Math.max(1, Math.min(366, Number(query.days) || 30));
+    start = end - days * 86400000;
+  }
+  if (start >= end) throw badRequest('开始时间必须早于结束时间');
+  const build = async () => {
+    const REFUNDED = ['refunded', 'reversed'];
+    const CENTS_FIELDS = [
+      'gmvCents', 'cGrossCents', 'feeCents', 'netCCents', 'fixedFeeCents',
+      'rebateTotalCents', 'pendingRebateCents', 'settledIncomeCents', 'withdrawnCents', 'unwithdrawnCents',
+      'platformProfitCents', 'refundNetCCents', 'unallocatedWithdrawnCents'
+    ];
+    const fetchAll = async (collection, rangeObj) => {
+      const out = [];
+      for (let offset = 0; ;) {
+        const res = await ctx.store.query(collection, { range: rangeObj, orderBy: 'createdAt', orderDir: 'asc', limit: 1000, offset });
+        const items = res.items || [];
+        out.push(...items);
+        offset += items.length;
+        if (!items.length || out.length >= (Number(res.total) || 0) || out.length >= 50000) break;
+      }
+      return out;
+    };
+    const range = { createdAt: { gte: start, lt: end } };
+    const [orders, fees, allWithdraws, allFlows, channels, customDefs] = await Promise.all([
+      fetchAll('orders', range),
+      fetchAll('channel_fee_records', range),
+      fetchAll('withdraws', undefined),
+      fetchAll('profit_flows', undefined),
+      ctx.store.list('channels'),
+      ctx.store.list('channel_defs')
+    ]);
+    const map = new Map();
+    const ensure = (key) => {
+      const k = String(key || 'unknown');
+      let r = map.get(k);
+      if (!r) {
+        r = {
+          channelKey: k, orders: 0, validOrders: 0, refundedOrders: 0,
+          gmvCents: 0, cGrossCents: 0, feeCents: 0, netCCents: 0, fixedFeeCents: 0,
+          rebateTotalCents: 0, pendingRebateCents: 0, settledIncomeCents: 0,
+          withdrawnCents: 0, unwithdrawnCents: 0, platformProfitCents: 0,
+          refundNetCCents: 0, unallocatedWithdrawnCents: 0
+        };
+        map.set(k, r);
+      }
+      return r;
+    };
+    const { computeCommission } = require('../domain/commission');
+    // 1) 订单利润（按下单时间）
+    for (const o of orders) {
+      const r = ensure(o.channelKey || 'unknown');
+      r.orders += 1;
+      if (REFUNDED.includes(o.status)) {
+        r.refundedOrders += 1;
+        r.refundNetCCents += Number(o.netCCents) || 0;
+        continue;
+      }
+      r.validOrders += 1;
+      r.gmvCents += Number(o.payAmountCents) || 0;
+      const gross = Number(o.cGrossCents) || 0;
+      const net = o.netCCents != null ? Number(o.netCCents) || 0 : gross;
+      r.cGrossCents += gross;
+      r.feeCents += Math.max(0, gross - net);
+      r.netCCents += net;
+      let chainCents = 0;
+      if (o.commissionSnapshot && o.commissionSnapshot.chainTotalCents != null) chainCents = Number(o.commissionSnapshot.chainTotalCents) || 0;
+      else if (o.chainTotalCents != null) chainCents = Number(o.chainTotalCents) || 0;
+      else {
+        const est = await estimateOrderChain(o, computeCommission);
+        chainCents = est.chainCents || 0;
+      }
+      r.rebateTotalCents += chainCents;
+      if (o.status !== 'credited' && o.status !== 'completed') r.pendingRebateCents += chainCents;
+    }
+    // 2) 固定渠道费（年费/服务费）
+    for (const f of fees) {
+      const r = ensure(f.channelKey || 'unknown');
+      r.fixedFeeCents += Number(f.amountCents) || 0;
+    }
+    // 3) 分润流水：区间已结算用户收益 + 用户全渠道权重（用于提现分摊）
+    const userChannelWeight = new Map();
+    const SETTLED_FLOW_TYPES = ['buyer_self', 'share', 'leader_award', 'reversal'];
+    for (const f of allFlows) {
+      if (!SETTLED_FLOW_TYPES.includes(f.type) || f.status !== 'settled' || !f.userId) continue;
+      const amt = Number(f.amountCents) || 0;
+      const ch = String(f.channelKey || 'unknown');
+      let m = userChannelWeight.get(f.userId);
+      if (!m) { m = new Map(); userChannelWeight.set(f.userId, m); }
+      m.set(ch, (m.get(ch) || 0) + amt);
+      const ft = Number(f.createdAt) || 0;
+      if (ft >= start && ft < end) ensure(ch).settledIncomeCents += amt;
+    }
+    // 4) 已打款提现按用户各渠道收益占比分摊（提现时间取 paidAt，回退 updatedAt/createdAt）
+    for (const w of allWithdraws) {
+      if (w.status !== 'paid') continue;
+      const ts = Number(w.paidAt || w.updatedAt || w.createdAt) || 0;
+      if (ts < start || ts >= end) continue;
+      const amt = Number(w.amountCents) || 0;
+      if (amt <= 0) continue;
+      const wm = userChannelWeight.get(w.userId);
+      let total = 0;
+      const parts = [];
+      if (wm) {
+        for (const [ch, v] of wm.entries()) {
+          if (v > 0) { parts.push([ch, v]); total += v; }
+        }
+      }
+      if (!total) {
+        const r = ensure('__other__');
+        r.withdrawnCents += amt;
+        r.unallocatedWithdrawnCents += amt;
+        continue;
+      }
+      parts.sort((a, b) => b[1] - a[1]);
+      let allocated = 0;
+      for (let i = 0; i < parts.length; i += 1) {
+        const [ch, v] = parts[i];
+        const share = i === parts.length - 1 ? (amt - allocated) : Math.floor((amt * v) / total);
+        ensure(ch).withdrawnCents += share;
+        allocated += share;
+      }
+    }
+    // 5) 补齐已配置渠道（无数据也展示 0）
+    for (const c of channels || []) ensure(c.key);
+    for (const d of customDefs || []) ensure(d.key);
+    const rows = [];
+    const nameCache = new Map();
+    for (const r of map.values()) {
+      if (r.channelKey === '__other__') nameCache.set(r.channelKey, { name: '未归属 / 其他', shortName: '其他' });
+      else {
+        try {
+          const def = await resolveChannelDef(ctx.store, r.channelKey);
+          nameCache.set(r.channelKey, def ? { name: def.name || def.shortName || r.channelKey, shortName: def.shortName || def.name || r.channelKey } : { name: r.channelKey, shortName: r.channelKey });
+        } catch (e) { nameCache.set(r.channelKey, { name: r.channelKey, shortName: r.channelKey }); }
+      }
+      const meta = nameCache.get(r.channelKey);
+      r.channelName = meta.shortName || meta.name;
+      r.channelFullName = meta.name;
+      r.unwithdrawnCents = Math.max(0, (r.settledIncomeCents || 0) - (r.withdrawnCents || 0));
+      r.platformProfitCents = (r.netCCents || 0) - (r.rebateTotalCents || 0) - (r.fixedFeeCents || 0);
+      rows.push(r);
+    }
+    rows.sort((a, b) => (b.netCCents - a.netCCents) || (b.orders - a.orders));
+    const totals = { channelKey: 'TOTAL', channelName: '全部渠道', orders: 0, validOrders: 0, refundedOrders: 0 };
+    for (const f of CENTS_FIELDS) totals[f] = 0;
+    for (const r of rows) {
+      totals.orders += r.orders || 0;
+      totals.validOrders += r.validOrders || 0;
+      totals.refundedOrders += r.refundedOrders || 0;
+      for (const f of CENTS_FIELDS) totals[f] += r[f] || 0;
+    }
+    for (const r of [...rows, totals]) {
+      for (const f of CENTS_FIELDS) r[f.replace(/Cents$/, 'Yuan')] = yuan(r[f] || 0);
+    }
+    return {
+      generatedAt: Date.now(), start, end,
+      startText: new Date(start + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' '),
+      endText: new Date(end + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' '),
+      rows, totals,
+      note: '订单/GMV/返利按订单创建时间统计；固定渠道费按录入时间；已结算用户收益按分润流水时间；已提现按已打款提现时间并以用户各渠道历史已结算收益占比分摊；未提现=已结算用户收益-已提现；平台净收益=净佣金C-用户返利成本-固定渠道费'
+    };
+  };
+  if (ctx.cache) return ctx.cache.getOrSet(`admin:report:channel-profit:${start}:${end}`, 15000, build);
   return build();
 }
 
@@ -1046,7 +1411,9 @@ async function exportCsv(ctx, actor, type, query, meta = {}) {
     });
   } else if (type === 'withdrawals') {
     headers = ['申请单号', '用户ID', '税前金额', '预扣税', '实付', '状态', '创建时间'];
-    const res = await ctx.store.query('withdraws', { orderBy: 'createdAt', orderDir: 'desc', limit: MAX, offset: 0 });
+    // 与提现管理列表共用筛选条件（状态 / 用户 / 时间范围 / 关键字），保证导出与页面筛选一致
+    const { buildWithdrawQueryFilter } = require('./withdraw');
+    const res = await ctx.store.query('withdraws', { ...buildWithdrawQueryFilter(query), orderBy: 'createdAt', orderDir: 'desc', limit: MAX, offset: 0 });
     for (const w of res.items) rows.push({
       申请单号: w.id, 用户ID: w.userId, 税前金额: yuan(w.amountCents), 预扣税: yuan(w.taxCents), 实付: yuan(w.netCents), 状态: w.status, 创建时间: new Date(w.createdAt).toISOString()
     });
@@ -1120,5 +1487,5 @@ module.exports = {
   listDeadLetters, retryDeadLetter, resolveDeadLetter, listAlerts, resolveAlert,
   runReconciliation, listReconciliations, resolveReconciliation,
   getSystemAdmin, updateSystemParams, updateWithdrawRules, listAdminUsers, createAdminUser, updateAdminUser,
-  listAuditLogs, dashboard, reportOverview, reportByChannelOrProduct, reportPromoters, reportFinance, exportCsv
+  listAuditLogs, dashboard, reportOverview, reportByChannelOrProduct, reportRealtimeCommission, reportChannelProfit, reportPromoters, reportFinance, exportCsv
 };

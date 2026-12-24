@@ -51,6 +51,9 @@ test('商品镜像直达：运营绑定 appId+path / 美团动态转链 / 聚推
   });
   const addr = await app.listen(0, '127.0.0.1');
   const req = makeReq(addr.url);
+  // 本用例聚焦转链本身：先将美团 / 淘宝渠道置为已接入
+  await app.ctx.store.update('channels', 'meituan', { status: 'connected' });
+  await app.ctx.store.update('channels', 'taobao', { status: 'connected' });
 
   const login = await req('POST', '/api/auth/wx-login', { body: { code: 'dl_user_1', agreed: true, nickname: '直达测试用户' }, sign: false });
   assert.equal(login.status, 200, login.text);
@@ -112,7 +115,9 @@ test('商品镜像直达：运营绑定 appId+path / 美团动态转链 / 聚推
   assert.equal(meituanCalls[0].linkType, 4);
   assert.equal(meituanCalls[0].appKey, 'demo_meituan_appkey', '服务端应解密渠道 appKey');
   assert.equal(meituanCalls[0].secret, 'demo_meituan_secret', '服务端应解密渠道 secret');
-  assert.equal(meituanCalls[0].sid, 'demo_sid_2001');
+  // 按每次点击专属 sid 写入美团转链，订单回传 sid 时才能精确归因到用户
+  assert.equal(meituanCalls[0].sid, r.data.clickToken);
+  assert.match(String(meituanCalls[0].sid), /^[0-9a-f]{24}$/);
 
   // 2b) 美团只返回 H5 → 明确为 h5 模式，不伪造小程序直达
   app.ctx.meituanClient = {
@@ -125,16 +130,19 @@ test('商品镜像直达：运营绑定 appId+path / 美团动态转链 / 聚推
   assert.equal(r.data.url, 'https://i.meituan.com/awp/redirect?item=MT-001');
   assert.equal(r.data.miniProgram, null);
 
-  // 2c) 美团上游报错 → 明确降级通用券并附原因
+  // 2c) 美团上游报错 → 配置化直达美团小程序（不退化复制口令），同时给带归因专属码兜底
   app.ctx.meituanClient = {
     getReferralLink: async () => { throw new Error('美团联盟转链失败：供应商未签约'); }
   };
   r = await userCall('POST', '/api/products/p_mt/link', {});
   assert.equal(r.status, 200, r.text);
-  assert.equal(r.data.linkMode, 'generic');
-  assert.equal(r.data.generic, true);
-  assert.match(r.data.fallbackReason, /供应商未签约/);
-  assert.match(r.data.message, /降级为平台通用优惠券/);
+  assert.equal(r.data.linkMode, 'mini_program');
+  assert.equal(r.data.targetAppId, 'wxde8ac0a21135c07d');
+  assert.equal(r.data.actionType, 'direct');
+  assert.equal(r.data.copyLabel, '复制专属码');
+  assert.match(r.data.copyCode, /^SL-MT-/);
+  assert.equal(r.data.generic, false);
+  assert.equal(r.data.source, 'mini_config');
 
   // 3) 聚推客活动：按 we_app_info 返回小程序页；无 we_app_info 则为 H5 活动页且 exact=false
   await app.ctx.store.insert('activities', 'jutuike_998', {
@@ -150,15 +158,22 @@ test('商品镜像直达：运营绑定 appId+path / 美团动态转链 / 聚推
       jtCalls.push({ sid, actId });
       return {
         h5: `https://example.test/union/act?sid=${sid}&act_id=${actId}`,
-        we_app_info: { app_id: 'wxabcdef1234567890', page_path: 'pages/act/index?act_id=998' }
+        we_app_info: { app_id: 'wx89752980e795bfde', page_path: 'pages/act/index?act_id=998' }
       };
     }
   };
+  r = await userCall('POST', '/api/activities/jutuike_998/link', { city: '南京市' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.data.linkMode, 'mini_program');
+  assert.equal(r.data.miniPath, 'pages/act/index?act_id=998', '活动路径必须来自上游 we_app_info');
+  assert.equal(r.data.city, '南京市');
+  assert.match(r.data.cityAdaptation, /上游实时返回/);
+  assert.equal(jtCalls.length, 1, '每次活动转链应重新请求上游，不复用旧城市快照');
   r = await userCall('POST', '/api/products/jutuike_998/link', {});
   assert.equal(r.status, 200, r.text);
   assert.equal(r.data.linkMode, 'mini_program');
   assert.equal(r.data.exact, false);
-  assert.equal(r.data.targetAppId, 'wxabcdef1234567890');
+  assert.equal(r.data.targetAppId, 'wx89752980e795bfde');
   assert.equal(r.data.miniPath, 'pages/act/index?act_id=998');
   assert.equal(r.data.url, r.data.fallbackUrl);
   const clickJt = await app.ctx.store.get('click_logs', r.data.clickToken);
@@ -172,22 +187,52 @@ test('商品镜像直达：运营绑定 appId+path / 美团动态转链 / 聚推
   assert.equal(r.data.linkMode, 'h5');
   assert.equal(r.data.exact, false);
   assert.equal(r.data.miniProgram, null);
-  assert.match(r.data.note, /非指定商品直达/);
+  assert.match(r.data.note, /非指定商品/);
 
-  // 4) 无直达能力的商品 → 通用优惠券明确降级，且必须给出可执行下一步（复制商品名 / 平台入口）
+  // 4) 美团系外卖无指定商品直达 → 配置化直达美团小程序（带归因 clickToken），并保留专属码兜底（绝不复制商品名）
   await app.ctx.store.insert('products', 'p_generic', productDoc({ id: 'p_generic', title: '无直达能力商品', brand: '测试品牌' }));
   r = await userCall('POST', '/api/products/p_generic/link', {});
   assert.equal(r.status, 200, r.text);
-  assert.equal(r.data.linkMode, 'generic');
-  assert.equal(r.data.generic, true);
+  assert.equal(r.data.linkMode, 'mini_program');
+  assert.equal(r.data.targetAppId, 'wxde8ac0a21135c07d');
+  assert.equal(r.data.generic, false);
   assert.equal(r.data.exact, false);
   assert.ok(r.data.clickToken);
-  assert.equal(r.data.actionType, 'copy_search');
-  assert.ok(r.data.actionLabel);
-  assert.match(r.data.copyText, /无直达能力商品/);
+  assert.equal(r.data.actionType, 'direct');
+  assert.equal(r.data.copyLabel, '复制专属码');
+  assert.match(r.data.copyCode, /^SL-MT-/);
+  assert.match(r.data.actionLabel, /美团/);
+  assert.ok(!/复制商品名/.test(r.data.message || ''), '外卖不得提示复制商品名');
   assert.equal(r.data.entryUrl, 'https://m.meituan.com/');
   const clickGeneric = await app.ctx.store.get('click_logs', r.data.clickToken);
   assert.ok(clickGeneric && clickGeneric.productId === 'p_generic');
+
+  // 4a) 外卖多平台比价：选择同店同套餐的淘宝闪购 → 只复制淘口令；未接入/无同套餐报价的平台拒绝转链
+  await app.ctx.store.insert('products', 'p_wm_multi', productDoc({
+    id: 'p_wm_multi', title: '麦当劳 板烧鸡腿堡三件套', brand: '麦当劳',
+    storeId: 'MCD-NJ-XJK', spuKey: 'WM-MCD-CTS', pkgSpec: '板烧鸡腿堡 + 中薯 + 中可',
+    copyCode: '￥WmTest1234￥',
+    compares: [
+      { platform: '美团', priceCents: 1990, note: '同店同套餐' },
+      { platform: '淘宝闪购', priceCents: 2090, note: '同店同套餐' }
+    ]
+  }));
+  r = await userCall('POST', '/api/products/p_wm_multi/link', { platform: '淘宝闪购' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.data.linkMode, 'copy_code');
+  assert.equal(r.data.platform, '淘宝闪购');
+  assert.equal(r.data.copyCode, '￥WmTest1234￥');
+  assert.equal(r.data.copyLabel, '复制淘口令');
+  assert.match(r.data.actionLabel, /淘口令/);
+  assert.equal(r.data.source, 'taobao_configured_tpwd');
+  const clickTb = await app.ctx.store.get('click_logs', r.data.clickToken);
+  assert.ok(clickTb && clickTb.platform === '淘宝闪购' && clickTb.copyCode === '￥WmTest1234￥');
+  r = await userCall('POST', '/api/products/p_wm_multi/link', { platform: '饿了么' });
+  assert.equal(r.status, 400, r.text);
+  assert.match(r.text, /待接入|暂无同店同套餐/);
+  r = await userCall('POST', '/api/products/p_generic/link', { platform: '淘宝闪购' });
+  assert.equal(r.status, 400, r.text);
+  assert.match(r.text, /暂无同店同套餐/);
 
   // 4b) 无直达但同场景有可转链活动 → 降级为真实活动链接，而不是死路
   await app.ctx.store.insert('activities', 'jutuike_997', {
@@ -202,7 +247,7 @@ test('商品镜像直达：运营绑定 appId+path / 美团动态转链 / 聚推
   app.ctx.jutuikeClient = {
     generateLink: async ({ sid, actId }) => ({
       h5: `https://example.test/union/act?sid=${sid}&act_id=${actId}`,
-      we_app_info: { app_id: 'wxabcdef1234567890', page_path: 'pages/act/index?act_id=997' }
+      we_app_info: { app_id: 'wx89752980e795bfde', page_path: 'pages/act/index?act_id=997' }
     })
   };
   r = await userCall('POST', '/api/products/p_movie_fb/link', {});

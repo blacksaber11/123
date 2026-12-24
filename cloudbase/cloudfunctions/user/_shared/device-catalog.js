@@ -53,7 +53,8 @@ const DEVICE_CATALOG = {
     },
     联想: {
       'ThinkSystem SR6 系列': ['ThinkSystem SR675 V3 RTX PRO 6000 8 卡', 'ThinkSystem SR670 V2', 'ThinkSystem SR650 V3', 'ThinkSystem SR680a V3'],
-      'ThinkSystem SR7 系列': ['ThinkSystem SR685a V3', 'ThinkSystem SR675 V3', 'ThinkSystem SR645 V3']
+      'ThinkSystem SR7 系列': ['ThinkSystem SR685a V3', 'ThinkSystem SR675 V3', 'ThinkSystem SR645 V3'],
+      '问天 WA 系列': ['问天 WA5480 G3']
     },
     华为: {
       'Atlas 800 系列': ['Atlas 800T A2', 'Atlas 800I A2']
@@ -103,7 +104,7 @@ const DEVICE_CATALOG = {
     NVIDIA: {
       'B300 系列': ['B300 288G SXM', 'B300 288G PCIe'],
       'B200 系列': ['B200 192G SXM', 'B200 180G PCIe'],
-      'H200 系列': ['H200 141G SXM5', 'H200 141G SXM', 'H200 NVL 141G'],
+      'H200 系列': ['H200 141G SXM5', 'H200 141G SXM', 'H200 NVL 141G', 'H200 141G PCIe'],
       'H100 系列': ['H100 80G SXM', 'H100 80G SXM5', 'H100 80G PCIe', 'H100 80G PCIe5', 'H100 NVL 94G'],
       'A100 系列': ['A100 80G SXM4', 'A100 80G PCIe', 'A100 80G 定制版', 'A100 40G PCIe', 'A100 80G SXM'],
       'A800 系列': ['A800 80G SXM4', 'A800 80G PCIe'],
@@ -362,7 +363,8 @@ const DEVICE_CATALOG = {
     联想: {
       'ThinkSystem SR6 系列': ['ThinkSystem SR650 V3', 'ThinkSystem SR630 V3', 'ThinkSystem SR665 V3', 'ThinkSystem SR645 V3'],
       'ThinkSystem SR5 系列': ['ThinkSystem SR650 V2', 'ThinkSystem SR630 V2', 'ThinkSystem SR590 V2'],
-      'ThinkSystem ST 系列': ['ThinkSystem ST650 V3']
+      'ThinkSystem ST 系列': ['ThinkSystem ST650 V3'],
+      '问天 WR 系列': ['问天 WR5220 G3', '问天 WR5225 G3']
     },
     新华三: {
       'R4900 系列': ['R4900 G7', 'R4900 G6', 'R4900 G5'],
@@ -411,7 +413,7 @@ const DEVICE_CATALOG = {
       '擎天系列': ['擎天 DF720', '擎天 RF5260']
     },
     中兴: {
-      'R 系列': ['R5300 G4', 'R5500 G4', 'R8500 G4']
+      'R 系列': ['R6530 G3', 'R5300 G4', 'R5500 G4', 'R8500 G4']
     },
     烽火: {
       'FitServer 系列': ['FitServer R2200 V5', 'FitServer R4200 V5', 'FitServer R4900 V5']
@@ -985,7 +987,7 @@ const DEVICE_CATALOG = {
       'Pensando DPU 系列': ['Pensando DSC2-200', 'Pensando DSC2-100']
     },
     博通: {
-      'NetXtreme 网卡系列': ['NetXtreme E-Series 200G 双口', 'NetXtreme BCM57416 10G 双口']
+      'NetXtreme 网卡系列': ['NetXtreme E-Series 200G 双口', 'NetXtreme BCM57416 10G 双口', 'BCM957416 10G 双口', 'BCM957414 10G 双口', 'BCM957412 10G 双口', 'BCM957404 10G 双口', 'BCM957504 25G 双口', 'BCM957508 25G 双口']
     }
   },
 
@@ -993,14 +995,14 @@ const DEVICE_CATALOG = {
   '服务器配件': {
     三星: {
       '内存系列': ['DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR5 5600 64G LRDIMM', 'DDR5 6400 64G RDIMM', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 2666 32G RDIMM', 'DDR4 2400 16G RDIMM'],
-      'SSD 系列': ['PM1743 15.36T U.2', 'PM9A3 7.68T U.2']
+      'SSD 系列': ['PM1743 15.36T U.2', 'PM1743 7.68T U.2', 'PM1743 3.84T U.2', 'PM1733 7.68T U.2', 'PM1733 3.84T U.2', 'PM9A3 7.68T U.2', 'PM9A3 3.84T U.2', 'PM983A 7.68T U.2', 'PM983A 3.84T U.2']
     },
     海力士: {
       '内存系列': ['DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR5 6400 256G RDIMM', 'DDR5 6400 64G RDIMM', 'MRDIMM 8800 64G', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 2666 32G RDIMM'],
       'HBM 系列': ['HBM3E 24G 堆栈']
     },
     美光: {
-      '内存系列': ['DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR5 4800 256G RDIMM', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 2666 32G RDIMM'],
+      '内存系列': ['DDR5 6400 64G RDIMM', 'DDR5 6400 32G RDIMM', 'DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR5 4800 256G RDIMM', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 2666 32G RDIMM'],
       'SSD 系列': ['7450 PRO 3.84T U.2']
     },
     金士顿: {
@@ -1012,7 +1014,7 @@ const DEVICE_CATALOG = {
     博通: {
       'FC HBA 系列': ['LPe35002 双口 32G', 'LPe35000 单口 32G', 'LPe32002 双口 32G', 'LPe31002 双口 16G', 'LPe12002 双口 8G'],
       'RAID 电池 / 超级电容': ['MegaRAID 超级电容模块', 'MegaRAID 电池备份单元 02-0001', '9560 超级电容模块'],
-      'NetXtreme 网卡系列': ['NetXtreme E-Series 200G 双口', 'NetXtreme BCM57416 10G 双口']
+      'NetXtreme 网卡系列': ['NetXtreme E-Series 200G 双口', 'NetXtreme BCM57416 10G 双口', 'BCM957416 10G 双口', 'BCM957414 10G 双口', 'BCM957412 10G 双口', 'BCM957404 10G 双口', 'BCM957504 25G 双口', 'BCM957508 25G 双口']
     },
     Emulex: {
       'FC HBA 系列': ['LPe35002 双口 32G', 'LPe35000 单口 32G', 'LPe32002 双口 32G', 'LPe31002 双口 16G', 'LPe12002 双口 8G'],
@@ -1023,7 +1025,8 @@ const DEVICE_CATALOG = {
       'OEM 拆机': ['QLogic QLE2772 戴尔版', 'QLogic QLE2692 华为版']
     },
     NVIDIA: {
-      'NVLink 桥接器': ['NVLink Bridge 3-Slot', 'NVLink Bridge 4-Slot', 'HGX H100 NVLink 模组', 'GB200 NVL72 NVLink 背板']
+      'NVLink 桥接器': ['NVLink Bridge 3-Slot', 'NVLink Bridge 4-Slot', 'HGX H100 NVLink 模组', 'GB200 NVL72 NVLink 背板'],
+      '网卡系列': ['MCX653106A-HDAT 200G 双口', 'MCX653105A-HDAT 200G 单口', 'MCX4121A-ACAT 25G 双口']
     },
     浪潮: {
       '原厂内存': ['DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM'],
@@ -1060,13 +1063,13 @@ const DEVICE_CATALOG = {
       '导轨 / 散热': ['SYS-2U 导轨套件', '2U 风冷散热模组', '4U GPU 服务器散热模组']
     },
     英特尔: {
-      'SSD 系列': ['P5520 15.36T U.2', 'P4510 8T U.2']
+      'SSD 系列': ['P5520 15.36T U.2', 'P5520 7.68T U.2', 'P5520 3.84T U.2', 'P4510 8T U.2']
     },
     希捷: {
-      '机械硬盘': ['Exos X24 24T SATA', 'Exos 2X18 18T SAS']
+      '机械硬盘': ['Exos X24 24T SATA', 'Exos 2X18 18T SAS', 'ST16000NM002H 16T SATA', 'ST8000NM017B 8T SATA']
     },
     西部数据: {
-      '机械硬盘': ['Ultrastar DC HC580 24T'],
+      '机械硬盘': ['Ultrastar DC HC580 24T', 'WUH722020CLE6L4 20T SATA', 'WUH722016CLE604 16T SATA', 'WUH722016CLE6L4 16T SATA', 'WUH721816ALE6L4 16T SATA', 'WUH721414ALE6L4 14T SATA', 'WUS721210BLE6L4 10T SATA', 'WUS721010ALE6L4 10T SATA', 'WUS721208BLE604 8T SATA', 'WUS721208BLE6L4 8T SATA'],
       'SSD 系列': ['SN640 7.68T U.2']
     }
   },
@@ -1264,11 +1267,11 @@ const DEVICE_CATALOG = {
       'DDR5 系列': ['DDR5 5600 32G', 'DDR5 5600 16G']
     },
     海力士: {
-      '服务器内存': ['DDR5 6400 256G RDIMM', 'DDR5 6400 128G RDIMM', 'DDR5 6400 96G RDIMM', 'DDR5 6400 64G RDIMM', 'DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 96G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR5 5600 64G LRDIMM', 'MRDIMM 8800 64G', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 2666 32G RDIMM'],
+      '服务器内存': ['DDR5 6400 256G RDIMM', 'DDR5 6400 128G RDIMM', 'DDR5 6400 96G RDIMM', 'DDR5 6400 64G RDIMM', 'DDR5 6400 32G RDIMM', 'DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 96G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR5 5600 64G LRDIMM', 'MRDIMM 8800 64G', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 3200 16G RDIMM', 'DDR4 2666 32G RDIMM'],
       '消费内存': ['DDR5 6400 32G(16G×2)', 'DDR5 5600 32G(16G×2)', 'DDR4 3200 16G(8G×2)']
     },
     美光: {
-      '服务器内存': ['DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 256G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 96G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 2666 32G RDIMM'],
+      '服务器内存': ['DDR5 6400 96G RDIMM', 'DDR5 6400 64G RDIMM', 'DDR5 6400 32G RDIMM', 'DDR5 5600 256G RDIMM', 'DDR5 5600 128G RDIMM', 'DDR5 5600 96G RDIMM', 'DDR5 5600 64G RDIMM', 'DDR5 5600 32G RDIMM', 'DDR5 5600 16G RDIMM', 'DDR5 4800 256G RDIMM', 'DDR5 4800 128G RDIMM', 'DDR5 4800 96G RDIMM', 'DDR5 4800 64G RDIMM', 'DDR5 4800 32G RDIMM', 'DDR5 4800 16G RDIMM', 'DDR4 3200 64G RDIMM', 'DDR4 3200 32G RDIMM', 'DDR4 2666 32G RDIMM'],
       '英睿达 Pro': ['Pro DDR5 6000 64G(32G×2)', 'Pro DDR5 5600 32G', 'Pro DDR4 3200 32G(16G×2)']
     },
     长鑫存储: {
@@ -1357,8 +1360,8 @@ const DEVICE_CATALOG = {
       '9100 系列': ['9100 PRO 8TB NVMe', '9100 PRO 4TB NVMe', '9100 PRO 2TB NVMe'],
       '990 系列': ['990 PRO 4TB NVMe', '990 PRO 2TB NVMe', '990 PRO 1TB NVMe', '990 EVO Plus 4TB NVMe', '990 EVO Plus 2TB NVMe', '990 EVO 1TB NVMe'],
       '870 系列': ['870 EVO 4TB SATA', '870 EVO 1TB SATA', '870 QVO 8TB SATA', '870 QVO 2TB SATA'],
-      '企业级系列': ['PM1743 15.36TB U.2', 'PM9A3 7.68TB U.2', 'PM9A3 3.84TB U.2', 'PM9A3 960GB U.2', 'PM9D3a 7.68TB U.2', 'PM9A1 1TB NVMe OEM'],
-      'SATA 系列': ['PM893 7.68TB SATA', 'PM893 3.84TB SATA', 'PM893 960GB SATA', 'PM893 480GB SATA']
+      '企业级系列': ['PM1743 15.36TB U.2', 'PM1743 7.68TB U.2', 'PM1743 7.68TB E1.S', 'PM1743 3.84TB U.2', 'PM1733 7.68TB U.2', 'PM1733 3.84TB U.2', 'PM9A3 7.68TB U.2', 'PM9A3 3.84TB U.2', 'PM9A3 1.92TB U.2', 'PM9A3 960GB U.2', 'PM9D3a 7.68TB U.2', 'PM9A1 1TB NVMe OEM', 'PM983A 7.68TB U.2', 'PM983A 3.84TB U.2'],
+      'SATA 系列': ['PM893 7.68TB SATA', 'PM893 3.84TB SATA', 'PM893 1.92TB SATA', 'PM893 960GB SATA', 'PM893 480GB SATA', 'PM883 3.84TB SATA', 'PM883 1.92TB SATA', 'PM883 960GB SATA']
     },
     西部数据: {
       '黑盘系列': ['SN8100 4TB NVMe', 'SN850X 8TB NVMe', 'SN850X 4TB NVMe', 'SN850X 2TB NVMe', 'SN7100 2TB NVMe', 'SN770 1TB NVMe'],
@@ -1397,7 +1400,7 @@ const DEVICE_CATALOG = {
       '企业级系列': ['Nytro 5350 15.36TB U.2', 'Nytro 4350 3.84TB U.2']
     },
     美光: {
-      '企业级系列': ['9550 PRO 15.36TB U.2', '9400 PRO 15.36TB U.2', '7450 PRO 7.68TB U.2', '7450 MAX 3.2TB U.2'],
+      '企业级系列': ['9550 PRO 15.36TB U.2', '9400 PRO 15.36TB U.2', '7600 PRO 7.68TB E1.S', '7500 PRO 960G U.3', '7450 PRO 7.68TB U.2', '7450 MAX 3.2TB U.2'],
       '消费级系列': ['Crucial P510 2TB NVMe']
     },
     海力士: {
@@ -1415,15 +1418,24 @@ const DEVICE_CATALOG = {
       '消费级系列': ['Extreme PRO 2TB NVMe', 'Extreme PRO 4TB NVMe']
     },
     Solidigm: {
-      'D7 系列': ['D7-PS1010 15.36TB U.2', 'D7-P5520 7.68TB U.2', 'D7-P5520 3.84TB U.2'],
+      'D7 系列': ['D7-PS1010 15.36TB U.2', 'D7-PS1010 7.68TB U.2', 'D7-P5520 15.36TB U.2', 'D7-P5520 7.68TB U.2', 'D7-P5520 3.84TB U.2', 'P5520 7.68T', 'P5520 3.84T'],
       'D5 系列': ['D5-P5336 61.44TB U.2', 'D5-P5430 15.36TB U.2'],
       'SATA 系列': ['S4520 3.84TB SATA', 'S4520 960GB SATA', 'S4610 960GB SATA']
+    },
+    英特尔: {
+      '企业级系列': ['P5500 3.84T', 'P4510 8T']
+    },
+    华为: {
+      '企业级系列': ['ES3500P V6 7.68T NVMe']
+    },
+    群联: {
+      'X 系列': ['X200 7.68TB U.2']
     },
     江波龙: {
       '企业级系列': ['RSZE4836P 3.84TB U.2', 'ORCA 4836 7.68TB U.2']
     },
     忆恒创源: {
-      'PBlaze 系列': ['PBlaze7 7940 7.68TB U.2', 'PBlaze6 6930 15.36TB U.2', 'PBlaze6 6541 3.84TB U.2']
+      'PBlaze 系列': ['PBlaze7 7940 7.68TB U.2', '7940 3.84TB U.2', 'PBlaze6 6930 15.36TB U.2', 'PBlaze6 6541 3.84TB U.2']
     },
     大普微: {
       'J 系列': ['J5060 15.36TB U.2', 'J5100 7.68TB U.2', 'R5100 3.84TB U.2']

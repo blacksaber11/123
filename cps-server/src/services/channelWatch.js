@@ -686,7 +686,12 @@ async function resolveChange(ctx, actor, id, meta = {}) {
       delete openIssues[chg.type];
       const count = Object.keys(openIssues).length;
       const patch = { openIssues, openRiskCount: count, health: count ? (st.health === 'healthy' ? 'warning' : st.health) : 'healthy', updatedAt: now };
-      if (chg.type === 'adapter_spec_changed') patch.specBaselineFingerprint = '';
+      if (chg.type === 'adapter_spec_changed') {
+        // 人工确认适配器变更后，基线更新为当前最新指纹，避免下次巡检把同一变更反复告警
+        const ch = await tx.get('channels', chg.channelKey);
+        const def = await resolveChannelDef(tx, chg.channelKey);
+        patch.specBaselineFingerprint = (ch && def) ? specFingerprint(def, ch, ctx) : (st.specFingerprint || '');
+      }
       if (chg.type === 'upstream_response_changed' && st.probeShape) patch.probeBaselineShape = st.probeShape;
       await tx.update('channel_watch_states', chg.channelKey, patch, { expectedVersion: st._v });
     }

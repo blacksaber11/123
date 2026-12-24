@@ -1,0 +1,105 @@
+<view class="page rebate-page">
+  <view class="rebate-hero">
+    <view class="rh-title">查返利</view>
+    <view class="rh-sub">粘贴商品链接或分享文案，一查有没有返金豆</view>
+  </view>
+
+  <view class="card rebate-box">
+    <textarea class="textarea rebate-input" placeholder="粘贴京东 / 淘宝 / 美团商品链接，或商品分享文案" value="{{text}}" bindinput="onInput" maxlength="500" auto-height="{{true}}" />
+    <view class="rebate-actions">
+      <button class="btn soft rebate-paste" bindtap="onPaste">
+        <icon name="clipboard" color="brand" size="{{26}}" /> 粘贴并查询
+      </button>
+      <button class="btn orange rebate-go" bindtap="onQuery" loading="{{loading}}" disabled="{{loading}}">立即查询</button>
+    </view>
+    <view class="rebate-hint">已接入可查：{{supportedText}}；仅查询本平台已收录商品及本平台生成的口令 / 购买链接；拼多多、抖音团购、唯品会、飞猪等暂未接入。返利金额与优惠以商品页及订单结算为准。</view>
+  </view>
+
+  <view class="tip orange" wx:if="{{error}}">
+    <icon name="info" color="brand" size="{{26}}" />
+    <text>{{error}}</text>
+  </view>
+
+  <view wx:if="{{loading}}" class="loading">正在查询返利…</view>
+
+  <block wx:elif="{{result}}">
+    <view class="verdict {{result.tone}}">
+      <view class="vd-ic"><icon name="{{result.icon}}" color="{{result.iconColor}}" size="{{40}}" /></view>
+      <view class="vd-tx">
+        <view class="vd-title">{{result.title}}</view>
+        <view class="vd-sum" wx:if="{{result.summary}}">{{result.summary}}</view>
+      </view>
+    </view>
+
+    <block wx:if="{{result.top}}">
+      <view class="sec-head"><b>查询结果</b><text>点开详情领券后下单，订单自动同步金豆</text></view>
+      <view class="rebate-prod" data-id="{{result.top.id}}" bindtap="openProduct">
+        <view class="rp-pic">
+          <image wx:if="{{result.top.imageUrl}}" class="rp-img" src="{{result.top.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+          <view wx:else class="rp-emoji">{{result.top.emoji}}</view>
+        </view>
+        <view class="rp-tx">
+          <view class="rp-title">{{result.top.title}}</view>
+          <view class="rp-spec" wx:if="{{result.top.spec}}">{{result.top.spec}}</view>
+          <view class="prod-tags">
+            <text class="badge orange" wx:if="{{result.top.platform}}">{{result.top.platform}}</text>
+            <text class="badge" wx:for="{{result.top.tags}}" wx:key="*this">{{item}}</text>
+          </view>
+          <view class="rp-price-row">
+            <text class="rp-price">¥{{result.top.priceText}}</text>
+            <text class="rp-orig" wx:if="{{result.top.origPriceText}}">¥{{result.top.origPriceText}}</text>
+            <text class="badge red" wx:if="{{result.top.couponText}}">{{result.top.couponText}}</text>
+          </view>
+          <view class="rp-rebate {{result.top.rebateOk ? 'ok' : ''}}" wx:if="{{result.top.rebateText}}">
+            <icon name="coin" color="{{result.top.rebateOk ? 'brand' : 'muted'}}" size="{{26}}" />
+            <text>{{result.top.rebateText}}</text>
+          </view>
+        </view>
+        <button class="btn xs orange rp-btn" catchtap="openProduct" data-id="{{result.top.id}}">看详情</button>
+      </view>
+    </block>
+
+    <block wx:if="{{result.list.length}}">
+      <view class="sec-head"><b>{{result.listTitle}}</b><text>{{result.list.length}} 个可选</text></view>
+      <view class="rebate-prod" wx:for="{{result.list}}" wx:key="key" data-id="{{item.id}}" bindtap="openProduct">
+        <view class="rp-pic">
+          <image wx:if="{{item.imageUrl}}" class="rp-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
+          <view wx:else class="rp-emoji">{{item.emoji}}</view>
+        </view>
+        <view class="rp-tx">
+          <view class="rp-title">{{item.title}}</view>
+          <view class="rp-spec" wx:if="{{item.spec}}">{{item.spec}}</view>
+          <view class="prod-tags">
+            <text class="badge orange" wx:if="{{item.platform}}">{{item.platform}}</text>
+            <text class="badge" wx:for="{{item.tags}}" wx:key="*this">{{item}}</text>
+          </view>
+          <view class="rp-price-row">
+            <text class="rp-price">¥{{item.priceText}}</text>
+            <text class="rp-orig" wx:if="{{item.origPriceText}}">¥{{item.origPriceText}}</text>
+            <text class="badge red" wx:if="{{item.couponText}}">{{item.couponText}}</text>
+          </view>
+          <view class="rp-rebate {{item.rebateOk ? 'ok' : ''}}" wx:if="{{item.rebateText}}">
+            <icon name="coin" color="{{item.rebateOk ? 'brand' : 'muted'}}" size="{{26}}" />
+            <text>{{item.rebateText}}</text>
+          </view>
+        </view>
+        <button class="btn xs orange rp-btn" catchtap="openProduct" data-id="{{item.id}}">看详情</button>
+      </view>
+    </block>
+
+    <view class="tip" wx:if="{{result.note}}">
+      <icon name="info" color="blue" size="{{26}}" />
+      <text>{{result.note}}</text>
+    </view>
+  </block>
+
+  <block wx:else>
+    <view class="card rebate-guide">
+      <view class="rg-title">怎么查返利？</view>
+      <view class="rg-step"><text class="rg-no">1</text><text>在本平台电商 / 本地生活板块点开商品，复制生成的口令或购买链接；也可从京东 / 淘宝 / 美团复制商品链接或分享文案</text></view>
+      <view class="rg-step"><text class="rg-no">2</text><text>回到这里点「粘贴并查询」，自动识别商品并告诉你有没有返利、预计返多少金豆</text></view>
+      <view class="rg-step"><text class="rg-no">3</text><text>点开商品详情领券，再跳转对应平台下单，订单会自动同步并返金豆</text></view>
+      <view class="rg-tip">提示：只粘贴纯链接时，如果商品未收录可能查不到；把商品分享文案（带标题）一起粘贴，或直接粘贴本平台商品页复制的口令 / 链接，匹配更准。</view>
+    </view>
+  </block>
+</view>

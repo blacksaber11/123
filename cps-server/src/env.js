@@ -26,6 +26,23 @@ function bool(v, fallback) {
   return /^(1|true|yes|on)$/i.test(String(v));
 }
 
+function readPem(env, valueKey, pathKey) {
+  const inline = String(env[valueKey] || '').trim();
+  if (inline) return inline.replace(/\\n/g, '\n');
+  const p = String(env[pathKey] || '').trim();
+  if (!p) return '';
+  try { return fs.readFileSync(p, 'utf8'); } catch { return ''; }
+}
+
+function parseJsonArray(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
 function buildConfig(overrides = {}) {
   const env = { ...process.env, ...overrides };
   const nodeEnv = env.NODE_ENV || 'development';
@@ -95,7 +112,25 @@ function buildConfig(overrides = {}) {
     cookieSecure: bool(env.COOKIE_SECURE, isProd),
     authExposeToken: !isProd,
     wx: { appid: env.WX_APPID || '', secret: env.WX_SECRET || '' },
+    // 微信支付「商家转账」打款通道（默认关闭；凭证在 .env 配置，开关在后台提现规则中开启）
+    wechatPay: {
+      mchId: String(env.WECHAT_PAY_MCH_ID || '').trim(),
+      appId: String(env.WECHAT_PAY_APP_ID || env.WX_APPID || '').trim(),
+      apiV3Key: String(env.WECHAT_PAY_API_V3_KEY || '').trim(),
+      certSerialNo: String(env.WECHAT_PAY_CERT_SERIAL || env.WECHAT_PAY_CERT_SERIAL_NO || '').trim(),
+      privateKey: readPem(env, 'WECHAT_PAY_PRIVATE_KEY', 'WECHAT_PAY_PRIVATE_KEY_PATH'),
+      platformPublicKey: readPem(env, 'WECHAT_PAY_PLATFORM_PUBLIC_KEY', 'WECHAT_PAY_PLATFORM_CERT_PATH'),
+      transferMode: String(env.WECHAT_PAY_TRANSFER_MODE || 'mch-transfer').trim(),
+      transferSceneId: String(env.WECHAT_PAY_TRANSFER_SCENE_ID || '').trim(),
+      notifyUrl: String(env.WECHAT_PAY_TRANSFER_NOTIFY_URL || env.WECHAT_PAY_NOTIFY_URL || '').trim(),
+      sceneReportInfos: parseJsonArray(env.WECHAT_PAY_SCENE_REPORT_INFOS),
+      userRecvPerception: String(env.WECHAT_PAY_USER_RECV_PERCEPTION || '').trim(),
+      apiBase: String(env.WECHAT_PAY_API_BASE || 'https://api.mch.weixin.qq.com').trim().replace(/\/+$/, '')
+    },
     liveChannelCalls: bool(env.LIVE_CHANNEL_CALLS, false),
+    // 街道级逆地理编码：配置腾讯地图 / 高德 Web 服务 Key 后优先使用对应官方接口返回街道/乡镇；均未配置时回退高德公开逆地理（区 + 最近道路）
+    tencentMapKey: String(env.TENCENT_MAP_KEY || '').trim(),
+    amapWebKey: String(env.AMAP_WEB_KEY || '').trim(),
     // 渠道订单同步参数：单窗口分钟数 / 单次最多回溯窗口数 / 分页大小
     channelSyncWindowMinutes: Math.max(5, Math.min(360, Number(env.CHANNEL_SYNC_WINDOW_MINUTES || 60))),
     channelSyncMaxWindows: Math.max(1, Math.min(24, Number(env.CHANNEL_SYNC_MAX_WINDOWS || 4))),
@@ -133,7 +168,7 @@ function buildConfig(overrides = {}) {
     defaults: {
       tax: { year: new Date().getFullYear() },
       withdraw: {
-        minAmountCents: 100,
+        minAmountCents: 1000,
         maxAmountCents: 500000,
         dailyMaxCount: 5,
         dailyAutoApproveThresholdCents: 50000,

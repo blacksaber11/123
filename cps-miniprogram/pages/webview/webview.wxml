@@ -1,0 +1,13 @@
+<view class="wx-webview-page" wx:if="{{!error}}">
+  <web-view src="{{url}}" bindload="onWebLoad" binderror="onWebError"></web-view>
+</view>
+
+<view class="wx-webview-fallback" wx:else>
+  <view class="panel">
+    <view class="panel-title">{{title || '活动页'}}</view>
+    <view class="panel-tip">当前链接无法在页面内直接打开，可复制下方链接后在微信聊天中粘贴并点击打开（无需打开手机浏览器）。</view>
+    <view class="link-box" selectable="true" user-select="true">{{rawUrl}}</view>
+    <button class="btn primary" bindtap="copyLink">复制链接</button>
+    <button class="btn ghost" bindtap="backToPrev">返回上一页</button>
+  </view>
+</view>

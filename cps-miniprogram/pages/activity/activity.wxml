@@ -1,0 +1,105 @@
+<view class="page act-page">
+  <view class="act-loading" wx:if="{{loading}}">
+    <view class="al-dot"></view>
+    <text>正在加载活动…</text>
+  </view>
+  <view class="state" wx:elif="{{error}}">
+    <view class="state-ic"><icon name="info" color="brand" size="{{46}}" /></view>
+    <view class="state-title">活动暂时无法打开</view>
+    <view class="state-desc">{{error}}</view>
+    <button class="btn orange" bindtap="goHome">返回首页</button>
+  </view>
+
+  <block wx:elif="{{act}}">
+    <view class="container act-wrap">
+      <!-- 活动主卡 -->
+      <view class="act-card">
+        <view class="act-cover" wx:if="{{act.image}}">
+          <image src="{{act.image}}" mode="aspectFill" class="act-hero" onerror="this.style.display='none'" />
+        </view>
+        <view class="act-body">
+          <view class="act-top">
+            <text class="act-scene">{{sceneName}}</text>
+            <text class="act-save" wx:if="{{act.faceValue}}">最高省 ¥{{act.faceValue}}</text>
+          </view>
+          <view class="act-title">{{act.title}}</view>
+          <view class="act-rules">{{act.rules || '以活动页实际规则为准'}}</view>
+        </view>
+      </view>
+
+      <view class="tip orange" wx:if="{{brandOrderNote}}">
+        <icon name="info" color="brand" size="{{26}}" /><text>{{brandOrderNote}}</text>
+      </view>
+      <view class="tip orange" wx:elif="{{noRebateNote}}">
+        <icon name="info" color="brand" size="{{26}}" /><text>{{noRebateNote}}</text>
+      </view>
+      <view class="tip orange" wx:elif="{{localLifeNote}}">
+        <icon name="info" color="brand" size="{{26}}" /><text>{{localLifeNote}}</text>
+      </view>
+
+      <block wx:if="{{offlineMsg}}">
+        <view class="act-result">
+          <view class="ar-note">{{offlineMsg}}</view>
+          <button class="btn orange block act-main-btn" bindtap="goScene">看看其他优惠</button>
+        </view>
+      </block>
+
+      <block wx:elif="{{linkable}}">
+        <!-- 唯一主按钮：领券后自动前往对应平台；返回本页可再次点击重新前往 -->
+        <view class="act-action">
+          <button class="btn orange block act-main-btn" bindtap="generateLink" loading="{{loadingLink}}" disabled="{{loadingLink}}">{{act.isBrandOrder ? (result ? '重新去点单' : '去点单') : (result ? '重新领取优惠' : '立即领券下单')}}</button>
+          <view class="act-hint" wx:if="{{act.isBrandOrder}}">大牌在线点单不返金豆 · 点单前建议先去品牌小程序比价</view>
+          <view class="act-hint" wx:else>{{result ? '点击即可重新打开对应平台领取优惠' : '点击领取后自动前往对应平台 · 下单后订单自动同步'}}</view>
+        </view>
+
+        <view class="act-result" wx:if="{{result}}">
+          <view class="ar-head">
+            <view class="ar-dot"></view>
+            <text class="ar-title">{{result.mini ? '已为你打开' + result.platform : '活动入口已生成'}}</text>
+          </view>
+          <view class="ar-note">{{result.note}}</view>
+          <block wx:if="{{result.copyCode}}">
+            <view class="copy-box">{{result.copyCode}}</view>
+            <button class="btn orange block act-main-btn" bindtap="copyCode">{{result.copyLabel || '复制口令'}}，去下单</button>
+          </block>
+          <block wx:if="{{result.url && !result.copyCode}}">
+            <view class="copy-box" selectable="true" user-select="true">{{result.url}}</view>
+            <button class="btn orange block act-main-btn" bindtap="openWebLink">打开活动页</button>
+          </block>
+          <view class="use-steps">
+            <view class="us-title">{{act.noRebate ? '怎么用' : '怎么用 · 怎么返金豆'}}</view>
+            <block wx:if="{{result.mini}}">
+              <view class="us-row"><text class="us-no">1</text><text>点击「{{act.isBrandOrder ? '去点单' : '立即领券下单'}}」，自动跳转{{result.platform}}小程序</text></view>
+              <view class="us-row"><text class="us-no">2</text><text>在{{result.platform}}内领取优惠并完成下单</text></view>
+              <view class="us-row"><text class="us-no">3</text><text>{{act.noRebate ? '订单完成后自动同步到本平台，可在「订单」查看' : '订单完成后自动同步到本平台，返金豆可在「订单」查看'}}</text></view>
+            </block>
+            <block wx:elif="{{result.copyCode}}">
+              <view class="us-row"><text class="us-no">1</text><text>点击复制上方{{result.copyLabel || '口令'}}</text></view>
+              <view class="us-row"><text class="us-no">2</text><text>打开对应购物 App 粘贴{{result.copyLabel || '口令'}}，领取优惠并下单</text></view>
+              <view class="us-row"><text class="us-no">3</text><text>{{act.noRebate ? '订单完成后自动同步到本平台，可在「订单」查看' : '订单完成后自动同步到本平台，返金豆可在「订单」查看'}}</text></view>
+            </block>
+            <block wx:else>
+              <view class="us-row"><text class="us-no">1</text><text>点击「打开活动页」，在微信内直接进入活动</text></view>
+              <view class="us-row"><text class="us-no">2</text><text>在活动页内领取优惠并下单</text></view>
+              <view class="us-row"><text class="us-no">3</text><text>{{act.noRebate ? '订单完成后自动同步到本平台，可在「订单」查看' : '订单完成后自动同步到本平台，返金豆可在「订单」查看'}}</text></view>
+            </block>
+          </view>
+        </view>
+      </block>
+
+      <block wx:else>
+        <view class="act-result">
+          <view class="ar-note">该活动暂未生成专属入口，可先进入「{{sceneName}}」频道选券 / 商品后再下单。</view>
+          <button class="btn orange block act-main-btn" bindtap="goScene">去「{{sceneName}}」频道领券</button>
+        </view>
+      </block>
+
+      <view class="act-foot">
+        <text class="act-foot-link" bindtap="goHome">返回首页看更多优惠 ›</text>
+      </view>
+      <view class="tip act-notice">
+        <icon name="shield" color="blue" size="{{26}}" /><text>本平台仅提供优惠信息与导购服务；具体优惠、可用门店与售后以商家页面为准。</text>
+      </view>
+    </view>
+  </block>
+</view>

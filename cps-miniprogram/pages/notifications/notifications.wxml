@@ -1,0 +1,25 @@
+<view class="page">
+  <view class="container">
+    <view class="loading" wx:if="{{loading}}">正在加载消息…</view>
+
+    <view class="empty" wx:elif="{{!items.length}}">
+      <view class="empty-ic"><icon name="megaphone" color="muted" size="{{48}}" /></view>
+      <b class="empty-title">暂无消息通知</b>
+      <span class="empty-desc">角色申请审核结果、团长 / 区域代理开通与到期提醒会显示在这里</span>
+    </view>
+
+    <block wx:else>
+      <view class="ntf-item {{item.read ? '' : 'unread'}}" wx:for="{{items}}" wx:key="key">
+        <view class="ntf-dot" wx:if="{{!item.read}}"></view>
+        <view class="ntf-ic"><icon name="{{item.type === 'role_application' || item.type === 'role_apply' ? 'crown' : 'megaphone'}}" color="orange" size="{{34}}" /></view>
+        <view class="ntf-main">
+          <view class="ntf-top">
+            <b class="ntf-title">{{item.title}}</b>
+            <text class="ntf-time">{{item.timeText}}</text>
+          </view>
+          <text class="ntf-content">{{item.content}}</text>
+        </view>
+      </view>
+    </block>
+  </view>
+</view>

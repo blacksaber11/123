@@ -1688,9 +1688,73 @@ function createAdminHandlers(deps) {
   }
 
   /**
+   * 对话随归属一起转移：直聊每条消息在 outbox 存两份副本（发送方 / 接收方各一份），
+   * 会话通过 payload.threadId 关联，双方通过 payload.uid / payload.peerUid 定位。
+   * 只改商品 / 需求的 ownerId 而不换绑消息，会导致新货主看不到历史会话、旧货主仍能继续收发，
+   * 因此这里把旧货主名下的副本（uid）和买家副本里的对端（peerUid / peerName）统一换成接收人。
+   * 线索的 assignedTo 是平台客服分配，不是货主，不能动。
+   */
+  async function cascadeChatOwnership(records, idField, targetId, targetName, at) {
+    const ids = []
+    const oldOwnerById = new Map()
+    for (const row of records) {
+      if (!row || !row.id || !row.ownerId || row.ownerId === targetId) continue
+      ids.push(row.id)
+      oldOwnerById.set(row.id, row.ownerId)
+    }
+    if (!ids.length) return 0
+    const leads = await repo.find('leads', { [idField]: { $in: ids } }, { limit: 5000 })
+    /* 一个标的可能有多条线索（多个买家），每条线索对应一个会话 */
+    const oldOwnerByThread = new Map()
+    for (const lead of leads) {
+      const oldOwner = oldOwnerById.get(lead[idField])
+      const threadId = String(lead.threadId || lead.id || '')
+      if (!threadId || !oldOwner) continue
+      oldOwnerByThread.set(threadId, oldOwner)
+    }
+    if (!oldOwnerByThread.size) return 0
+    const threadIds = Array.from(oldOwnerByThread.keys())
+    const PAGE = 500
+    let skip = 0
+    let changed = 0
+    /* 分页处理：会话最多可累积数百条消息，固定排序保证翻页稳定 */
+    while (true) {
+      const rows = await repo.find('outbox', { 'payload.threadId': { $in: threadIds } }, {
+        sort: [{ field: 'createdAt', dir: 1 }, { field: 'id', dir: 1 }],
+        skip,
+        limit: PAGE
+      })
+      if (!rows.length) break
+      for (const msg of rows) {
+        const payload = (msg && msg.payload) || {}
+        const oldOwner = oldOwnerByThread.get(payload.threadId)
+        if (!oldOwner || oldOwner === targetId) continue
+        let next = null
+        if (payload.uid === oldOwner) {
+          /* 旧货主自己的副本：无论是他发出的还是他收到的，都改挂到接收人名下 */
+          next = Object.assign({}, payload, { uid: targetId })
+        } else if (payload.peerUid === oldOwner) {
+          /* 买家副本：对端从旧货主换成接收人，昵称同步更新 */
+          next = Object.assign({}, payload, { peerUid: targetId, peerName: targetName })
+        }
+        if (!next) continue
+        /* updateWhere 是顶层字段合并，payload 需整体替换，避免丢字段 */
+        const res = await repo.updateWhere('outbox', { id: msg.id, 'payload.uid': payload.uid }, {
+          payload: next,
+          updatedAt: at
+        })
+        if (res && res.count) changed += 1
+      }
+      if (rows.length < PAGE) break
+      skip += rows.length
+    }
+    return changed
+  }
+
+  /**
    * 批量转移归属：一次最多 50 条，逐条返回成功 / 跳过原因。商品 / 需求共用。
    * 商品带发布人手机号密文，按用户 ID 绑定 AAD，转主时必须同步换绑，否则新货主读不到联系方式；
-   * 需求没有联系方式密文，只改 ownerId。
+   * 需求没有联系方式密文，只改 ownerId。转移成功后连同该标的下的直聊对话一起换绑。
    */
   async function transferOwnedRecords(opts) {
     const { data, ctx, collection, idsField, label, pageHint, rebindPhone, auditAction } = opts
@@ -1711,8 +1775,10 @@ function createAdminHandlers(deps) {
     if (!target) throw new AppError(CODES.NOT_FOUND, '接收人不存在，请重新查找')
     if (target.status === '停用') throw new AppError(CODES.VALIDATION, '接收人账号已停用，不能接收' + label)
     const targetNo = userNoOf(targetId)
+    const targetName = maskSensitiveText(String(target.nick || '').trim()).slice(0, 24) || '对方'
     const at = now()
     const movedIds = []
+    const movedRecords = []
     const skipped = []
     /* 原发布人 → 本次被移走的数量，用于给对方一条汇总提示 */
     const fromOwners = new Map()
@@ -1742,7 +1808,28 @@ function createAdminHandlers(deps) {
         continue
       }
       movedIds.push(id)
+      movedRecords.push({ id, ownerId: record.ownerId })
       if (record.ownerId) fromOwners.set(record.ownerId, (fromOwners.get(record.ownerId) || 0) + 1)
+      /* 商品同步库存归属：库存是商机匹配的依据，留在旧货主名下会把新货主的商机发错人 */
+      if (collection === 'products') {
+        await repo.updateWhere('stocks', { id: 'sk_' + id, ownerId: record.ownerId }, {
+          ownerId: targetId,
+          updatedAt: at
+        }).catch(() => {})
+      }
+    }
+    /* 对话随归属一并转移：失败只影响会话归属，不回滚已完成的商品/需求转移 */
+    let movedChats = 0
+    if (movedRecords.length) {
+      try {
+        movedChats = await cascadeChatOwnership(
+          movedRecords,
+          collection === 'products' ? 'productId' : 'demandId',
+          targetId,
+          targetName,
+          at
+        )
+      } catch (err) { movedChats = 0 }
     }
     if (movedIds.length) {
       await appendAudit(repo, {
@@ -1758,7 +1845,7 @@ function createAdminHandlers(deps) {
       try {
         await notifyUser(targetId, {
           title: label + '已转入你的账号',
-          body: `平台已将 ${movedIds.length} 个${label}转移到你的账号下，可在「${pageHint}」中查看。`,
+          body: `平台已将 ${movedIds.length} 个${label}转移到你的账号下，相关历史对话已一并转入，可在「${pageHint}」中查看。`,
           targetType: 'user',
           targetId
         })
@@ -1778,6 +1865,8 @@ function createAdminHandlers(deps) {
     return {
       moved: movedIds.length,
       movedIds,
+      /* 随本次转移一起换绑的直聊消息条数（双方副本合计），供管理端提示 */
+      movedChats,
       skipped,
       target: { id: targetId, userNo: targetNo, nick: maskSensitiveText(target.nick || '') }
     }

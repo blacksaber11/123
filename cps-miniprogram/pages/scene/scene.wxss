@@ -1,0 +1,175 @@
+/* 场景页样式使用 app.wxss 公共类 */
+
+/* 团购卡片右上角平台小标签（美团 / 抖音） */
+.prod-card.gb-card { position: relative; }
+.prod-card.gb-card .prod-info .pt { padding-right: 66rpx; }
+/* 列表真实门店 / 商品图 */
+.prod-pic { overflow: hidden; position: relative; }
+.prod-pic-img { width: 100%; height: 100%; display: block; }
+
+/* 分类标签：全部换行展示，不隐藏在横向滚动里 */
+.pill-tabs.pill-wrap { flex-wrap: wrap; overflow-x: visible; row-gap: 12rpx; }
+/* 外卖：美团风格分类 + 门店列表 */
+.wm-cat-bar { display: flex; align-items: center; margin: 0 0 16rpx; }
+.wm-cats { flex: 1; min-width: 0; display: flex; flex-direction: row; white-space: nowrap; margin: 0; height: 64rpx; }
+.wm-cat { flex: none; display: inline-flex; align-items: center; height: 56rpx; padding: 0 26rpx; margin-right: 14rpx; border-radius: 999rpx; background: #fff; color: #4E5663; font-size: 24rpx; font-weight: 600; box-shadow: 0 4rpx 12rpx rgba(25, 32, 48, .04); }
+.wm-cat.on { background: #FF6A1F; color: #fff; font-weight: 700; }
+.wm-cat-toggle { flex: none; display: inline-flex; align-items: center; height: 56rpx; padding: 0 20rpx; margin-left: 12rpx; border-radius: 999rpx; background: #FFF1E8; color: #E8430C; font-size: 22rpx; font-weight: 700; border: 1rpx solid #FFD7BC; }
+.wm-cat-grid { display: flex; flex-wrap: wrap; gap: 12rpx; margin: 0 0 16rpx; }
+.wm-cat-grid-item { display: inline-flex; align-items: center; height: 52rpx; padding: 0 22rpx; border-radius: 999rpx; background: #fff; color: #4E5663; font-size: 23rpx; font-weight: 600; border: 1rpx solid #EEF1F5; }
+.wm-cat-grid-item.on { background: #FF6A1F; color: #fff; border-color: #FF6A1F; font-weight: 700; }
+/* 美团式排序 / 价格 / 距离筛选行 */
+.filter-row { display: flex; flex-direction: row; white-space: nowrap; margin: 0 0 12rpx; height: 58rpx; }
+.filter-pill { flex: none; display: inline-flex; align-items: center; height: 50rpx; padding: 0 22rpx; margin-right: 12rpx; border-radius: 14rpx; background: #fff; color: #4E5663; font-size: 22rpx; font-weight: 600; border: 1rpx solid #EEF1F5; }
+.filter-pill.on { background: #FFF1E8; color: #E8430C; border-color: #FFD7BC; font-weight: 700; }
+.wm-store { background: #fff; border-radius: 26rpx; padding: 24rpx 22rpx 6rpx; margin-bottom: 18rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .045); }
+.wm-sh { display: flex; gap: 18rpx; align-items: flex-start; }
+.wm-cover { width: 128rpx; height: 128rpx; border-radius: 20rpx; overflow: hidden; background: #FFF3EA; flex: none; display: flex; align-items: center; justify-content: center; font-size: 56rpx; }
+.wm-cover-img { width: 100%; height: 100%; display: block; }
+.wm-sh-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.wm-name { font-size: 30rpx; font-weight: 750; color: #191D26; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-meta { font-size: 21rpx; color: #E8430C; margin-top: 6rpx; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-sub { font-size: 20rpx; color: #9AA2AD; margin-top: 4rpx; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-pkg { display: flex; align-items: center; gap: 16rpx; padding: 20rpx 0; border-top: 1rpx dashed #EEF1F5; margin-top: 18rpx; }
+.wm-pkg-pic { width: 112rpx; height: 112rpx; border-radius: 18rpx; overflow: hidden; flex: none; display: flex; align-items: center; justify-content: center; font-size: 48rpx; }
+.wm-pkg-img { width: 100%; height: 100%; display: block; }
+.wm-pkg-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.wm-bean { margin-top: 8rpx; align-self: flex-start; font-size: 19rpx; font-weight: 700; color: #C96A00; background: #FFF4E5; padding: 3rpx 10rpx; border-radius: 8rpx; line-height: 1.4; }
+.wm-more { font-size: 21rpx; font-weight: 700; color: #E8590C; text-align: right; padding: 6rpx 0 16rpx; }
+.wm-pkg-info b { font-size: 26rpx; font-weight: 700; color: #191D26; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-pkg-info > text { font-size: 21rpx; color: #8B93A1; margin-top: 4rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-pkg-price { display: flex; align-items: baseline; gap: 8rpx; margin-top: 8rpx; }
+.wm-pkg-info .wm-price { font-size: 32rpx; font-weight: 800; color: #E8430C; line-height: 1.2; margin-top: 0; }
+.wm-pkg-info .wm-ori { font-size: 20rpx; color: #A3A8B3; text-decoration: line-through; margin-top: 0; }
+.wm-go { flex: none; border-radius: 30rpx!important; padding: 0 22rpx!important; height: 52rpx!important; font-size: 22rpx!important; font-weight: 700!important; }
+
+/* 酒店 / 门票：美团式大图卡片 */
+.prod-card.wide-card { padding: 14rpx; }
+.prod-card.wide-card .prod-pic { width: 168rpx; height: 168rpx; border-radius: 20rpx; }
+.prod-card.wide-card .pt { font-size: 27rpx; }
+.prod-card.wide-card .product-spec { font-size: 20rpx; }
+.prod-card.wide-card .prod-bottom { margin-top: 8rpx; }
+
+/* 电影票：美团电影式入口与购票卡片 */
+.movie-hero { background: linear-gradient(135deg, #FF7A3C, #F0483E); border-radius: 26rpx; padding: 28rpx; display: flex; align-items: center; justify-content: space-between; margin-bottom: 18rpx; box-shadow: 0 8rpx 26rpx rgba(240, 72, 62, .22); }
+.movie-hero-tx b { display: block; font-size: 34rpx; font-weight: 800; color: #fff; }
+.movie-hero-tx text { display: block; font-size: 22rpx; color: rgba(255, 255, 255, .9); margin-top: 6rpx; }
+.movie-hero-ic { width: 84rpx; height: 84rpx; border-radius: 22rpx; background: rgba(255, 255, 255, .18); display: flex; align-items: center; justify-content: center; }
+/* 空态推荐标签：推荐来源 / 城市 / 距离 */
+.rec-tag-line { margin-top: 4rpx; }
+.rec-tag { background: #fff4e8; color: #e85a00; }
+.movie-card { background: #fff; border-radius: 26rpx; overflow: hidden; margin-bottom: 18rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .045); }
+.movie-cover { position: relative; height: 250rpx; background: #FFF1E8; }
+.movie-cover-img { width: 100%; height: 100%; display: block; }
+.movie-cover-ph { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.movie-cat { position: absolute; left: 16rpx; top: 16rpx; background: rgba(0, 0, 0, .55); color: #fff; font-size: 20rpx; font-weight: 700; padding: 4rpx 12rpx; border-radius: 999rpx; }
+.movie-info { padding: 18rpx 20rpx 20rpx; display: flex; flex-direction: column; }
+.movie-info b { font-size: 29rpx; font-weight: 750; color: #191D26; line-height: 1.35; }
+.movie-info > text { font-size: 22rpx; color: #8B93A1; margin-top: 8rpx; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.movie-bottom { display: flex; justify-content: flex-end; margin-top: 14rpx; }
+.movie-cta { display: inline-flex; align-items: center; height: 58rpx; padding: 0 30rpx; border-radius: 999rpx; background: linear-gradient(135deg, #FF9A2E, #FF4B0F); color: #fff; font-size: 24rpx; font-weight: 700; }
+
+/* 各品类领券活动卡片 */
+.act-card { display: flex; align-items: center; gap: 16rpx; background: #fff; border-radius: 24rpx; padding: 18rpx; margin-bottom: 14rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .045); }
+.act-pic { width: 120rpx; height: 120rpx; border-radius: 18rpx; overflow: hidden; flex: none; background: #FFF1E8; display: flex; align-items: center; justify-content: center; }
+.act-pic-img { width: 100%; height: 100%; display: block; }
+.act-ic { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.act-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.act-tx b { font-size: 25rpx; font-weight: 700; color: #191D26; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.act-tx > text { font-size: 20rpx; color: #8B93A1; margin-top: 4rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 抖音精选口令卡片（电商隐藏券 → 抖音） */
+.dx-card { display: flex; align-items: center; gap: 16rpx; background: #fff; border-radius: 24rpx; padding: 18rpx; margin-bottom: 14rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .045); }
+.dx-ic { width: 104rpx; height: 104rpx; border-radius: 18rpx; flex: none; background: #F4F6FA; display: flex; align-items: center; justify-content: center; font-size: 52rpx; }
+.dx-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dx-tx b { font-size: 25rpx; font-weight: 700; color: #191D26; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dx-tx > text { font-size: 20rpx; color: #8B93A1; margin-top: 4rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-tag {
+  position: absolute; top: 0; right: 0; z-index: 2;
+  min-width: 64rpx; height: 34rpx; padding: 0 12rpx;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 17rpx; font-weight: 700; line-height: 1;
+  border-radius: 0 24rpx 0 16rpx;
+}
+.gb-tag.meituan { background: #FFD84D; color: #4A3400; }
+.gb-tag.douyin { background: #191D26; color: #FFFFFF; }
+.gb-tag.other { background: #FFE8DC; color: #B23A0C; }
+
+/* 电商：京东 / 淘宝式双列大图卡片（图片顶部满铺、无左右留白，标签/价格/信息下移） */
+.ec-grid { display: flex; flex-wrap: wrap; align-items: stretch; gap: 16rpx; margin-bottom: 8rpx; }
+.ec-card { width: calc((100% - 16rpx) / 2); box-sizing: border-box; display: flex; flex-direction: column; background: #fff; border-radius: 22rpx; padding: 0; margin-bottom: 0; overflow: hidden; box-shadow: 0 6rpx 22rpx rgba(25, 32, 48, .06); }
+.ec-pic { width: 100%; height: 330rpx; border-radius: 0; overflow: hidden; flex: none; background: #F4F6FA; border: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center; position: relative; }
+.ec-pic-img { width: 100%; height: 100%; display: block; }
+.ec-pic-ph { font-size: 92rpx; }
+.ec-info { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 14rpx 16rpx 16rpx; box-sizing: border-box; }
+.ec-title { font-size: 25rpx; font-weight: 700; color: #191D26; line-height: 1.36; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 68rpx; }
+.ec-shop { font-size: 20rpx; color: #8B93A1; margin-top: 6rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ec-tags { display: flex; flex-wrap: wrap; gap: 6rpx; margin-top: 8rpx; }
+.ec-badge { font-size: 18rpx; line-height: 1; padding: 5rpx 9rpx; border-radius: 8rpx; background: #F2F4F8; color: #5B6472; font-weight: 600; }
+.ec-badge.coupon { background: #FFF0E6; color: #E8430C; font-weight: 700; }
+.ec-badge.promo { background: #FFE9EC; color: #D9364A; }
+.ec-stats { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 7rpx; font-size: 19rpx; color: #9AA2AD; }
+.ec-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8rpx; margin-top: auto; padding-top: 12rpx; flex-wrap: wrap; }
+.ec-price-line { display: flex; align-items: baseline; gap: 6rpx; flex-wrap: wrap; }
+.ec-price { font-size: 32rpx; font-weight: 800; color: #E8430C; line-height: 1.1; }
+.ec-btn { flex: none; border-radius: 999rpx!important; padding: 0 16rpx!important; height: 44rpx!important; font-size: 20rpx!important; font-weight: 700!important; margin: 0!important; }
+.ec-ori { font-size: 18rpx; color: #A3A8B3; text-decoration: line-through; }
+
+/* 金豆标签：自购返现 + 分享可赚 */
+.bean-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8rpx; margin-top: 8rpx; }
+.bean-tag { display: inline-flex; align-items: center; padding: 4rpx 12rpx; border-radius: 8rpx; background: #FFF4E5; color: #C96A00; font-size: 20rpx; font-weight: 700; line-height: 1.5; }
+.bean-share { display: inline-flex; align-items: center; padding: 4rpx 12rpx; border-radius: 8rpx; background: #FFEFF3; color: #D9364A; font-size: 20rpx; font-weight: 600; line-height: 1.5; }
+.wm-pkg-info .bean-line text.bean-tag { margin-top: 0; }
+
+/* 电商隐藏券：顶部平台选项 + 品类横滑 */
+.ec-plat-tabs { display: flex; gap: 12rpx; margin-bottom: 16rpx; }
+.ec-plat { flex: 1; height: 68rpx; border-radius: 16rpx; background: #fff; border: 2rpx solid #EEF0F4; display: flex; align-items: center; justify-content: center; gap: 8rpx; font-size: 26rpx; font-weight: 650; color: #4A5262; }
+.ec-plat.on { border-color: #E8430C; color: #E8430C; background: #FFF6F1; font-weight: 750; box-shadow: 0 4rpx 14rpx rgba(232, 67, 12, .12); }
+.ec-plat-dot { width: 14rpx; height: 14rpx; border-radius: 50%; display: inline-block; }
+.ec-cat-scroll { display: flex; flex-direction: row; white-space: nowrap; margin-bottom: 8rpx; }
+.ec-cat { display: inline-flex; align-items: center; height: 56rpx; padding: 0 22rpx; margin-right: 12rpx; border-radius: 28rpx; background: #fff; border: 2rpx solid #EEF0F4; font-size: 24rpx; color: #4A5262; flex-shrink: 0; }
+.ec-cat.on { background: #FFF1E8; border-color: #FFC9A8; color: #E8430C; font-weight: 700; }
+
+/* 精选领券入口（外卖 / 闪购 / 酒店 / 门票） */
+.quick-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12rpx; margin-bottom: 8rpx; width: 100%; box-sizing: border-box; }
+.quick-card { position: relative; background: #fff; border-radius: 22rpx; padding: 16rpx 14rpx; display: flex; align-items: center; gap: 12rpx; box-shadow: 0 4rpx 16rpx rgba(25, 32, 48, .045); min-height: 84rpx; min-width: 0; box-sizing: border-box; overflow: hidden; }
+.quick-ic { width: 56rpx; height: 56rpx; border-radius: 16rpx; background: #FFF4E8; display: flex; align-items: center; justify-content: center; font-size: 30rpx; flex: none; }
+.quick-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.quick-tx b { font-size: 24rpx; font-weight: 750; color: #191D26; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.quick-tx text { font-size: 19rpx; color: #8B93A1; line-height: 1.35; margin-top: 2rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.quick-badge { position: absolute; top: 8rpx; right: 8rpx; max-width: 46%; font-size: 16rpx; font-weight: 700; color: #D92D20; background: #FEECEA; padding: 2rpx 8rpx; border-radius: 8rpx; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 统一领券券卡：整宽票券式卡片（左侧色块 + 虚线齿孔 + 右侧去领券），左右完整圆角、不截断不溢出 */
+.cp-list { display: flex; flex-direction: column; gap: 14rpx; margin-bottom: 12rpx; width: 100%; box-sizing: border-box; }
+.cp-card { position: relative; display: flex; align-items: stretch; width: 100%; background: #fff; border-radius: 22rpx; border: 1rpx solid #FFE7DB; overflow: hidden; box-shadow: 0 6rpx 20rpx rgba(232, 67, 12, .06); box-sizing: border-box; }
+.cp-left { width: 96rpx; flex: none; display: flex; align-items: center; justify-content: center; background: linear-gradient(160deg, #FFF5EC, #FFE6D5); border-right: 2rpx dashed #FFD3BC; box-sizing: border-box; }
+.cp-ic { font-size: 40rpx; line-height: 1; }
+.cp-mid { flex: 1; min-width: 0; padding: 16rpx 14rpx; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+.cp-title-row { display: flex; align-items: center; gap: 10rpx; min-width: 0; }
+.cp-title { flex: 1; min-width: 0; font-size: 26rpx; font-weight: 750; color: #191D26; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+.cp-badge { flex: none; max-width: 190rpx; font-size: 18rpx; font-weight: 700; color: #D92D20; background: #FEECEA; padding: 3rpx 12rpx; border-radius: 999rpx; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-sub { margin-top: 6rpx; font-size: 20rpx; color: #8B93A1; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+.cp-right { flex: none; display: flex; align-items: center; padding: 0 18rpx 0 4rpx; }
+.cp-go { font-size: 21rpx; font-weight: 700; color: #E8430C; background: #FFF1E8; padding: 9rpx 16rpx; border-radius: 999rpx; line-height: 1.3; white-space: nowrap; }
+.cp-card::before, .cp-card::after { content: ''; position: absolute; left: 84rpx; width: 22rpx; height: 22rpx; border-radius: 50%; background: #F4F6F9; z-index: 2; }
+.cp-card::before { top: -11rpx; }
+.cp-card::after { bottom: -11rpx; }
+.cp-more { margin: 8rpx 0 20rpx; text-align: center; font-size: 28rpx; font-weight: 800; color: #fff; background: linear-gradient(135deg, #FF9A2E, #FF4B0F); border: 0; border-radius: 22rpx; padding: 24rpx 0; line-height: 1.4; letter-spacing: 1rpx; box-shadow: 0 10rpx 24rpx rgba(255, 75, 15, .26); }
+/* 高力度活动卡（霸王餐 / 试吃 / 免单 / 赏金红包）：鲜艳渐变底 + 白色大字，突出优惠力度 */
+.cp-card-hot { background: linear-gradient(120deg, #FF7A18 0%, #FF3D2E 55%, #FF2E63 100%); border: 0; box-shadow: 0 12rpx 28rpx rgba(255, 61, 46, .32); }
+.cp-card-hot .cp-left { background: rgba(255, 255, 255, .16); border-right: 2rpx dashed rgba(255, 255, 255, .45); }
+.cp-card-hot .cp-ic { font-size: 46rpx; }
+.cp-card-hot .cp-title { color: #fff; font-size: 28rpx; font-weight: 800; }
+.cp-card-hot .cp-badge { background: #FFF3C4; color: #B42318; font-weight: 800; }
+.cp-card-hot .cp-sub { color: rgba(255, 255, 255, .94); font-weight: 600; }
+.cp-card-hot .cp-go { background: #fff; color: #E02A1F; font-weight: 800; font-size: 22rpx; padding: 11rpx 18rpx; box-shadow: 0 4rpx 10rpx rgba(180, 20, 10, .18); }
+.cp-more:active { transform: scale(.99); opacity: .94; }
+
+/* 场景页顶部搜索框：置顶、加大更醒目 */
+.search-line.search-top { margin: 0 0 20rpx; gap: 14rpx; padding: 12rpx; background: #fff; border-radius: 28rpx; border: 2rpx solid #FFD9C2; box-shadow: 0 10rpx 28rpx rgba(255, 96, 32, .14); box-sizing: border-box; }
+.search-line.search-top .input { flex: 1; width: auto; min-width: 0; height: 84rpx; border-radius: 20rpx; background: #FFF9F5; border: 0; padding: 0 24rpx; font-size: 28rpx; color: #191D26; }
+.search-line.search-top .btn { flex: none; height: 84rpx; width: auto; margin: 0; padding: 0 34rpx; border-radius: 20rpx; font-size: 28rpx; font-weight: 800; color: #fff; background: linear-gradient(135deg, #FF9A2E, #FF4B0F); box-shadow: 0 8rpx 18rpx rgba(255, 75, 15, .25); white-space: nowrap; }
+.search-line.search-top .btn:active { opacity: .92; }
+
+/* 场景说明：从顶部挪到底部弱化展示 */
+.scene-note { margin: 28rpx 6rpx 8rpx; font-size: 21rpx; color: #9AA2AD; line-height: 1.5; text-align: center; }

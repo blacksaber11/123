@@ -1,0 +1,147 @@
+# ============================================================
+# 算利聚合 CPS 平台 Nginx 生产参考配置（TLS 终止 + 静态托管 + 反向代理 + 边缘限流）
+# 部署形态：
+#   https://cps.example.com/            -> cps-app（用户 H5，同时作为小程序 web-view 承载页）
+#   https://cps.example.com/admin/      -> cps-admin（运营中台）
+#   https://cps.example.com/api/        -> cps-server Node 进程（127.0.0.1:3100 集群）
+# 将 example.com 替换为已备案并配置 HTTPS 的真实域名；小程序后台需配置 request 合法域名、
+# 业务域名（web-view），并把校验文件放到 /usr/share/nginx/cps-app/ 下。
+# ============================================================
+
+worker_processes auto;
+
+events {
+  worker_connections 4096;
+  multi_accept on;
+}
+
+http {
+  include       mime.types;
+  default_type  application/octet-stream;
+  server_tokens off;
+  sendfile on;
+  tcp_nopush on;
+  keepalive_timeout 65;
+  client_max_body_size 2m;
+  client_body_timeout 15s;
+  client_header_timeout 15s;
+  reset_timedout_connection on;
+
+  log_format main escape=json '{"time":"$time_iso8601","remote":"$remote_addr","xff":"$http_x_forwarded_for",'
+    '"method":"$request_method","uri":"$request_uri","status":$status,"bytes":$body_bytes_sent,'
+    '"rt":$request_time,"upstream_rt":"$upstream_response_time","ua":"$http_user_agent"}';
+  access_log /var/log/nginx/cps-access.log main;
+  error_log  /var/log/nginx/cps-error.log warn;
+
+  gzip on;
+  gzip_vary on;
+  gzip_min_length 1024;
+  gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+
+  # 边缘限流：按真实客户端 IP 限速，保护 Node 与 MySQL；应用内还有按用户/写接口的细粒度限流
+  limit_req_zone $binary_remote_addr zone=api_rl:20m rate=30r/s;
+  limit_req_zone $binary_remote_addr zone=login_rl:10m rate=1r/s;
+  limit_req_status 429;
+
+  upstream cps_api {
+    server 127.0.0.1:3100 max_fails=3 fail_timeout=10s;
+    # 多实例可继续追加：server 127.0.0.1:3101; ...
+    keepalive 64;
+  }
+
+  # HTTP -> HTTPS
+  server {
+    listen 80;
+    server_name cps.example.com;
+    return 301 https://$host$request_uri;
+  }
+
+  server {
+    listen 443 ssl http2;
+    server_name cps.example.com;
+
+    ssl_certificate     /etc/nginx/certs/cps.example.com.fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/cps.example.com.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    # 用户端 H5 注入脚本来自同源与微信 JS-SDK，按需收紧
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' https://res.wx.qq.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self' https://servicewechat.com" always;
+
+    # 禁止访问隐藏文件与源码目录
+    location ~ /\.(?!well-known) { deny all; return 404; }
+    location ~* \.(sql|env|log|md)$ { deny all; return 404; }
+
+    # API 反代（注意：X-Forwarded-For 使用 $remote_addr 覆盖，防客户端伪造；
+    # 后端仅在 TRUST_PROXY=1 时读取该头）
+    location /api/ {
+      limit_req zone=api_rl burst=60 nodelay;
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $remote_addr;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_connect_timeout 3s;
+      proxy_send_timeout 30s;
+      proxy_read_timeout 35s;
+      proxy_next_upstream error timeout http_502 http_503 http_504;
+      proxy_pass http://cps_api;
+    }
+
+    location = /api/auth/wx-login {
+      limit_req zone=login_rl burst=10 nodelay;
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $remote_addr;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_pass http://cps_api;
+    }
+
+    # 渠道回调：保持原始 body 以供后端 HMAC 校验，关闭缓冲与重试放大
+    location /api/webhooks/ {
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $remote_addr;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_request_buffering off;
+      proxy_read_timeout 20s;
+      proxy_pass http://cps_api;
+    }
+
+    # 运营中台静态资源（后台接口仍在 /api/admin/*）
+    location = /admin { return 301 /admin/; }
+    location /admin/ {
+      alias /usr/share/nginx/cps-admin/;
+      index admin-prototype.html;
+      try_files $uri $uri/ /admin/admin-prototype.html;
+    }
+
+    # 用户端 H5（小程序 web-view 入口）
+    location / {
+      root /usr/share/nginx/cps-app;
+      index index.html;
+      try_files $uri $uri/ /index.html;
+      # 入口 HTML 不缓存（避免旧 index.html 引用旧版本 js），JS 通过 ?v= 版本号更新
+      location = /index.html {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options nosniff always;
+      }
+      location ~* \.(js|css)$ {
+        expires 7d;
+        add_header Cache-Control "public, max-age=604800";
+      }
+    }
+  }
+}

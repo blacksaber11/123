@@ -1,0 +1,7 @@
+{
+  "navigationBarTitleText": "高返福利专区",
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "ec-reco": "/components/ec-reco/ec-reco"
+  }
+}

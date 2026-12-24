@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { decryptField } = require('../security/crypto');
 const jutuike = require('./jutuike');
+const highValue = require('../domain/highValue');
 
 const SCENE_RULES = [
   ['instant', /闪购|买药|超市|便利店|小时达|淘宝闪购|京东秒送/],
@@ -41,6 +42,591 @@ function getApiKey(ctx, channel) {
   return key;
 }
 
+function getPubId(channel) {
+  const cfg = (channel && channel.config) || {};
+  const raw = cfg.pubId || cfg.enterpriseAccount || cfg.pub_id || '';
+  return String(raw).replace(/[^\d]/g, '');
+}
+
+function toCents(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100);
+}
+
+function ecProductId(source, goodsId) {
+  const h = crypto.createHash('sha1').update(`${source}:${goodsId}`).digest('hex').slice(0, 18);
+  return `jke_${source}_${h}`;
+}
+
+const EC_SOURCE_LABELS = { jd: '京东', taobao: '淘宝', pdd: '拼多多', vip: '唯品会' };
+
+/** 聚推客电商聚合商品 → 平台统一商品文档（字段不含敏感密钥，用户端不展示渠道/佣金信息） */
+function normalizeEcommerceProduct(g, source, catName, now) {
+  const goodsId = String((g && g.goodsId) || '').trim();
+  if (!goodsId) return null;
+  const label = EC_SOURCE_LABELS[source] || '精选';
+  const priceCents = toCents(g.price);
+  const marketCents = toCents(g.marketPrice);
+  const couponCents = toCents(g.discount);
+  const commissionCents = toCents(g.commission);
+  const commissionRate = Number(g.commissionRate) || 0;
+  let imageUrl = String(g.goodsThumbUrl || '').trim();
+  if (/^http:\/\//i.test(imageUrl)) imageUrl = imageUrl.replace(/^http:\/\//i, 'https://');
+  const sold = Number(g.sales_tip);
+  const title = String(g.goodsName || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!title) return null;
+  const shopName = String(g.shopName || '').trim().slice(0, 80);
+  // 聚推客每次查询返回的 goodsId 令牌不稳定（同一商品每次不同），用「标题+店铺」生成稳定商品 ID，避免每次同步全量换 ID
+  const stableKey = `${source}|${title}|${shopName}`;
+  return {
+    id: ecProductId(source, `stable:${stableKey}`),
+    scene: 'ec',
+    platform: label,
+    channelKey: 'jutuike',
+    channelType: 'aggregator',
+    title,
+    spec: (shopName || `${label}精选好物`).slice(0, 80),
+    priceCents,
+    origPriceCents: Math.max(priceCents, marketCents),
+    couponCents,
+    cGrossCents: commissionCents,
+    feeRateBps: 0,
+    otherDeductCents: 0,
+    netCCents: commissionCents,
+    commissionRate,
+    imageUrl: imageUrl.slice(0, 500),
+    images: imageUrl ? [imageUrl.slice(0, 500)] : [],
+    category: String(catName || '').slice(0, 30),
+    categoryPath: catName ? [String(catName).slice(0, 30)] : [],
+    shopName,
+    storeName: shopName,
+    brand: '',
+    rating: '',
+    comments: 0,
+    goodRate: 0,
+    sold: Number.isFinite(sold) && sold > 0 ? sold : 0,
+    tags: [label === '淘宝' ? '淘宝精选' : `${label}精选`],
+    source: 'jutuike_ec',
+    ecSource: 'jutuike',
+    goodsSource: source,
+    goodsId,
+    platformItemId: goodsId,
+    spuKey: `JKEC-${source}-${crypto.createHash('sha1').update(goodsId).digest('hex').slice(0, 12)}`,
+    status: 'active',
+    pending: false,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function parseSaleCount(v) {
+  const s = String(v || '').replace(/,/g, '');
+  const m = s.match(/([\d.]+)\s*(万|w|k)?/i);
+  if (!m) return 0;
+  let n = parseFloat(m[1]);
+  if (!Number.isFinite(n)) return 0;
+  const unit = String(m[2] || '').toLowerCase();
+  if (unit === '万' || unit === 'w') n *= 10000;
+  else if (unit === 'k') n *= 1000;
+  return Math.round(n);
+}
+
+function httpsUrl(u) {
+  const s = String(u || '').trim();
+  return /^http:\/\//i.test(s) ? s.replace(/^http:\/\//i, 'https://') : s;
+}
+
+/** 抖音精选联盟（穿山甲电商 CPS 商品池）商品 → 平台统一商品文档 */
+function normalizeDouyinEcProduct(g, catName, now) {
+  const goodsId = String((g && (g.product_id || g.productId || g.id)) || '').trim();
+  if (!goodsId) return null;
+  const title = String(g.title || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!title) return null;
+  const rawPrice = Math.max(0, Math.round(Number(g.price) || 0));
+  const couponPrice = Math.max(0, Math.round(Number(g.coupon_price) || 0));
+  const priceCents = couponPrice > 0 && couponPrice < rawPrice ? couponPrice : (couponPrice > 0 ? couponPrice : rawPrice);
+  if (!priceCents) return null;
+  const origPriceCents = Math.max(priceCents, rawPrice);
+  const couponCents = Math.max(0, origPriceCents - priceCents);
+  const commissionCents = Math.max(0, Math.round(Number(g.cos_fee) || 0));
+  const sold = Number(g.sales) || 0;
+  const imageUrl = httpsUrl(g.cover).slice(0, 500);
+  const shopName = String(g.shop_name || '').trim().slice(0, 80);
+  const category = String(catName || '').trim().slice(0, 30);
+  return {
+    id: ecProductId('douyin', goodsId),
+    scene: 'ec',
+    platform: '抖音',
+    channelKey: 'jutuike',
+    channelType: 'aggregator',
+    title,
+    spec: (shopName || '抖音精选好物').slice(0, 80),
+    priceCents,
+    origPriceCents,
+    couponCents,
+    cGrossCents: commissionCents,
+    feeRateBps: 0,
+    otherDeductCents: 0,
+    netCCents: commissionCents,
+    commissionRate: Number(g.cos_ratio) || 0,
+    imageUrl,
+    images: imageUrl ? [imageUrl] : [],
+    category,
+    categoryPath: category ? [category] : [],
+    shopName,
+    storeName: shopName,
+    brand: '',
+    rating: '',
+    comments: 0,
+    goodRate: 0,
+    sold: Number.isFinite(sold) && sold > 0 ? sold : 0,
+    tags: ['抖音精选'],
+    source: 'jutuike_ec',
+    ecSource: 'jutuike',
+    goodsSource: 'douyin',
+    goodsId,
+    platformItemId: goodsId,
+    detailUrl: String(g.detail_url || '').slice(0, 500),
+    spuKey: `JKEC-douyin-${crypto.createHash('sha1').update(goodsId).digest('hex').slice(0, 12)}`,
+    status: 'active',
+    pending: false,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+// 抖音团购原始类目（如 美食/饮品/快餐小吃/休闲娱乐）→ 本平台到店团购细分分类
+function mapDouyinLocalCategory(cat1, cat2, cat3) {
+  const t = `${cat1 || ''} ${cat2 || ''} ${cat3 || ''}`;
+  if (/火锅/.test(t)) return '火锅';
+  if (/烧烤|烤肉/.test(t)) return '烧烤';
+  if (/自助/.test(t)) return '自助餐';
+  if (/饮品|咖啡|奶茶|茶饮|果汁|水吧/.test(t)) return '茶饮咖啡';
+  if (/足疗|按摩|洗浴|汤泉|汗蒸|推拿|采耳/.test(t)) return '按摩足疗';
+  if (/美发|美容|美甲|丽人|美睫|皮肤管理/.test(t)) return '丽人美发';
+  if (/亲子|儿童|乐园|游乐/.test(t)) return '亲子';
+  if (/KTV|欢唱/i.test(t)) return 'KTV';
+  if (/眼镜|配镜|口腔|牙科|体检|摄影|洗衣|宠物|维修|家政|生活服务/.test(t)) return '生活服务';
+  if (/美食|餐饮|快餐|小吃|地方菜|西餐|日料|韩料|烘焙|甜品|生鲜/.test(t)) return '美食';
+  return '休闲娱乐';
+}
+
+/** 抖音团购分销商品 → 平台统一商品文档（scene=groupbuy，platform=抖音团购） */
+function normalizeDouyinLocalProduct(g, cityCode, now) {
+  const id = String((g && g.id) || '').trim();
+  if (!id) return null;
+  const title = String(g.name || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!title) return null;
+  const priceCents = Math.max(0, Math.round(Number(g.price) || 0));
+  if (!priceCents) return null;
+  const origPriceCents = Math.max(priceCents, Math.round(Number(g.origin_price) || 0));
+  const commissionCents = Math.max(0, Math.round(Number(g.commission_amount) || 0));
+  const imgList = (g.product_img && g.product_img.url_list) || g.url_list || [];
+  const imageUrl = httpsUrl(Array.isArray(imgList) ? imgList[0] : '').slice(0, 500);
+  const cat1 = (g.first_category && g.first_category.name) || '';
+  const cat2 = (g.second_category && g.second_category.name) || '';
+  const cat3 = (g.third_category && g.third_category.name) || '';
+  const category = mapDouyinLocalCategory(cat1, cat2, cat3);
+  const poiName = String((g.nearest_poi && g.nearest_poi.name) || '').trim().slice(0, 80);
+  const brand = poiName.replace(/[（(].*$/, '').trim().slice(0, 30);
+  const soldRaw = (g.sold_info && g.sold_info.blurred_sold_count) || g.blurred_sold_count || '';
+  const sold = parseSaleCount(soldRaw);
+  const detailUrl = String(g.dy_h5_url || (g.dy_detail_page && g.dy_detail_page.h5_url) || '').slice(0, 500);
+  const tags = Array.isArray(g.sale_tags) && g.sale_tags.length ? g.sale_tags.slice(0, 6).map(x => String(x).slice(0, 20)) : ['抖音团购'];
+  return {
+    id: `jkdy_${crypto.createHash('sha1').update(`douyin_local:${id}`).digest('hex').slice(0, 18)}`,
+    scene: 'groupbuy',
+    platform: '抖音团购',
+    channelKey: 'jutuike',
+    channelType: 'aggregator',
+    title,
+    spec: (poiName || title).slice(0, 80),
+    priceCents,
+    origPriceCents,
+    couponCents: Math.max(0, origPriceCents - priceCents),
+    cGrossCents: commissionCents,
+    feeRateBps: 0,
+    otherDeductCents: 0,
+    netCCents: commissionCents,
+    commissionRate: Number(g.commission_rate) || 0,
+    imageUrl,
+    images: imageUrl ? [imageUrl] : [],
+    category,
+    categoryPath: [cat1, cat2, cat3].filter(Boolean).slice(0, 3),
+    shopName: poiName,
+    storeName: poiName,
+    brand,
+    rating: '',
+    comments: 0,
+    goodRate: 0,
+    sold: Number.isFinite(sold) && sold > 0 ? sold : 0,
+    availablePoiNum: Number(g.poi_count) || 0,
+    tags,
+    source: 'jutuike_douyin_local',
+    goodsSource: 'douyin_local',
+    goodsId: id,
+    platformItemId: id,
+    detailUrl,
+    cityCode: String(cityCode || ''),
+    spuKey: `JKDY-${crypto.createHash('sha1').update(id).digest('hex').slice(0, 12)}`,
+    status: 'active',
+    pending: false,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+/**
+ * 分页查询某场景在线商品：按渠道走生成列索引，并只投影需要的轻量字段，
+ * 避免把数十万条完整商品文档加载进内存（低配 3GB 单机也能稳定跑同步任务）。
+ */
+async function listActiveSceneProducts(store, scene, opts = {}) {
+  const pageSize = Math.max(100, Math.min(2000, Number(opts.pageSize) || 1000));
+  const channelKey = opts.channelKey ? String(opts.channelKey) : '';
+  const fields = Array.isArray(opts.fields) && opts.fields.length ? opts.fields : null;
+  const where = { scene, status: 'active' };
+  if (channelKey) where.channelKey = channelKey;
+  const out = [];
+  for (let offset = 0; offset < 60000; offset += pageSize) {
+    let res;
+    try {
+      const spec = { where, orderBy: 'id', orderDir: 'asc', limit: pageSize, offset, skipCount: true };
+      if (fields) spec.fields = fields;
+      res = await store.query('products', spec);
+    } catch (e) {
+      return store.list('products', p => p && p.scene === scene && p.status === 'active' && (!channelKey || p.channelKey === channelKey));
+    }
+    const items = (res && res.items) || [];
+    out.push(...items);
+    if (items.length < pageSize) break;
+  }
+  return out;
+}
+
+const SYNC_EC_REF_FIELDS = ['id', 'status', 'ecSource', 'goodsSource', 'title', 'shopName', 'storeName', 'channelKey', 'platform', 'platformItemId', 'itemId', 'externalId'];
+const SYNC_LOCAL_REF_FIELDS = ['id', 'status', 'source', 'channelKey', 'platform', 'ecSource', 'goodsSource'];
+
+/**
+ * 电商聚合商品同步：按分类分页拉取京东 / 淘宝商品并写入目录。
+ * 默认每分类只拉前 3 页（60 条），控制请求量与服务器负载；只在商品点击时调用转链接口。
+ */
+async function syncEcommerce(ctx, channel, opts = {}) {
+  const pubId = opts.pubId || getPubId(channel);
+  if (!pubId) throw new Error('聚推客 pub_id 未配置');
+  // 京东商品已由直连渠道同步（jingfen），默认只同步没有直连商品权限的淘宝；需要时可通过 sources 指定
+  const sources = (Array.isArray(opts.sources) && opts.sources.length ? opts.sources : ['taobao'])
+    .map(s => String(s).toLowerCase()).filter(s => EC_SOURCE_LABELS[s]);
+  // 淘宝单分类上限 200 条；京东等分类总数可达数千，按需放宽页数上限（受调度任务控制，避免高并发）
+  const pagesPerCat = Math.max(1, Math.min(300, Number(opts.pagesPerCat) || 3));
+  const delayMs = Math.max(0, Math.min(2000, Number(opts.delayMs) || 0));
+  const pageSize = Math.min(20, Math.max(10, Number(opts.pageSize) || 20));
+  const now = opts.nowMs || Date.now();
+  const summary = { pubId, fetched: 0, upserted: 0, skipped: 0, pages: 0, categories: {}, offlineOld: 0, errors: [], sources: {} };
+  const apiOpts = { fetchImpl: opts.fetchImpl, baseUrl: opts.actBaseUrl, timeoutMs: opts.timeoutMs };
+
+  for (const source of sources) {
+    let cats = [];
+    try {
+      cats = await jutuike.getEcommerceCategories({ pubId, source, ...apiOpts });
+    } catch (e) {
+      summary.errors.push(`${source} 分类获取失败：${e.message}`.slice(0, 160));
+    }
+    if (!cats.length) cats = [{ id: 1, name: source === 'jd' ? '推荐' : '综合' }];
+
+    const docs = new Map();
+    let fetched = 0;
+    let pages = 0;
+    const catCounts = {};
+    for (const cat of cats) {
+      let catFetched = 0;
+      for (let page = 1; page <= pagesPerCat; page += 1) {
+        try {
+          const res = await jutuike.listEcommerceGoods({
+            pubId, source, cat: cat.id, page, pageSize, ...apiOpts
+          });
+          pages += 1;
+          fetched += res.items.length;
+          catFetched += res.items.length;
+          for (const g of res.items) {
+            const doc = normalizeEcommerceProduct(g, source, cat.name, now);
+            if (doc) docs.set(doc.id, doc);
+            else summary.skipped += 1;
+          }
+          if (!res.items.length || res.items.length < pageSize) break;
+          if (delayMs) await new Promise(r => setTimeout(r, delayMs));
+        } catch (e) {
+          summary.errors.push(`${source}/${cat.name} 第${page}页：${e.message}`.slice(0, 160));
+          break;
+        }
+      }
+      catCounts[cat.name] = catFetched;
+    }
+    summary.categories[source] = catCounts;
+    summary.fetched += fetched;
+    summary.pages += pages;
+
+    // 上游未返回任何商品时保留旧目录，避免清空
+    if (docs.size === 0) {
+      summary.sources[source] = { fetched, pages, upserted: 0, skipped: 0, offlineOld: 0, categories: catCounts };
+      continue;
+    }
+
+    let list = Array.from(docs.values());
+    // 仅加载聚推客电商商品（按 scene+channelKey 走索引），避免把淘宝直连数十万商品整表拉进内存
+    const activeJtk = await listActiveSceneProducts(ctx.store, 'ec', { channelKey: 'jutuike', fields: SYNC_EC_REF_FIELDS });
+    // 仅清理聚推客同来源商品，绝不能把直连渠道（如 channelKey=jd）的商品误下架
+    const existingEc = activeJtk.filter(p => p.ecSource === 'jutuike' && p.goodsSource === source);
+    if (source === 'jd') {
+      // 京东直连商品优先：聚推客聚合中与直连重复的 SKU 不重复入库，避免用户端出现重复商品卡片
+      const directIds = new Set();
+      const directJd = await listActiveSceneProducts(ctx.store, 'ec', { channelKey: 'jd', fields: ['platformItemId', 'itemId', 'externalId'] });
+      for (const p of directJd) {
+        for (const f of [p.platformItemId, p.itemId, p.externalId]) {
+          const s = String(f || '').trim();
+          if (s) directIds.add(s);
+        }
+      }
+      if (directIds.size) list = list.filter(d => !directIds.has(String(d.goodsId || '').trim()));
+    }
+    // 过渡兼容：已入库商品保持原 ID（按标题+店铺匹配），新商品使用稳定 ID，避免同步时全量换 ID 导致旧链接失效
+    const existingByKey = new Map();
+    for (const p of existingEc) {
+      const key = `${String(p.title || '').trim()}|${String(p.shopName || p.storeName || '').trim()}`;
+      if (key && !existingByKey.has(key)) existingByKey.set(key, p.id);
+    }
+    const mergedById = new Map();
+    for (const doc of list) {
+      const key = `${String(doc.title || '').trim()}|${String(doc.shopName || '').trim()}`;
+      const id = existingByKey.get(key) || doc.id;
+      doc.id = id;
+      mergedById.set(id, doc);
+    }
+    list = Array.from(mergedById.values());
+    const seen = new Set(list.map(d => d.id));
+    let upserted = 0;
+    const batchSize = Math.max(100, Math.min(600, Number(opts.batchSize) || 300));
+    for (let i = 0; i < list.length; i += batchSize) {
+      const batch = list.slice(i, i + batchSize);
+      await ctx.store.transaction(async (tx) => {
+        for (const doc of batch) {
+          const existing = await tx.get('products', doc.id);
+          if (existing) {
+            await tx.update('products', doc.id, Object.assign({}, doc, { createdAt: existing.createdAt || now, updatedAt: now }), { expectedVersion: existing._v });
+          } else {
+            await tx.insert('products', doc.id, doc);
+          }
+          upserted += 1;
+        }
+      });
+      if (delayMs) await new Promise(r => setTimeout(r, delayMs));
+    }
+    let offlineOld = 0;
+    const stale = existingEc.filter(p => p.status === 'active' && !seen.has(p.id));
+    for (let i = 0; i < stale.length; i += batchSize) {
+      const batch = stale.slice(i, i + batchSize);
+      await ctx.store.transaction(async (tx) => {
+        for (const old of batch) {
+          const cur = await tx.get('products', old.id);
+          if (cur && cur.status === 'active' && !seen.has(cur.id)) {
+            await tx.update('products', cur.id, { status: 'offline', offlineReason: 'upstream_removed', updatedAt: now }, { expectedVersion: cur._v });
+            offlineOld += 1;
+          }
+        }
+      });
+    }
+    summary.upserted += upserted;
+    summary.offlineOld += offlineOld;
+    summary.sources[source] = { fetched, pages, upserted, offlineOld, categories: catCounts };
+  }
+  summary.syncedAt = now;
+  return summary;
+}
+
+/** 批量写入某来源商品并按需下架旧商品（上游无返回时保持旧目录不动） */
+async function replaceSourceProducts(ctx, list, scene, isExisting, now, opts = {}) {
+  const batchSize = Math.max(100, Number(opts.batchSize) || 400);
+  let upserted = 0;
+  for (let i = 0; i < list.length; i += batchSize) {
+    const batch = list.slice(i, i + batchSize);
+    await ctx.store.transaction(async (tx) => {
+      for (const doc of batch) {
+        const existing = await tx.get('products', doc.id);
+        if (existing) {
+          await tx.update('products', doc.id, Object.assign({}, doc, { createdAt: existing.createdAt || now, updatedAt: now }), { expectedVersion: existing._v });
+        } else {
+          await tx.insert('products', doc.id, doc);
+        }
+        upserted += 1;
+      }
+    });
+  }
+  let offlineOld = 0;
+  const active = await listActiveSceneProducts(ctx.store, scene, { channelKey: 'jutuike', fields: SYNC_LOCAL_REF_FIELDS });
+  const seen = new Set(list.map(d => d.id));
+  const stale = active.filter(p => isExisting(p) && p.status === 'active' && !seen.has(p.id));
+  for (let i = 0; i < stale.length; i += batchSize) {
+    const batch = stale.slice(i, i + batchSize);
+    await ctx.store.transaction(async (tx) => {
+      for (const old of batch) {
+        const cur = await tx.get('products', old.id);
+        if (cur && cur.status === 'active' && !seen.has(cur.id)) {
+          await tx.update('products', cur.id, { status: 'offline', offlineReason: 'upstream_removed', updatedAt: now }, { expectedVersion: cur._v });
+          offlineOld += 1;
+        }
+      }
+    });
+  }
+  return { upserted, offlineOld };
+}
+
+/**
+ * 抖音电商（穿山甲电商联盟 / 抖音精选联盟商品池，经聚推客 dyfx 接口）商品同步。
+ * 账号未开通抖音精选联盟权限时接口返回空，保留旧目录并返回权限提示，不影响其它渠道。
+ */
+async function syncDouyinEcommerce(ctx, channel, opts = {}) {
+  const pubId = opts.pubId || getPubId(channel);
+  if (!pubId) throw new Error('聚推客 pub_id 未配置');
+  const pagesPerCat = Math.max(1, Math.min(10, Number(opts.pagesPerCat) || 1));
+  const maxCategories = Math.max(1, Math.min(20, Number(opts.maxCategories) || 8));
+  const pageSize = Math.min(20, Math.max(10, Number(opts.pageSize) || 20));
+  const now = opts.nowMs || Date.now();
+  const summary = { pubId, fetched: 0, upserted: 0, skipped: 0, pages: 0, categories: {}, offlineOld: 0, errors: [], permissionDenied: false, syncedAt: now };
+  const apiOpts = { fetchImpl: opts.fetchImpl, baseUrl: opts.ecBaseUrl || opts.actBaseUrl, timeoutMs: opts.timeoutMs };
+
+  let cats = [];
+  try {
+    cats = await jutuike.getDouyinEcCategories({ pubId, ...apiOpts });
+  } catch (e) {
+    summary.errors.push(`抖音商品分类获取失败：${e.message}`.slice(0, 160));
+    if (/空内容|权限|非 JSON/.test(String(e.message || ''))) summary.permissionDenied = true;
+  }
+  const catMap = new Map(cats.map(c => [String(c.id), c.name]));
+  const targets = cats.length ? cats.slice(0, maxCategories) : [{ id: undefined, name: '精选' }];
+  const docs = new Map();
+  for (const cat of targets) {
+    let catFetched = 0;
+    for (let page = 1; page <= pagesPerCat; page += 1) {
+      try {
+        const res = await jutuike.searchDouyinEcGoods({
+          pubId, page, pageSize, firstCid: cat.id,
+          searchType: opts.searchType, sortType: opts.sortType === undefined ? 1 : opts.sortType, ...apiOpts
+        });
+        summary.pages += 1;
+        summary.fetched += res.items.length;
+        catFetched += res.items.length;
+        for (const g of res.items) {
+          const cid = String((g && g.first_cid) || '');
+          const doc = normalizeDouyinEcProduct(g, catMap.get(cid) || cat.name, now);
+          if (doc) docs.set(doc.id, doc);
+          else summary.skipped += 1;
+        }
+        if (!res.items.length || res.items.length < pageSize) break;
+      } catch (e) {
+        summary.errors.push(`抖音电商/${cat.name} 第${page}页：${e.message}`.slice(0, 160));
+        if (/空内容|权限|非 JSON/.test(String(e.message || ''))) summary.permissionDenied = true;
+        break;
+      }
+    }
+    summary.categories[cat.name || '精选'] = catFetched;
+  }
+  const list = Array.from(docs.values());
+  if (!list.length) {
+    if (!summary.errors.length) summary.errors.push('抖音电商商品接口暂无返回（可能聚推客账号未开通抖音精选联盟权限）');
+    summary.syncedAt = now;
+    return summary;
+  }
+  const { upserted, offlineOld } = await replaceSourceProducts(ctx, list, 'ec', p => p.ecSource === 'jutuike' && p.goodsSource === 'douyin', now, opts);
+  summary.upserted = upserted;
+  summary.offlineOld = offlineOld;
+  summary.syncedAt = now;
+  return summary;
+}
+
+/** 抖音团购城市定位（WGS84，接口要求线上必传经纬度） */
+const DEFAULT_DOUYIN_CITY = { cityCode: '320100', name: '南京市', latitude: 32.0603, longitude: 118.7969 };
+
+/**
+ * 抖音团购（本地生活分销，经聚推客 /douyin/search_product_list）商品同步。
+ * 按城市拉取销量排序的高佣套餐；未开通权限时接口返回空，保留旧目录并返回提示。
+ */
+async function syncDouyinLocal(ctx, channel, opts = {}) {
+  const apiKey = opts.apiKey || getApiKey(ctx, channel);
+  const now = opts.nowMs || Date.now();
+  const pagesPerCity = Math.max(1, Math.min(10, Number(opts.pagesPerCity) || 2));
+  const count = Math.min(20, Math.max(1, Number(opts.pageSize) || 20));
+  const cities = Array.isArray(opts.cities) && opts.cities.length ? opts.cities : [opts.city || DEFAULT_DOUYIN_CITY];
+  const summary = { fetched: 0, upserted: 0, skipped: 0, pages: 0, offlineOld: 0, cities: {}, errors: [], permissionDenied: false, syncedAt: now };
+  const docs = new Map();
+  for (const city of cities) {
+    const cityCode = String((city && city.cityCode) || '');
+    let cursor = '';
+    let cityFetched = 0;
+    for (let page = 1; page <= pagesPerCity; page += 1) {
+      try {
+        const res = await jutuike.searchDouyinLocalProducts({
+          apiKey, cityCode, latitude: city.latitude, longitude: city.longitude,
+          cursor, count, sortBy: opts.sortBy || 2, orderBy: opts.orderBy || 2,
+          keyWord: opts.keyWord, categoryId: opts.categoryId,
+          fetchImpl: opts.fetchImpl, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs
+        });
+        summary.pages += 1;
+        summary.fetched += res.items.length;
+        cityFetched += res.items.length;
+        for (const g of res.items) {
+          const doc = normalizeDouyinLocalProduct(g, cityCode, now);
+          if (doc) docs.set(doc.id, doc);
+          else summary.skipped += 1;
+        }
+        if (!res.items.length || !res.hasMore) break;
+        cursor = res.cursor;
+        if (!cursor) break;
+      } catch (e) {
+        summary.errors.push(`抖音团购/${cityCode} 第${page}页：${e.message}`.slice(0, 160));
+        if (/空内容|权限|非 JSON|HTTP 5\d\d/.test(String(e.message || ''))) summary.permissionDenied = true;
+        break;
+      }
+    }
+    summary.cities[cityCode || 'default'] = cityFetched;
+  }
+  const list = Array.from(docs.values());
+  if (!list.length) {
+    if (!summary.errors.length) summary.errors.push('抖音团购分销接口暂无商品返回（可能聚推客账号未开通抖音团购分销权限）');
+    summary.permissionDenied = true;
+    summary.syncedAt = now;
+    return summary;
+  }
+  const { upserted, offlineOld } = await replaceSourceProducts(
+    ctx, list, 'groupbuy',
+    p => p.source === 'jutuike_douyin_local' || (p.channelKey === 'jutuike' && p.platform === '抖音团购'),
+    now, opts
+  );
+  summary.upserted = upserted;
+  summary.offlineOld = offlineOld;
+  summary.syncedAt = now;
+  return summary;
+}
+
+/** 抖音双线同步：电商（抖音）+ 团购（抖音团购） */
+async function syncDouyin(ctx, channel, opts = {}) {
+  const errors = [];
+  const ecErrors = [];
+  const localErrors = [];
+  let ecommerce = null;
+  let local = null;
+  try {
+    ecommerce = await syncDouyinEcommerce(ctx, channel, opts);
+    if (ecommerce.errors && ecommerce.errors.length) ecErrors.push(...ecommerce.errors.slice(0, 2));
+  } catch (e) { ecErrors.push(`抖音电商同步失败：${e.message}`); }
+  try {
+    local = await syncDouyinLocal(ctx, channel, opts);
+    if (local.errors && local.errors.length) localErrors.push(...local.errors.slice(0, 2));
+  } catch (e) { localErrors.push(`抖音团购同步失败：${e.message}`); }
+  errors.push(...ecErrors, ...localErrors);
+  const totalUpserted = (ecommerce ? ecommerce.upserted : 0) + (local ? local.upserted : 0);
+  return { ok: errors.length === 0, ecommerce, local, upserted: totalUpserted, errors, syncedAt: Date.now() };
+}
+
 async function syncActivities(ctx, channel, opts = {}) {
   const apiKey = opts.apiKey || getApiKey(ctx, channel);
   const maxPages = Math.max(1, Math.min(10, Number(opts.maxPages) || 5));
@@ -67,32 +653,59 @@ async function syncActivities(ctx, channel, opts = {}) {
         const actId = Number(a.act_id);
         if (!Number.isFinite(actId) || actId <= 0) { skipped += 1; continue; }
         const id = `jutuike_${actId}`;
-        const scene = mapScene(a);
+        const scene = highValue.sceneOverrideFor({ actId }) || mapScene(a);
         scenes[scene] = (scenes[scene] || 0) + 1;
-        const startAt = parseBoundary(a.start_date, false);
+        let startAt = parseBoundary(a.start_date, false);
         const endAt = parseBoundary(a.end_date, true);
+        // 上游偶发开始时间异常（如 2202 年），远超一年后的开始时间视为无开始限制
+        if (Number.isFinite(startAt) && startAt > now + 366 * 86400000) startAt = null;
         const online = !endAt || endAt > now;
+        const title = String(a.act_name || `聚推客活动 ${actId}`).slice(0, 120);
+        const commissionRate = String(a.commission_rate || '').slice(0, 80);
+        const existing = await tx.get('activities', id);
+        // 上游链接暂不可用的活动保留离线状态，避免重新同步后又被置为在线导致用户点到死活动
+        const unavailable = !!(existing && existing.offlineReason === 'upstream_unavailable');
         const doc = {
-          id, title: String(a.act_name || `聚推客活动 ${actId}`).slice(0, 120), scene, type: 'coupon',
+          id, title, scene, type: 'coupon',
           faceValue: 0,
           rules: String(a.desc || a.introduce || '').slice(0, 500) || '以聚推客活动页实际规则为准',
           beanRule: '按商品页展示为准',
           startAt: Number.isFinite(startAt) ? startAt : null,
           endAt: Number.isFinite(endAt) ? endAt : null,
-          status: online ? 'online' : 'offline',
+          status: unavailable ? 'offline' : (online ? 'online' : 'offline'),
+          offlineReason: unavailable ? 'upstream_unavailable' : null,
           source: 'jutuike', channelKey: 'jutuike', platform: '聚推客', actId,
+          commissionRate,
+          highValue: highValue.isHighValueActivity({ actId, title, commissionRate }),
           category: a.cate_name || '', image: a.img || '', icon: a.icon || '',
           settlementTime: a.settlement_time || '',
           updatedAt: now
         };
-        const existing = await tx.get('activities', id);
         if (existing) await tx.update('activities', id, doc, { expectedVersion: existing._v });
         else await tx.insert('activities', id, { ...doc, createdAt: now });
         upserted += 1;
       }
     });
   }
-  return { fetched, upserted, skipped, pages: Math.min(page - 1, maxPages), scenes };
+  // 完整拉取全部页后对账：上游已下架、本次未返回的旧活动标记为下线
+  let offline = 0;
+  const fetchedAll = (page - 1) >= lastPage;
+  if (fetchedAll && acts.length) {
+    const upstreamIds = new Set(acts.map((a) => `jutuike_${Number(a.act_id)}`));
+    const existing = await ctx.store.list('activities', (a) => a.source === 'jutuike' && a.channelKey === 'jutuike');
+    for (const old of existing) {
+      if (!upstreamIds.has(old.id) && old.status === 'online') {
+        await ctx.store.transaction(async (tx) => {
+          const cur = await tx.get('activities', old.id);
+          if (cur && cur.status === 'online') {
+            await tx.update('activities', old.id, { status: 'offline', offlineReason: 'upstream_removed', updatedAt: now }, { expectedVersion: cur._v });
+            offline += 1;
+          }
+        });
+      }
+    }
+  }
+  return { fetched, upserted, skipped, offline, pages: Math.min(page - 1, maxPages), scenes };
 }
 
 function normalizeOrder(o) {
@@ -128,15 +741,133 @@ function normalizeOrder(o) {
   };
 }
 
+/**
+ * 抖音本地生活（团购）订单 → 统一订单结构。
+ * 上游状态：1 已支付、2 已退款、3 已核销、4 部分核销、5 部分退款；payoff=1 已结算。
+ */
+function normalizeDouyinLocalOrder(o) {
+  const sn = String((o && (o.item_order_id || o.order_sn)) || '').trim();
+  if (!sn) return null;
+  const rawStatus = String(o.status === undefined || o.status === null ? '' : o.status);
+  const payoff = Number(o.payoff);
+  let status = 1;
+  if (rawStatus === '2' || rawStatus === '5') status = 4;
+  else if (rawStatus === '3' || rawStatus === '4') status = payoff === 1 ? 3 : 2;
+  else if (rawStatus === '1') status = 1;
+  const statusText = ({ 1: '已付款', 2: '待结算', 3: '已结算', 4: '无效订单' })[status];
+  const unified = ({ 1: 'paid', 2: 'pending_settle', 3: 'settled', 4: 'invalid' })[status];
+  const payCents = Math.round(Number(o.pay_amount || 0) * 100);
+  const feeCents = Math.round(Number(o.jtk_share_fee || 0) * 100);
+  return {
+    orderSn: sn,
+    channelKey: 'jutuike',
+    actId: null,
+    actName: '抖音团购',
+    sid: o.sid || '',
+    pubId: null,
+    brandId: 22,
+    title: String(o.product_name || '').slice(0, 160),
+    status,
+    statusText,
+    unifiedStatus: unified,
+    payPriceCents: Number.isFinite(payCents) ? payCents : 0,
+    orderPriceCents: Number.isFinite(payCents) ? payCents : 0,
+    commissionCents: Number.isFinite(feeCents) ? feeCents : 0,
+    shareRate: o.jtk_share_rate || '',
+    createTime: o.pay_time || o.update_time || null,
+    payTime: o.pay_time || null,
+    modifiedTime: o.update_time || null,
+    settleTime: o.payoff_time || null,
+    invalidReason: status === 4 ? '抖音团购订单已退款' : '',
+    extension: String(o.root_order_id || ''),
+    source: 'douyin_local',
+    raw: o
+  };
+}
+
 const SYSTEM_ACTOR = { type: 'system', id: 'jutuike_sync', name: '聚推客订单同步', role: 'system' };
 
+/** 聚推客订单归因只允许匹配聚推客渠道点击（渠道隔离：绝不匹配直连渠道点击） */
 async function findClickBySid(ctx, sid) {
-  const s = String(sid || '').trim();
-  if (!s) return null;
-  const direct = await ctx.store.get('click_logs', s);
-  if (direct) return direct;
-  const list = await ctx.store.list('click_logs', c => c.sid === s);
-  return list[0] || null;
+  const raw = String(sid || '').trim();
+  if (!raw) return null;
+  const isJtkClick = (c) => !!(c && String(c.channelKey || '') === 'jutuike');
+  const pickLatest = (list) => {
+    const hit = (list || []).filter(isJtkClick);
+    if (!hit.length) return null;
+    return hit.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+  };
+  const candidates = [];
+  const add = (v) => {
+    const s = String(v || '').trim();
+    if (!s) return;
+    if (!candidates.includes(s)) candidates.push(s);
+    try {
+      const d = decodeURIComponent(s);
+      if (d && d !== s && !candidates.includes(d)) candidates.push(d);
+    } catch {}
+  };
+  for (const piece of raw.split(/[\s,;|]+/)) add(piece);
+  for (const s of candidates) {
+    const direct = await ctx.store.get('click_logs', s);
+    if (isJtkClick(direct)) return direct;
+  }
+  const exact = await ctx.store.list('click_logs', (c) => isJtkClick(c) && (candidates.includes(c.sid) || candidates.includes(c.clickToken)));
+  if (exact.length) return pickLatest(exact);
+  // 部分渠道（如抖音团购）仅支持 20 位 sid，回传的归因码可能被截断：按前缀兜底匹配
+  const prefixes = candidates.filter((s) => /^[a-zA-Z0-9]{12,}$/.test(s));
+  if (prefixes.length) {
+    const fuzzy = await ctx.store.list('click_logs', (c) => isJtkClick(c) && prefixes.some((s) =>
+      (c.sid && String(c.sid).startsWith(s)) || (c.clickToken && String(c.clickToken).startsWith(s))
+    ));
+    if (fuzzy.length) return pickLatest(fuzzy);
+  }
+  return null;
+}
+
+/**
+ * 兜底自动归因：部分聚推客活动（如美团试吃官/超级返）生成的链接不携带 sid，
+ * 上游订单回传的 sid 为空或不是我们的 click sid，此时按「订单时间前 24 小时内」的点击记录匹配：
+ * 优先同活动，其次按活动/订单标题识别平台，最后取最近的同渠道有效点击，避免已成交订单因归因字段缺失被丢弃。
+ */
+async function findFallbackClick(ctx, norm, orderMs) {
+  const ts = Number(orderMs) > 0 ? Number(orderMs) : Date.now();
+  const minTs = ts - 24 * 3600000;
+  const maxTs = ts + 5 * 60000;
+  const clicks = await ctx.store.list('click_logs', (c) => c
+    && c.channelKey === 'jutuike' && c.userId && !c.shareOnly
+    && Number(c.createdAt) >= minTs && Number(c.createdAt) <= maxTs);
+  if (!clicks.length) return null;
+  const recent = clicks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  // 优先归因到订单支付/创建时间之前（含 1 分钟容差）的最近一次点击
+  const pick = (list) => list.find((c) => Number(c.createdAt) <= ts + 60000) || list[0] || null;
+  const actId = norm && norm.actId ? `jutuike_${norm.actId}` : '';
+  if (actId) {
+    const byAct = pick(recent.filter((c) => c.activityId === actId || c.productId === actId));
+    if (byAct) return byAct;
+  }
+  const text = `${(norm && norm.actName) || ''} ${(norm && norm.title) || ''}`;
+  const hints = ['美团', '饿了么', '京东', '淘宝', '拼多多', '唯品会', '抖音', '肯德基', '麦当劳', '瑞幸', '星巴克', '高德', '滴滴', '猫眼'];
+  const hint = hints.find((p) => text.includes(p));
+  if (hint) {
+    const byPlatform = pick(recent.filter((c) => String(c.platform || '').includes(hint)));
+    if (byPlatform) return byPlatform;
+  }
+  return pick(recent);
+}
+
+async function resolveDeadLetters(ctx, orderSn, orderId) {
+  try {
+    const dlId = 'dlq_jt_' + crypto.createHash('sha256').update(String(orderSn)).digest('hex').slice(0, 32);
+    const dl = await ctx.store.get('dead_letters', dlId);
+    if (dl && dl.status !== 'resolved') {
+      const ts = Date.now();
+      await ctx.store.update('dead_letters', dlId, {
+        status: 'resolved', resolvedAt: ts, resolvedOrderId: orderId || null,
+        resolution: 'jutuike_order_synced', updatedAt: ts
+      }, { expectedVersion: dl._v });
+    }
+  } catch { /* 死信状态回写失败不影响订单同步 */ }
 }
 
 async function recordDeadLetter(ctx, norm, error) {
@@ -158,43 +889,104 @@ async function recordDeadLetter(ctx, norm, error) {
       });
     }
   });
+  if (/ATTRIBUTION/i.test(String(error || ''))) {
+    try {
+      const ordersSvc = require('../services/orders');
+      const open = await ctx.store.list('alerts', (a) => a.refId === norm.orderSn && a.status === 'open');
+      if (!open.length) {
+        await ordersSvc.createAlert(ctx.store, {
+          level: 'error',
+          title: '订单归因失败：未匹配到点击记录',
+          detail: `订单 ${norm.orderSn} 无法匹配用户点击（sid=${norm.sid || '空'}，活动=${norm.actId || '空'}），已进入待归因队列，请到管理端处理`,
+          refId: norm.orderSn
+        });
+      }
+    } catch (e) { /* 告警写入失败不影响死信记录 */ }
+  }
+  return dlId;
 }
 
 async function createOrderFromUpstream(ctx, norm, click, now) {
   const ordersSvc = require('../services/orders');
-  const { ensureActivityProduct } = require('../services/activityLinks');
-  if (!norm.actId) return { error: 'ACT_ID_MISSING' };
-  const activity = await ctx.store.get('activities', `jutuike_${norm.actId}`) || null;
-  const product = await ensureActivityProduct(ctx.store, activity, {
-    actId: norm.actId,
-    title: norm.title || (activity && activity.title) || norm.actName,
-    actName: norm.actName,
-    priceCents: norm.payPriceCents,
-    commissionCents: norm.commissionCents
-  });
-  if (click.productId && click.productId !== product.id) return { error: 'CLICK_PRODUCT_MISMATCH' };
+  const { ensureActivityProduct, friendlyActivityPlatform } = require('../services/activityLinks');
+  if (!norm.actId && !(click && click.productId)) return { error: 'ACT_ID_MISSING' };
+  const activity = norm.actId ? (await ctx.store.get('activities', `jutuike_${norm.actId}`) || null) : null;
+  // 优先使用点击时指向的商品（电商聚合商品由 click_logs.productId 精确记录）；没有则按活动兜底建商品
+  let product = null;
+  if (click && click.productId) {
+    const clicked = await ctx.store.get('products', click.productId);
+    if (clicked && clicked.status === 'active') {
+      product = clicked;
+    } else if (clicked && activity && activity.status === 'online') {
+      // 活动仍在线但活动商品被历史迁移/同步置为下架：按活动信息恢复上架后再建单，避免已归因订单误进死信
+      product = await ensureActivityProduct(ctx.store, activity, {
+        actId: norm.actId,
+        title: clicked.title || norm.title || activity.title || norm.actName,
+        actName: norm.actName,
+        priceCents: clicked.priceCents || norm.payPriceCents,
+        commissionCents: norm.commissionCents || clicked.cGrossCents
+      });
+    } else if (clicked) {
+      product = clicked;
+    }
+  }
+  if (!product) {
+    product = await ensureActivityProduct(ctx.store, activity, {
+      actId: norm.actId,
+      title: norm.title || (activity && activity.title) || norm.actName,
+      actName: norm.actName,
+      priceCents: norm.payPriceCents,
+      commissionCents: norm.commissionCents
+    });
+  }
+  const orderPlatform = (product && product.platform && !/合作平台|聚推客|上游|原平台/.test(String(product.platform)))
+    ? String(product.platform)
+    : friendlyActivityPlatform(norm.title || norm.actName || (activity && activity.title));
   const buyer = await ctx.store.get('users', click.userId);
   if (!buyer) return { error: 'BUYER_NOT_FOUND' };
   const reqId = 'jtk_' + crypto.createHash('sha256').update(`jutuike:${norm.orderSn}`).digest('hex').slice(0, 32);
   const res = await ordersSvc.placeOrder(ctx, buyer, {
-    productId: product.id, clickToken: click.clickToken, requestId: reqId
-  }, {}, { internal: true });
+    productId: product.id, clickToken: click.clickToken || click.sid || click.id, requestId: reqId
+  }, {}, { internal: true, allowInactiveProduct: !!(click.productId && click.productId === product.id) });
   const fresh = await ctx.store.get('orders', res.orderId);
   if (fresh) {
     const payCents = norm.payPriceCents > 0 ? norm.payPriceCents : (fresh.payAmountCents || 0);
+    // 通过聚推客转链成交的订单（含京东等直连商品兜底转链）实际归属渠道是聚推客，
+    // 这里回写 channelKey，保证后续按 [jutuike, upstreamOrderId] 命中本地订单，且佣金看板来源口径一致
+    const jtkChannel = await ctx.store.get('channels', 'jutuike');
+    const commissionPatch = norm.commissionCents > 0
+      ? { cGrossCents: norm.commissionCents, feeRateBps: 0, otherDeductCents: 0, netCCents: norm.commissionCents }
+      : {};
+    // 不返利场景兜底判定（上游订单活动/标题与点击活动不一致时补标）
+    let rebatePatch = {};
+    if (!fresh.rebateExcluded) {
+      const rebateRules = require('../domain/rebateRules');
+      const clickAct = click && click.activityId ? await ctx.store.get('activities', click.activityId).catch(() => null) : null;
+      const exclusion = rebateRules.detectRebateExclusion({
+        scene: fresh.scene || (activity && activity.scene) || (clickAct && clickAct.scene),
+        title: fresh.productTitle, platform: orderPlatform,
+        clickActivity: clickAct, activityTitle: norm.actName || (activity && activity.title), orderTitle: norm.title
+      });
+      if (exclusion.excluded) {
+        rebatePatch = {
+          rebateExcluded: true, rebateExcludeReason: exclusion.reason, rebateExcludeLabel: exclusion.label,
+          attribution: { ...(fresh.attribution || {}), rebateExcluded: true, rebateExcludeReason: exclusion.reason, rebateExcludeLabel: exclusion.label }
+        };
+      }
+    }
     await ctx.store.update('orders', fresh.id, {
+      ...rebatePatch,
+      channelKey: 'jutuike',
+      channelType: (jtkChannel && jtkChannel.type) || 'aggregator',
       upstreamOrderId: norm.orderSn,
       upstreamStatus: norm.statusText,
       upstreamSyncedAt: now,
       productTitle: String(norm.title || fresh.productTitle || norm.actName || '').slice(0, 160),
-      platform: '合作平台',
+      platform: orderPlatform,
       payAmountCents: payCents,
-      cGrossCents: norm.commissionCents,
-      feeRateBps: 0,
-      otherDeductCents: 0,
-      netCCents: norm.commissionCents,
+      ...commissionPatch,
       savedCents: Math.max(0, (norm.orderPriceCents || payCents) - payCents),
-      timeline: [...(fresh.timeline || []), { status: 'paid', label: '上游订单已同步', at: now, note: `上游单号 ${norm.orderSn}` }],
+      timeline: [...(fresh.timeline || []), { status: 'paid', label: '订单已同步', at: now, note: `订单号 ${norm.orderSn}${click && click.__fallbackAttribution ? '（自动匹配点击归因）' : ''}` }],
       updatedAt: now
     }, { expectedVersion: fresh._v });
   }
@@ -209,13 +1001,21 @@ async function progressOrder(ctx, orderId, norm, now) {
     if (!['refunded', 'reversed'].includes(fresh.status)) {
       await ordersSvc.refundOrder(ctx, {
         orderId: fresh.id, actor: SYSTEM_ACTOR, allowAny: true,
-        reason: `上游订单失效${norm.invalidReason ? '：' + norm.invalidReason : ''}`.slice(0, 200)
+        reason: `订单已失效${norm.invalidReason ? '：' + norm.invalidReason : ''}`.slice(0, 200)
       }, {});
       return { action: 'refunded' };
     }
     return { action: 'noop' };
   }
   if (norm.status === 2 || norm.status === 3) {
+    // 以渠道订单同步返回的实际佣金（jtk_share_fee）作为分润基数回写订单（缺失/为 0 时保留原预估）
+    const actualCommission = Number(norm.commissionCents);
+    if (Number.isFinite(actualCommission) && actualCommission > 0) {
+      await ordersSvc.applyActualCommission(ctx, fresh.id, {
+        cGrossCents: actualCommission, feeRateBps: 0, otherDeductCents: 0, netCCents: actualCommission
+      }, { source: 'jutuike_sync', ref: norm.orderSn, nowMs: now });
+      fresh = await ctx.store.get('orders', fresh.id);
+    }
     if (fresh.status === 'paid') {
       await ordersSvc.confirmReceipt(ctx, null, fresh.id, { verify: true, actor: SYSTEM_ACTOR }, {});
       fresh = await ctx.store.get('orders', fresh.id);
@@ -227,7 +1027,7 @@ async function progressOrder(ctx, orderId, norm, now) {
         // 上游状态=3 已结算，代表平台已收到渠道推广费，方可发放金豆
         const sr = await ordersSvc.settleOrderInternal(ctx, fresh.id, {
           force: true, actor: SYSTEM_ACTOR, nowMs: now, channelReceived: true,
-          channelReceivedCents: norm.commissionCents, channelSettleRef: `jutuike:${norm.orderSn}`
+          channelReceivedCents: fresh.netCCents != null ? fresh.netCCents : norm.commissionCents, channelSettleRef: `jutuike:${norm.orderSn}`
         });
         if (sr && sr.ok) return { action: 'settled' };
         return { action: 'settle_failed', error: (sr && (sr.error || sr.reason)) || 'SETTLE_FAILED' };
@@ -240,18 +1040,25 @@ async function progressOrder(ctx, orderId, norm, now) {
 async function syncOrders(ctx, channel, opts = {}) {
   const apiKey = opts.apiKey || getApiKey(ctx, channel);
   const now = opts.nowMs || Date.now();
-  const maxWindows = Math.max(1, Math.min(24, Number(opts.maxWindows) || 6));
-  const cursorBase = channel.lastOrderCursorMs && channel.lastOrderCursorMs > now - 86400000
-    ? channel.lastOrderCursorMs - 60000
-    : now - 3500000;
-  let cursor = Math.min(cursorBase, now - 60000);
-  if (cursor < now - 3500000) cursor = now - 3500000;
+  const manualStart = Number(opts.rangeStartMs) > 0 ? Number(opts.rangeStartMs) : 0;
+  const manualEnd = Number(opts.rangeEndMs) > 0 ? Math.min(Number(opts.rangeEndMs), now) : 0;
+  const manual = !!(manualStart && manualEnd && manualEnd > manualStart);
+  const maxWindows = Math.max(1, Math.min(manual ? 48 : 24, Number(opts.maxWindows) || (manual ? 48 : 12)));
+  const cursorFloor = manual ? 0 : now - 3500000 * maxWindows;
+  const cursorBase = manual
+    ? manualStart
+    : (channel.lastOrderCursorMs && channel.lastOrderCursorMs > now - 86400000
+      ? channel.lastOrderCursorMs - 60000
+      : now - 3500000 * maxWindows);
+  let cursor = manual ? cursorBase : Math.min(cursorBase, now - 60000);
+  if (!manual && cursor < cursorFloor) cursor = cursorFloor;
+  const endLimit = manual ? manualEnd : now;
   let windows = 0;
   let pagesFetched = 0;
   let fetched = 0;
   const orders = [];
-  while (cursor < now && windows < maxWindows) {
-    const end = Math.min(cursor + 3500000, now);
+  while (cursor < endLimit && windows < maxWindows) {
+    const end = Math.min(cursor + 3500000, endLimit);
     let page = 1;
     let lastPage = 1;
     do {
@@ -269,6 +1076,67 @@ async function syncOrders(ctx, channel, opts = {}) {
     windows += 1;
   }
 
+  // 支付时间回补扫描：聚推客订单为延迟回传，若上游 modified_time 记录的是下单时间/回传间隔较长，
+  // 仅按「更新时间游标」会永久漏单。每次同步额外按支付时间（query_type=1）回扫最近 lookbackHours 小时，
+  // 手动重拉时按指定区间回扫，确保延迟订单与历史遗漏订单都能被拉回并建单。
+  const reconcileErrors = [];
+  const lookbackHours = manual ? 0 : Math.max(0, Number(opts.lookbackHours != null ? opts.lookbackHours : 6));
+  const sweepStart = manual ? manualStart : (lookbackHours > 0 ? Math.max(0, endLimit - lookbackHours * 3600000) : 0);
+  const sweepEnd = manual ? manualEnd : endLimit;
+  let sweepWindows = 0;
+  if (sweepStart && sweepEnd > sweepStart) {
+    const sweepMax = manual ? maxWindows : Math.ceil((sweepEnd - sweepStart) / 3300000) + 1;
+    let sCursor = sweepStart;
+    while (sCursor < sweepEnd && sweepWindows < sweepMax) {
+      const sEnd = Math.min(sCursor + 3300000, sweepEnd);
+      try {
+        let page = 1;
+        let lastPage = 1;
+        do {
+          const res = await jutuike.getOrders({
+            apiKey, startTime: sCursor, endTime: sEnd, queryType: 1,
+            page, pageSize: 100, fetchImpl: opts.fetchImpl, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs
+          });
+          pagesFetched += 1;
+          fetched += res.items.length;
+          for (const o of res.items) orders.push(o);
+          lastPage = res.lastPage;
+          page += 1;
+        } while (page <= lastPage && page <= 10);
+      } catch (e) {
+        reconcileErrors.push(String((e && e.message) || e).slice(0, 120));
+      }
+      sCursor = sEnd;
+      sweepWindows += 1;
+    }
+  }
+
+  // 抖音团购（本地生活）订单：独立接口，最多拉近 2 个窗口，控制请求量
+  const douyinErrors = [];
+  if (opts.includeDouyinLocal !== false) {
+    let dCursor = manual ? cursorBase : Math.min(cursorBase, now - 60000);
+    if (!manual && dCursor < now - 3500000) dCursor = now - 3500000;
+    let dWindows = 0;
+    const dMaxWindows = manual ? maxWindows : Math.min(2, maxWindows);
+    while (dCursor < endLimit && dWindows < dMaxWindows) {
+      const dEnd = Math.min(dCursor + 3500000, endLimit);
+      try {
+        const res = await jutuike.getDouyinLifeOrders({
+          apiKey, startTime: dCursor, endTime: dEnd, queryType: 1, page: 1, pageSize: 20,
+          fetchImpl: opts.fetchImpl, baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs
+        });
+        pagesFetched += 1;
+        fetched += res.items.length;
+        for (const o of res.items) orders.push({ ...o, __douyinLocal: true });
+      } catch (e) {
+        douyinErrors.push(String((e && e.message) || e).slice(0, 120));
+        break;
+      }
+      dCursor = dEnd;
+      dWindows += 1;
+    }
+  }
+
   let matched = 0;
   let unmatched = 0;
   let invalidSkipped = 0;
@@ -276,9 +1144,22 @@ async function syncOrders(ctx, channel, opts = {}) {
   let confirmed = 0;
   let settled = 0;
   let refunded = 0;
+  let autoAttributed = 0;
+  // 合并多窗口（更新时间游标窗口 + 支付时间回补窗口 + 抖音本地生活）结果并按订单号去重，状态优先级取更高者
+  const normalizedOrders = [];
+  const indexBySn = new Map();
   for (const raw of orders) {
-    const norm = normalizeOrder(raw);
+    const norm = raw && raw.__douyinLocal ? normalizeDouyinLocalOrder(raw) : normalizeOrder(raw);
     if (!norm) { invalidSkipped += 1; continue; }
+    const prevIdx = indexBySn.get(norm.orderSn);
+    if (prevIdx === undefined) {
+      indexBySn.set(norm.orderSn, normalizedOrders.length);
+      normalizedOrders.push(norm);
+    } else if (Number(norm.status) > Number(normalizedOrders[prevIdx].status)) {
+      normalizedOrders[prevIdx] = norm;
+    }
+  }
+  for (const norm of normalizedOrders) {
     let local = (await ctx.store.findBy('orders', 'channelOrder', ['jutuike', norm.orderSn]))[0] || null;
     if (!local) {
       if (![1, 2, 3].includes(norm.status)) {
@@ -286,7 +1167,12 @@ async function syncOrders(ctx, channel, opts = {}) {
         if (norm.status === 4) invalidSkipped += 1;
         continue;
       }
-      const click = await findClickBySid(ctx, norm.sid);
+      let click = await findClickBySid(ctx, norm.sid);
+      if ((!click || !click.userId || click.shareOnly) && !norm.__douyinLocal) {
+        const orderMs = jutuike.parseDateTime(norm.payTime || norm.createTime || '') || now;
+        const fb = await findFallbackClick(ctx, norm, orderMs);
+        if (fb && fb.userId && !fb.shareOnly) click = { ...fb, __fallbackAttribution: true };
+      }
       let err = null;
       if (!click || !click.userId || click.shareOnly) {
         err = 'ATTRIBUTION_MISSING';
@@ -294,7 +1180,12 @@ async function syncOrders(ctx, channel, opts = {}) {
         try {
           const res = await createOrderFromUpstream(ctx, norm, click, now);
           if (res.error) err = res.error;
-          else { local = await ctx.store.get('orders', res.orderId); created += 1; }
+          else {
+            local = await ctx.store.get('orders', res.orderId);
+            created += 1;
+            if (click.__fallbackAttribution) autoAttributed += 1;
+            await resolveDeadLetters(ctx, norm.orderSn, res.orderId);
+          }
         } catch (e) {
           err = e.message || 'ORDER_CREATE_FAILED';
         }
@@ -307,6 +1198,7 @@ async function syncOrders(ctx, channel, opts = {}) {
       matched += 1;
     } else {
       matched += 1;
+      await resolveDeadLetters(ctx, norm.orderSn, local.id);
       try {
         const fresh = await ctx.store.get('orders', local.id);
         if (fresh) {
@@ -333,20 +1225,24 @@ async function syncOrders(ctx, channel, opts = {}) {
     }
   }
 
-  if (channel && channel.key) {
+  if (channel && channel.key && !opts.skipCursorUpdate) {
     await ctx.store.transaction(async (tx) => {
       const fresh = await tx.get('channels', channel.key);
       if (fresh) await tx.update('channels', channel.key, { lastOrderCursorMs: cursor, updatedAt: Date.now() }, { expectedVersion: fresh._v });
     });
   }
 
-  return { windows, pagesFetched, fetched, matched, unmatched, invalidSkipped, created, confirmed, settled, refunded, cursor };
+  return {
+    windows, pagesFetched, fetched, matched, unmatched, invalidSkipped, created, confirmed, settled, refunded,
+    autoAttributed, sweepWindows, reconcileErrors, cursor, douyinErrors
+  };
 }
 
 async function syncAll(ctx, channel, opts = {}) {
   const errors = [];
   let activities = null;
   let orders = null;
+  let ecommerce = null;
   try {
     activities = await syncActivities(ctx, channel, opts);
   } catch (e) {
@@ -357,7 +1253,29 @@ async function syncAll(ctx, channel, opts = {}) {
   } catch (e) {
     errors.push(`订单同步失败：${e.message}`);
   }
-  return { ok: errors.length === 0, activities, orders, errors, syncedAt: Date.now() };
+  if (opts.includeEcommerce) {
+    try {
+      ecommerce = await syncEcommerce(ctx, channel, opts);
+      if (ecommerce.errors && ecommerce.errors.length) errors.push(...ecommerce.errors.slice(0, 3));
+    } catch (e) {
+      errors.push(`电商商品同步失败：${e.message}`);
+    }
+  }
+  // 抖音电商 + 抖音团购（权限未开通时仅记录提示，不影响聚推客其它业务同步结果）
+  let douyin = null;
+  if (opts.includeDouyin) {
+    try {
+      douyin = await syncDouyin(ctx, channel, opts);
+    } catch (e) {
+      douyin = { ok: false, errors: [`抖音同步失败：${e.message}`], upserted: 0 };
+    }
+  }
+  return { ok: errors.length === 0, activities, orders, ecommerce, douyin, errors, syncedAt: Date.now() };
 }
 
-module.exports = { mapScene, syncActivities, syncOrders, syncAll, normalizeOrder, findClickBySid };
+module.exports = {
+  mapScene, syncActivities, syncOrders, syncEcommerce, syncDouyinEcommerce, syncDouyinLocal, syncDouyin, syncAll,
+  normalizeOrder, normalizeDouyinLocalOrder, normalizeEcommerceProduct, normalizeDouyinEcProduct, normalizeDouyinLocalProduct,
+  findClickBySid, getPubId, ecProductId, replaceSourceProducts, listActiveSceneProducts,
+  createOrderFromUpstream, progressOrder, recordDeadLetter, getApiKey
+};
