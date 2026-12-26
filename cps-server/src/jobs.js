@@ -767,8 +767,8 @@ async function jobRefreshProductStats(ctx) {
   return withLock(ctx, 'job:refresh_product_stats', 180000, async () => {
     const doc = await ctx.store.get('configs', 'admin_product_stats').catch(() => null);
     const age = doc ? Date.now() - Number(doc.updatedAt || 0) : Infinity;
-    // 3 次百万级全表分桶（约 60 秒）不必每次启动/每 10 分钟重算：30 分钟内的统计直接复用
-    if (doc && age < 25 * 60 * 1000) return { skipped: true, reason: 'fresh', updatedAt: doc.updatedAt };
+    // 3 次百万级索引分桶开销较大：24 小时内的统计直接复用，避免定时任务把数据库 IO 打满
+    if (doc && age < 24 * 60 * 60 * 1000) return { skipped: true, reason: 'fresh', updatedAt: doc.updatedAt };
     const catalogSvc = require('./services/catalog');
     return catalogSvc.refreshAdminProductStats(ctx);
   });

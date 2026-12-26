@@ -11,15 +11,17 @@ function money(n) {
   return v.toFixed(v % 1 === 0 ? 0 : 1);
 }
 
-// 首页每个分组首屏展示数量：首屏给足 12 个（2 列 × 6 行），用户进来就有得挑；
-// 继续下滑/触底时逐批追加，同时保留「查看全部」进入分组页看完整列表，避免单次 setData 超 1MB。
-const HOME_PREVIEW = 12;
-const HOME_LOAD_STEP = 12;
-const HOME_MAX_PREVIEW = 60;
-// 大牌推荐：一个品牌一个窗口，按大品牌到小品牌（同层级佣金优先）排序，首页默认展示 12 个（4 列 × 3 行）
-const HOME_BRAND_PREVIEW = 12;
-const HOME_BRAND_LOAD_STEP = 8;
-const HOME_BRAND_MAX = 28;
+// 首页每个分组首屏只展示 6 个（2 列 × 3 行），其余点击分组右侧「展开」查看，避免首屏被单个类别占满；
+// 展开后每个分组最多展示 24 个，看更多可进入分组页看完整列表，避免单次 setData 超 1MB。
+const HOME_PREVIEW = 6;
+const HOME_EXPAND_LIMIT = 24;
+const HOME_MAX_PREVIEW = 24;
+// 首页分组「换一批」每批跨度 6 个（与首屏 2×3 展示数量一致）：小品类也能轮换出下一批，点一次即可看到新商品
+const HOME_ROTATE_BATCH = 6;
+// 大牌推荐：一个品牌一个窗口（3 列 × 2 行 = 6 个），展开后最多 24 个
+const HOME_BRAND_PREVIEW = 6;
+const HOME_BRAND_ROTATE_BATCH = 6;
+const HOME_BRAND_MAX = 24;
 // 首页分组轮换（换一批）持久化：同一自然日内每次重新打开首页自动换到下一批人气美食，
 // 用户也可随时点分组右上角「换一批」立即看到新商品，不再固定只展示同样的 12 个
 const HOME_ROTATE_KEY = 'cps_home_rotate_v1';
@@ -67,7 +69,8 @@ Page({
     stateText: '未开通推客',
     scenes: [],
     groups: [],
-    homeExpand: 1,
+    // 各分组是否展开（按分组 key 记录：food / fun / trip / brand …），默认全部收起只展示 6 个
+    expandedCats: {},
     platforms: [],
     platform: '',
     loading: true,
@@ -147,7 +150,7 @@ Page({
     if (this._lastHomeShowAt && nowShow - this._lastHomeShowAt > 10 * 60 * 1000 && this._rotate) {
       this._rotate.food = (Number(this._rotate.food) || 0) + 1;
       this.saveHomeRotate();
-      this.setData({ homeExpand: 1 });
+      this.setData({ expandedCats: {} });
     }
     this._lastHomeShowAt = nowShow;
     // 启动时正在按 IP 识别城市：首页先显示「定位中」，绝不先渲染南京或旧城市
@@ -262,7 +265,7 @@ Page({
       patch.groups = [];
       patch.platforms = [];
       patch.platform = '';
-      patch.homeExpand = 1;
+      patch.expandedCats = {};
       patch.city = locNow.shortLabel || locNow.label || locNow.city;
       patch.cityName = locNow.city;
       patch.cityPrecise = !!locNow.precise;
@@ -408,12 +411,7 @@ Page({
   },
   noop() {},
   onReachBottom() {
-    // 首页分组内逐批追加更多当地商品，不用先跳到分组页；追加到底后继续由底部推荐流补位
-    const groups = this.data.groups || [];
-    const hasMoreGroups = groups.some(g => g && g.canExpand);
-    if (hasMoreGroups) {
-      this.setData({ homeExpand: (Number(this.data.homeExpand) || 1) + 1 }, () => this.applyFeed());
-    }
+    // 首页各分组默认只展示 6 个，其余由用户点分组右侧「展开」查看；触底只让下方「猜你喜欢」继续加载
     const c = this.selectComponent('#ecReco');
     if (c && c.loadMore) c.loadMore();
   },
@@ -444,7 +442,17 @@ Page({
     this._rotate = this._rotate || {};
     this._rotate[cat] = ((Number(this._rotate[cat]) || 0) + 1) % batchCount;
     this.saveHomeRotate();
-    this.setData({ homeExpand: 1 }, () => this.applyFeed());
+    const nextExpanded = Object.assign({}, this.data.expandedCats || {});
+    nextExpanded[cat] = false;
+    this.setData({ expandedCats: nextExpanded }, () => this.applyFeed());
+  },
+  /** 点分组右侧「展开 / 收起」：只展开当前分组，其余分组保持首屏 6 个 */
+  toggleGroupExpand(e) {
+    const cat = String((e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.cat) || '');
+    if (!cat) return;
+    const next = Object.assign({}, this.data.expandedCats || {});
+    next[cat] = !next[cat];
+    this.setData({ expandedCats: next }, () => this.applyFeed());
   },
   /**
    * 首页商品分组：
@@ -465,9 +473,7 @@ Page({
       return;
     }
     this._feedCity = (curLoc && curLoc.city) || this._feedCity || '';
-    const expand = Math.max(1, Number(this.data.homeExpand) || 1);
-    const previewLimit = Math.min(HOME_MAX_PREVIEW, HOME_PREVIEW + (expand - 1) * HOME_LOAD_STEP);
-    const brandLimit = Math.min(HOME_BRAND_MAX, HOME_BRAND_PREVIEW + (expand - 1) * HOME_BRAND_LOAD_STEP);
+    const expandedMap = this.data.expandedCats || {};
     const cats = catalog.homeCategories();
     const platforms = catalog.homePlatforms();
     // 首页固定展示本地生活（不切换平台）：按默认顺序取有本地生活内容的平台（美团优先），
@@ -490,17 +496,21 @@ Page({
         // 大牌推荐：只推荐本地生活商品，一个品牌一个窗口，高佣金大牌排前面
         const wins = catalog.homeBrands(platform);
         if (!wins.length) return null;
-        const wBatches = Math.max(1, Math.min(24, Math.floor(wins.length / HOME_BRAND_PREVIEW)));
+        const wExpanded = !!expandedMap[c.key];
+        const wBatches = Math.max(1, Math.min(24, Math.floor(wins.length / HOME_BRAND_ROTATE_BATCH)));
         const wRot = ((Number(rotMap.brand) || 0) % wBatches + wBatches) % wBatches;
-        const wStart = wRot * HOME_BRAND_PREVIEW;
-        const top = wins.slice(wStart, wStart + brandLimit);
-        const wHasMore = wStart + top.length < wins.length;
+        const wStart = wRot * HOME_BRAND_ROTATE_BATCH;
+        const wAvailable = Math.max(0, wins.length - wStart);
+        const wLimit = wExpanded ? HOME_BRAND_MAX : HOME_BRAND_PREVIEW;
+        const top = wins.slice(wStart, wStart + wLimit);
+        const wHasMore = wAvailable > top.length;
         return {
           key: c.key, name: c.name, platform, brandMode: true,
           brands: top,
           total: wins.length,
+          expanded: wExpanded,
+          expandable: wAvailable > HOME_BRAND_PREVIEW,
           hasMore: wHasMore,
-          canExpand: wHasMore && top.length < HOME_BRAND_MAX,
           batchCount: wBatches, rotate: wRot + 1,
           best: 1e6 + (Number(top[0].bestBeans) || 0), idx
         };
@@ -510,18 +520,23 @@ Page({
       // 各类别按本地销量高优先，销量相同再按用户点击习惯排序
       const ranked = reco.rank(raw, hist, { seed: this._localSeed || 1 });
       const best = ranked.length ? reco.interestScore(ranked[0], hist) : 0;
-      // 分组轮换：按每批 12 个切分，点「换一批」/重新打开首页时自动切到下一批，避免固定只展示同样的商品
-      const batches = Math.max(1, Math.min(24, Math.floor(ranked.length / HOME_PREVIEW)));
+      // 分组轮换：按每批 12 个切分，点「换一批」/重新打开首页时自动切到下一批，避免固定只展示同样的商品；
+      // 首屏每个分组固定只展示 6 个（2 列 × 3 行），其余由用户点击分组右侧「展开」查看
+      const batches = Math.max(1, Math.min(24, Math.floor(ranked.length / HOME_ROTATE_BATCH)));
       const rot = ((Number(rotMap[c.key]) || 0) % batches + batches) % batches;
-      const start = rot * HOME_PREVIEW;
-      const shown = ranked.slice(start, start + previewLimit);
-      const hasMore = start + shown.length < ranked.length;
+      const start = rot * HOME_ROTATE_BATCH;
+      const available = Math.max(0, ranked.length - start);
+      const expanded = !!expandedMap[c.key];
+      const limit = expanded ? Math.min(HOME_MAX_PREVIEW, HOME_EXPAND_LIMIT) : HOME_PREVIEW;
+      const shown = ranked.slice(start, start + limit);
+      const hasMore = available > shown.length;
       return {
         key: c.key, name: c.name, platform,
         items: shown.map(p => cardView(p, hideDist)),
         total: ranked.length,
+        expanded,
+        expandable: available > HOME_PREVIEW,
         hasMore,
-        canExpand: hasMore && shown.length < HOME_MAX_PREVIEW,
         batchCount: batches, rotate: rot + 1,
         best, idx
       };
@@ -556,7 +571,7 @@ Page({
     if (this._rotate) {
       this._rotate.food = (Number(this._rotate.food) || 0) + 1;
       this.saveHomeRotate();
-      this.setData({ homeExpand: 1 });
+      this.setData({ expandedCats: {} });
     }
     this.refresh(true).then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); });
   },

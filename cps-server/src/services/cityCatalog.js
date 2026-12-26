@@ -529,13 +529,20 @@ async function syncCityCatalog(ctx, city, opts = {}) {
     }
   }
   console.log(`[cityCatalog] ${city.name} synced feeds=${okFeeds}/${feeds.length} pages=${pages} fetched=${fetched} upserted=${upserted} offlineInvalid=${offlineInvalid} errors=${errors.length} elapsed=${Date.now() - startedAt}ms`);
-  let count = 0;
-  try {
-    const q = await ctx.store.query('products', { where: { city: city.name, status: 'active' }, limit: 1, offset: 0, forceIndex: 'idx_products_status_city_sort' });
-    count = Number(q.total) || 0;
-  } catch (e) { count = 0; }
   const now = Date.now();
   const prev = await ctx.store.get('city_catalogs', city.name).catch(() => null);
+  // 只做存在性检查（走城市索引 LIMIT 1 且不排序），不做 COUNT(*)：
+  // 城市+状态排序索引下 COUNT 或 ORDER BY id 会扫描全城数万行并 filesort（实测 80 秒以上）
+  let count = 0;
+  try {
+    const q = await ctx.store.query('products', {
+      where: { city: city.name, status: 'active' },
+      fields: ['id'], limit: 1, offset: 0, skipCount: true, noOrder: true,
+      forceIndex: 'idx_products_status_city_sort', maxExecutionMs: 1500
+    });
+    const has = !!(q && Array.isArray(q.items) && q.items.length);
+    if (has) count = Number(prev && prev.count) || Math.max(1, Number(upserted) || 0);
+  } catch (e) { count = Number(prev && prev.count) || 0; }
   // 至少 70% 供给成功才认为本轮全量同步完成，避免被限流时把残缺目录标记为已完成
   const complete = okFeeds > 0 && okFeeds >= Math.ceil(feeds.length * 0.7);
   const record = {

@@ -68,7 +68,7 @@
       <view class="home-group" wx:for="{{[1,2]}}" wx:key="*this">
         <view class="sk-line sk-title"></view>
         <view class="home-grid">
-          <view class="hg-card sk-card" wx:for="{{[1,2,3,4]}}" wx:for-item="n" wx:key="*this">
+          <view class="hg-card sk-card" wx:for="{{[1,2,3,4,5,6]}}" wx:for-item="n" wx:key="*this">
             <view class="sk-pic"></view>
             <view class="sk-info">
               <view class="sk-line"></view>
@@ -88,7 +88,7 @@
           </view>
           <view class="hgh-r">
             <text class="hgh-refresh" wx:if="{{grp.batchCount > 1}}" data-cat="{{grp.key}}" catchtap="rotateGroup">换一批</text>
-            <text class="hgh-more" wx:if="{{grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" catchtap="tapGroupMore">{{grp.brandMode ? '查看更多 ›' : '查看全部 ›'}}</text>
+            <text class="hgh-more" wx:if="{{grp.expandable}}" data-cat="{{grp.key}}" catchtap="toggleGroupExpand">{{grp.expanded ? '收起' : '展开 ›'}}</text>
           </view>
         </view>
         <!-- 大牌推荐：一个品牌一个合集窗口，点进去只展示该品牌全国连锁通用券 -->
@@ -126,6 +126,8 @@
             </view>
           </view>
         </view>
+        <!-- 展开后还有更多：点这里进入分组页看完整列表 -->
+        <view class="group-more" wx:if="{{grp.expanded && grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" bindtap="tapGroupMore">查看全部 {{grp.total}} 个 ›</view>
       </view>
       <view class="load-progress home-load-more" wx:if="{{loadingMore}}">
         <view class="lp-track"><view class="lp-fill"></view></view>

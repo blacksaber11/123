@@ -35,7 +35,7 @@ const NATIONAL_SCENES = ['ec', 'express', 'software', 'ride', 'travel', 'movie']
 const NATIONAL_SCENE_SET = new Set(NATIONAL_SCENES);
 const LOCAL_SCENE_SET = new Set(LOCAL_SCENES);
 // 小程序本地缓存目录版本：商品视图结构/口径变化时递增，客户端会重新全量同步
-const SYNC_CATALOG_VERSION = 10;
+const SYNC_CATALOG_VERSION = 11;
 
 function backgroundTask(promise) {
   try { Promise.resolve(promise).catch(() => {}); } catch (e) { /* 后台同步异常不影响本次响应 */ }
@@ -58,7 +58,8 @@ async function warmCityCatalog(ctx, city, opts = {}) {
   // 用户选择城市后按需走轻量快同步：先落库榜单+高频品类，再后台补齐完整目录
   const task = cityCatalog.ensureCitySynced(ctx, city.name, { fast: true });
   if (!hasData) {
-    const waitMs = opts.waitMs === undefined ? 2200 : Math.max(0, Number(opts.waitMs) || 0);
+    // 无同城数据时不再长等待：先返回周边/全国兜底（约 0.6 秒内），客户端按 citySyncing 自动增量补齐当地商品
+    const waitMs = opts.waitMs === undefined ? 600 : Math.max(0, Number(opts.waitMs) || 0);
     if (waitMs > 0) {
       // 等首批当地商品落库而不是等整城同步完成；快同步边拉边分批落库，通常 1~2 秒即可看到当地商品
       const waitP = cityCatalog.waitForFirstCityProducts(ctx, city.name, waitMs);
@@ -625,6 +626,12 @@ function rankLocalRecommendProducts(items, scene) {
   return rows.map(x => x.p);
 }
 
+/** 识别 MySQL MAX_EXECUTION_TIME 硬超时错误：检索类查询超时后按空结果降级，绝不拖垮整个接口 */
+function isQueryTimeoutError(e) {
+  const code = e && (e.code || e.errno);
+  return code === 'ER_QUERY_TIMEOUT' || code === 3024 || /max_execution_time|execution was interrupted/i.test(String((e && e.message) || ''));
+}
+
 async function listProductsPublic(ctx, user, query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(200, Math.max(1, Number(query.pageSize) || 20));
@@ -632,6 +639,8 @@ async function listProductsPublic(ctx, user, query = {}) {
   const orderBy = (sort === 'price_asc' || sort === 'price_desc') ? 'priceCents' : (sort === 'beans' ? 'netCCents' : 'sortWeight');
   const orderDir = sort === 'price_asc' ? 'asc' : (sort === 'price_desc' ? 'desc' : 'desc');
   const keyword = String(query.keyword || '').trim().slice(0, 60);
+  // 关键词查询硬超时上限：任何关键词 SQL 都不允许无限扫描百万级表（粘贴查返利可传更小值）
+  const keywordMaxMs = Math.max(300, Math.min(6000, Number(query.maxExecutionMs) || 2500));
   // 类京东/淘宝搜索解析：分词、别名/拼音纠错、同义词扩展、召回 token 分组（词间 AND、词内 OR）
   const parsedSearch = keyword ? parseSearchQuery(keyword) : null;
   const liveKeyword = parsedSearch && parsedSearch.changed && parsedSearch.corrected ? parsedSearch.corrected : keyword;
@@ -717,6 +726,7 @@ async function listProductsPublic(ctx, user, query = {}) {
       if (!noChannelIn && policy.onlyConnectedPlatforms !== false && !channelKey) spec.in = { channelKey: sellable, ...(extraIn || {}) };
       else if (extraIn) spec.in = extraIn;
       if (policy.allowNoCouponProducts === false) spec.range = { couponCents: { gt: 0 } };
+      if (keyword) spec.maxExecutionMs = keywordMaxMs;
       if (keyword && keyword.length >= 2 && (sort === 'relevance' || sort === 'default')) {
         if (excludeTaobao && (policy.onlyConnectedPlatforms !== false || channelKey)) {
           // 小程序公开搜索（排除淘宝）：候选集只含可售渠道的十余万行，走城市/场景/渠道索引范围扫描 + LIKE 过滤
@@ -732,9 +742,18 @@ async function listProductsPublic(ctx, user, query = {}) {
           else if (hasChannelIn) spec.forceIndex = 'idx_products_kw_scene_channel';
           else if (w.scene) spec.forceIndex = 'idx_products_status_scene_sort';
         } else {
-          // 关键词检索走全文相关度排序：MySQL 沿全文索引按相关度扫描，凑够 LIMIT 即提前结束；
-          // 此时不能强制排序索引，否则会退化成扫描整段索引并 filesort（大关键词从数秒降到百毫秒级）
-          spec.fulltextOrder = true;
+          // 全局/粘贴查返利检索：不做 MATCH + ORDER BY MATCH 全表排序（百万级实测 120~320 秒），
+          // 改为索引范围扫描 + LIKE，并由 MAX_EXECUTION_TIME 在数据库侧硬超时（≤2.5 秒）兜底
+          spec.likeSearch = true;
+          spec.limit = Math.min(1200, candidateLimit * 2);
+          const w = spec.where;
+          const hasChannelIn = !!(spec.in && Array.isArray(spec.in.channelKey) && spec.in.channelKey.length);
+          if (w.catalogScope === 'nearby' && w.nearbyGrid) spec.forceIndex = 'idx_products_status_scope_grid_dist';
+          else if (w.city) spec.forceIndex = 'idx_products_kw_city';
+          else if (w.channelKey) spec.forceIndex = 'idx_products_status_channel_sort';
+          else if (hasChannelIn) spec.forceIndex = 'idx_products_kw_scene_channel';
+          else if (w.platform) spec.forceIndex = 'idx_products_status_platform_sort';
+          else if (w.scene) spec.forceIndex = 'idx_products_status_scene_sort';
         }
         return spec;
       }
@@ -928,6 +947,7 @@ async function listProductsPublic(ctx, user, query = {}) {
       return items;
     };
     let res;
+    try {
     if (!cityName || (where.scene && NATIONAL_SCENE_SET.has(where.scene))) {
       res = await ctx.store.query('products', baseSpec({}));
     } else if (where.scene) {
@@ -946,17 +966,20 @@ async function listProductsPublic(ctx, user, query = {}) {
           s.orderDir = orderDirection;
           return s;
         };
-        const cityLimit = quickSearch ? Math.max(180, pageSize * 20) : Math.max(1500, Math.min(2000, pageSize * 10));
+        // 候选池只需覆盖头部权重商品做内存相关度排序：过大 LIMIT 会一次回表读取上千条大 JSON 文档（低配盘上单次十余秒）
+        const cityLimit = quickSearch ? Math.max(160, pageSize * 12) : Math.max(400, Math.min(600, pageSize * 8));
         const cityCandidateSpec = makeCandidateSpec(
           citySpec({ scene: where.scene }), cityLimit,
           'idx_products_status_city_scope_scene_sort', 'sortWeight', 'desc'
         );
+        cityCandidateSpec.maxExecutionMs = 2500;
         if (nearby) {
-          const nearLimit = quickSearch ? Math.max(100, pageSize * 12) : Math.max(500, Math.min(800, pageSize * 8));
+          const nearLimit = quickSearch ? Math.max(80, pageSize * 10) : Math.max(200, Math.min(320, pageSize * 6));
           const nearCandidateSpec = makeCandidateSpec(
             nearbySpec({ scene: where.scene }), nearLimit,
             'idx_products_status_scope_grid_dist', 'distanceKm', 'asc'
           );
+          nearCandidateSpec.maxExecutionMs = 2500;
           const [nRes, cRes] = await Promise.all([
             ctx.store.query('products', nearCandidateSpec),
             ctx.store.query('products', cityCandidateSpec)
@@ -980,7 +1003,31 @@ async function listProductsPublic(ctx, user, query = {}) {
       }
     } else {
       // 未指定场景：附近网格 + 当前城市全部本地品类（外卖/到店/酒店/门票/闪购）合并去重，全国场景单独取，统一排序分页
+      const keywordCityFast = !!keyword && !!cityName;
       const localPromise = (async () => {
+        if (keywordCityFast) {
+          // 同城全场景关键词：SQL 侧按城市顺序做 LIKE 排序会扫全城并 filesort（百万级库实测单次 10~180 秒），
+          // 改为按城市+场景权重索引各取头部候选，在内存做相关度排序
+          const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc => {
+            const spec = citySpec({ scene: sc }, 240);
+            delete spec.search; delete spec.likeSearch; delete spec.fulltextOrder;
+            spec.forceIndex = 'idx_products_status_city_scope_scene_sort';
+            spec.maxExecutionMs = 2500;
+            return ctx.store.query('products', spec).then(r => (r && r.items) || []).catch(() => []);
+          }));
+          const cityItems = [];
+          for (const l of lists) for (const p of l) cityItems.push(p);
+          if (!nearby) return { items: cityItems, total: cityItems.length };
+          const nLists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc => {
+            const spec = nearbySpec({ scene: sc }, 150);
+            delete spec.search; delete spec.likeSearch; delete spec.fulltextOrder;
+            spec.maxExecutionMs = 2500;
+            return ctx.store.query('products', spec).then(r => (r && r.items) || []).catch(() => []);
+          }));
+          const nearItems = [];
+          for (const l of nLists) for (const p of l) nearItems.push(p);
+          return { items: dedupLocal([{ items: nearItems }, { items: cityItems }]), total: cityItems.length };
+        }
         if (!nearby) {
           const items = await fetchAllCityScenes();
           return { items, total: items.length };
@@ -995,10 +1042,14 @@ async function listProductsPublic(ctx, user, query = {}) {
       })();
       const [localRes, natRes] = await Promise.all([
         localPromise,
-        // 门店名搜索只展示本地门店相关结果，不混入全国电商套餐噪音
-        storeLikeKeyword ? Promise.resolve({ items: [], total: 0 }) : queryNationalScenes((sc, ck) => baseSpec(ck ? { scene: sc, channelKey: ck } : { scene: sc }, undefined, true))
+        // 门店名搜索/同城关键词只聚焦本地结果，不混入全国电商全文检索（百万行级扫描且与本地场景无关）
+        (storeLikeKeyword || keywordCityFast) ? Promise.resolve({ items: [], total: 0 }) : queryNationalScenes((sc, ck) => baseSpec(ck ? { scene: sc, channelKey: ck } : { scene: sc }, undefined, true))
       ]);
       res = mergeSorted(localRes, natRes);
+    }
+    } catch (e) {
+      if (!isQueryTimeoutError(e)) throw e;
+      res = { items: [], total: 0 };
     }
     const config = await getCommissionConfig(ctx.store);
     const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
@@ -1229,11 +1280,13 @@ async function listProductsPublic(ctx, user, query = {}) {
 // 避免把全量商品（数千条、十几 MB）在冷启动时整包下发导致打开缓慢。
 // 轻量目录各场景下发给小程序的配额：提升本地生活/酒店/门票供给量，同时控制单次全量同步体积（小程序本地缓存总上限 10MB）
 // 轻量目录配额：控制单次全量同步体积与服务端内存占用（客户端首屏每页仅展示 20 个，翻页/搜索按需再取）
-const SYNC_LIGHT_QUOTA = { ec: 320, groupbuy: 1200, waimai: 760, instant: 450, hotel: 650, ticket: 500, movie: 60, ride: 60, express: 40, software: 40, travel: 60 };
+// 轻量目录配额按移动端首屏承载控制（完整包约 2~3MB → gzip 后更小）：900 团购覆盖各品类足够挑选，其它本地场景也保持充裕
+const SYNC_LIGHT_QUOTA = { ec: 160, groupbuy: 900, waimai: 520, instant: 320, hotel: 420, ticket: 320, movie: 40, ride: 40, express: 20, software: 20, travel: 40 };
 // 本地各场景取样上限：必须按场景分别查询，避免 (status,city,scope,scene,sortWeight) 索引首段被团购占满；
 // 轻量模式进一步降低取样量，避免高并发同步时把大量商品对象常驻内存导致服务卡死
 const SYNC_LOCAL_SCENE_LIMITS = { groupbuy: 2600, waimai: 2100, hotel: 1100, ticket: 1000, instant: 800 };
-const SYNC_LIGHT_LOCAL_LIMITS = { groupbuy: 1900, waimai: 1300, hotel: 800, ticket: 750, instant: 600 };
+// 轻量目录取样上限贴近各场景配额（多取的部分会被 capLightProducts 丢弃），减少每次缓存重建回表读取的大 JSON 数量
+const SYNC_LIGHT_LOCAL_LIMITS = { groupbuy: 1000, waimai: 620, hotel: 480, ticket: 380, instant: 360 };
 // 渐进加载：首屏 bootstrap 只取少量商品（约 150 个）快速返回先让用户看到内容，完整城市目录随后静默补齐
 const SYNC_BOOTSTRAP_LOCAL_LIMITS = { groupbuy: 64, waimai: 48, hotel: 32, ticket: 32, instant: 28 };
 const SYNC_BOOTSTRAP_QUOTA = { ec: 36, groupbuy: 60, waimai: 44, instant: 28, hotel: 32, ticket: 32, movie: 8, ride: 8, express: 4, software: 4, travel: 8 };
@@ -1433,6 +1486,10 @@ function capLightProducts(list, quotaMap) {
   }
   nearbyFirst.sort((a, b) => distOf(a) - distOf(b));
   const ordered = nearbyFirst.concat(others);
+  // 非首屏骨架的配额同样做品类均衡：先让单品类不超过该场景配额的 70%，避免“到餐”把 36% 的“到综（休闲玩乐）”挤掉，
+  // 首页「休闲玩乐」等频道在 bootstrap / 轻量目录里也有足够商品
+  const catBalanced = quotaMap === SYNC_BOOTSTRAP_QUOTA || quotaMap === SYNC_LIGHT_QUOTA;
+  const catCounts = {};
   // 第一轮：本地生活全国可用大牌，每个品牌跨场景合计最多保留 4 个，保证首页大牌推荐品牌齐全且点进去有商品
   for (const p of ordered) {
     const scene = String(p.scene || '');
@@ -1453,6 +1510,22 @@ function capLightProducts(list, quotaMap) {
   }
   // 第二轮：按场景/平台限额补齐其余商品（rest 仍保持附近商品在前）
   const got = new Set(out.map(p => p.id));
+  if (catBalanced) {
+    for (const p of rest) {
+      if (!p || got.has(p.id)) continue;
+      const scene = String(p.scene || '');
+      const key = scene + '|' + String(p.platform || '');
+      const quota = Number(quotas[scene]) || SYNC_LIGHT_DEFAULT_QUOTA;
+      if ((counts[key] || 0) >= quota) continue;
+      const ck = key + '|' + String(p.category || '');
+      const cap = Math.max(4, Math.ceil(quota * 0.7));
+      if ((catCounts[ck] || 0) >= cap) continue;
+      counts[key] = (counts[key] || 0) + 1;
+      catCounts[ck] = (catCounts[ck] || 0) + 1;
+      got.add(p.id);
+      out.push(p);
+    }
+  }
   for (const p of rest) {
     if (!p || got.has(p.id)) continue;
     const scene = String(p.scene || '');
@@ -1612,13 +1685,16 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       cityWarm = { count: 0, dataOk: true, syncing: false };
       if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: 0 });
     } else {
-      cityWarm = await warmCityCatalog(ctx, city, bootstrap ? { waitMs: 700 } : undefined);
-      // 附近首屏不再阻塞完整目录：最多等 1.2 秒，避免带坐标切换城市时全量同步被附近同步拖到 6 秒以上
-      if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: bootstrap ? 0 : 1200 });
+      cityWarm = await warmCityCatalog(ctx, city, bootstrap ? { waitMs: 300 } : undefined);
+      // 附近首屏不再阻塞完整目录：最多等 0.6 秒，避免带坐标切换城市时全量同步被附近同步拖慢
+      if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: bootstrap ? 0 : 600 });
     }
   }
   const cityDataOk = !!(cityWarm && cityWarm.dataOk);
+  const cityHasData = !!(cityWarm && Number(cityWarm.count) > 0);
   const citySyncingNow = !!(city && (cityCatalog.isCitySyncing(city.name) || !cityDataOk));
+  // 只有“完全无本地数据、正在首轮快同步”时才用秒级短缓存挡风暴；已有目录的城市后台刷新期间照常使用分钟级缓存，避免每次请求都重查全城
+  const cityColdSyncing = citySyncingNow && !cityHasData;
   const policy = await getProductPolicy(ctx.store);
   const channels = await cachedChannels(ctx);
   const sellable = sellableChannelKeys(channels);
@@ -1715,7 +1791,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   // 多级缓存：L1 进程内 TtlCache（下方） + L2 Redis 共享缓存（跨 worker / 跨请求复用同城目录快照）
   const l2Cache = getSharedCache(ctx && ctx.config && ctx.config.redisUrl);
   const rawL2Key = `cps:sync:raw:v2:${rawKey}`;
-  const rawL2TtlSec = bootstrap ? 90 : 60;
+  const rawL2TtlSec = bootstrap ? 120 : 180;
   const natL2Key = `cps:sync:nat:v2:${natKey}`;
   const fetchNational = async () => {
     // 全国场景分开取、电商按可售渠道分别取（强制走 scene+channelKey 索引），避免单渠道海量商品挤占其他场景或触发 filesort
@@ -1744,11 +1820,19 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       // 导致酒店/景点/外卖/闪购在同步目录里数量骤减
       const fetchCityScenes = async () => {
         const limits = localSceneLimits;
-        const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc =>
+        const tasks = Array.from(LOCAL_SCENE_SET).map(sc =>
           ctx.store.query('products', baseSpec(
             { city: queryCityName, catalogScope: 'city', scene: sc }, undefined, limits[sc] || (bootstrap ? 40 : (light ? 160 : 400))
           )).then(r => (r && r.items) || []).catch(() => [])
-        ));
+        );
+        // 团购「到综」（KTV/足疗/游戏/美发等休闲玩乐）按权重排序通常排在到餐之后，头部取样容易全是餐饮：
+        // 轻量/首屏目录额外按分类取一批到综，保证首页「休闲玩乐」首屏即有内容
+        if (light || bootstrap) {
+          tasks.push(ctx.store.query('products', baseSpec(
+            { city: queryCityName, catalogScope: 'city', scene: 'groupbuy', category: '到综' }, undefined, bootstrap ? 24 : 120
+          )).then(r => (r && r.items) || []).catch(() => []));
+        }
+        const lists = await Promise.all(tasks);
         const out = [];
         for (const l of lists) for (const p of l) out.push(p);
         return out;
@@ -1756,10 +1840,15 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       // 附近网格同样按场景分别取样（每场景取最近商品）：避免团购占满单次 LIMIT，保证外卖/本地生活/酒店/闪购都有附近商品
       const fetchNearbyScenes = async () => {
         const limits = localSceneLimits;
-        const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc =>
+        const tasks = Array.from(LOCAL_SCENE_SET).map(sc =>
           ctx.store.query('products', nearbySpec({ scene: sc }, limits[sc] || (bootstrap ? 40 : (light ? 200 : 500))))
             .then(r => (r && r.items) || []).catch(() => [])
-        ));
+        );
+        if (light || bootstrap) {
+          tasks.push(ctx.store.query('products', nearbySpec({ scene: 'groupbuy', category: '到综' }, bootstrap ? 16 : 60))
+            .then(r => (r && r.items) || []).catch(() => []));
+        }
+        const lists = await Promise.all(tasks);
         const out = [];
         for (const l of lists) for (const p of l) out.push(p);
         return out;
@@ -1823,15 +1912,17 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   };
   const loadRawData = () => {
     // 城市目录仍在分批落库时做短缓存（约 1~2.5 秒）：既能挡住高频重试重复大查询，也不会挡住后续批次
-    const rawTtl = citySyncingNow ? (bootstrap ? 900 : 2500) : (bootstrap ? 30000 : 180000);
-    const rawStale = citySyncingNow ? 0 : (bootstrap ? 60000 : 360000);
+    // 首轮快同步（无本地数据）时用 3.5~6 秒短缓存挡风暴；已有目录的城市缓存 1.5~5 分钟并支持 stale-while-revalidate，
+    // 同步完成后会主动清缓存，所以不必让每个用户请求都重算全城商品视图
+    const rawTtl = cityColdSyncing ? (bootstrap ? 3500 : 6000) : (bootstrap ? 90000 : 300000);
+    const rawStale = cityColdSyncing ? 0 : (bootstrap ? 120000 : 300000);
     const loadL2AndCompute = async () => {
-      if (!citySyncingNow && l2Cache) {
+      if (!cityColdSyncing && l2Cache) {
         const cached = await l2Cache.getJson(rawL2Key).catch(() => null);
         if (cached && cached.local) return cached;
       }
       const val = await computeRawData();
-      if (!citySyncingNow && l2Cache && val && (val.hasNearby || !nearby)) {
+      if (!cityColdSyncing && l2Cache && val && (val.hasNearby || !nearby)) {
         l2Cache.setJson(rawL2Key, val, rawL2TtlSec).catch(() => {});
       }
       return val;
@@ -1842,7 +1933,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     if (!syncRawInflight.has(rawKey)) {
       const p = loadL2AndCompute().then((val) => {
         // 附近网格尚未落库时只缓存 1 秒，避免首次定位后的空附近快照挡住客户端 6 秒后的自动重试
-        if (val.hasNearby) syncRawCache.set(rawKey, val, citySyncingNow ? 400 : 180000, citySyncingNow ? 0 : 360000);
+        if (val.hasNearby) syncRawCache.set(rawKey, val, cityColdSyncing ? 400 : 120000, cityColdSyncing ? 0 : 180000);
         else syncRawCache.set(rawKey, val, 1000, 0);
         return val;
       }).finally(() => { syncRawInflight.delete(rawKey); });
@@ -1860,8 +1951,10 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     return val;
   };
   const buildSyncResult = async () => {
-  const directTaoPromise = (fullMode && !bootstrap)
-    ? getDirectTaobaoShowcase(ctx, sellable, light ? 520 : 1200).catch(() => [])
+  // 小程序轻量目录不带淘宝直连精选（微信内需复制淘口令、转化路径长，且会额外增加约 500KB 下载量）；
+  // 仅后台完整目录/管理端全量请求保留
+  const directTaoPromise = (fullMode && !bootstrap && !light)
+    ? getDirectTaobaoShowcase(ctx, sellable, 1200).catch(() => [])
     : Promise.resolve([]);
   const [rawData, natItems, directTaoItems] = await Promise.all([
     loadRawData(),
@@ -1905,10 +1998,12 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       if (queryCityName) staleSpecs.push({ where: { city: queryCityName, catalogScope: 'city' } });
       staleSpecs.push({ where: { catalogScope: 'city' }, in: { scene: NATIONAL_SCENES } });
       if (nearby) staleSpecs.push({ where: { catalogScope: 'nearby', nearbyGrid: nearby.gridKey } });
+      // 必须强制走 updated_at 索引并按时间倒序取最近变更：否则会全表扫描 200 万行（实测长达 20 分钟）
       const staleLists = await Promise.all(staleSpecs.map(({ where, in: inFields }) => ctx.store.query('products', {
         where, in: inFields, range: { updatedAt: { gte: since } },
-        limit: 5000, offset: 0, skipCount: true
-      })));
+        orderBy: 'updatedAt', orderDir: 'desc', forceIndex: 'idx_products_updated',
+        limit: 1200, offset: 0, skipCount: true, maxExecutionMs: 2500
+      }).catch(() => ({ items: [] }))));
       removedIds = staleLists.flatMap(r => r.items || [])
         .filter(p => p.status !== 'active' || p.synthetic || isHiddenProduct(p) || PUBLIC_BLOCKED_CHANNELS.has(p.channelKey)
           || (sellable.length && !sellable.includes(p.channelKey)))
@@ -1934,8 +2029,8 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const guestCacheable = fullMode && !user && light && (!nearby || nearby.ready !== false);
   if (guestCacheable) {
     const guestKey = `catalog:sync:guest:v${SYNC_CATALOG_VERSION}:${bootstrap ? 'b' : 'l'}:${cityName}:${nearby ? `${nearby.gridKey}:${nearby.ready === true ? 1 : 0}` : 'city'}:${policyFingerprint(policy)}:${sellableTag}:cc${clientConfigTag}`;
-    const guestTtl = citySyncingNow ? (bootstrap ? 1200 : 3000) : (bootstrap ? 15000 : 25000);
-    const guestStale = citySyncingNow ? 0 : (bootstrap ? 20000 : 40000);
+    const guestTtl = cityColdSyncing ? (bootstrap ? 3500 : 6000) : (bootstrap ? 45000 : 90000);
+    const guestStale = cityColdSyncing ? 0 : (bootstrap ? 90000 : 180000);
     return syncGuestCache.getOrSet(guestKey, guestTtl, buildSyncResult, { staleMs: guestStale });
   }
   return buildSyncResult();
@@ -2913,10 +3008,11 @@ async function expandPasteShortLink(ctx, text) {
 
 /** 关键词搜索无结果时，用前几个分词/前 4 个字做兜底匹配（粘贴分享文案常带无关词和空格） */
 async function searchPublicByKeyword(ctx, user, opts) {
-  const base = await listProductsPublic(ctx, user, opts);
+  const base = await listProductsPublic(ctx, user, opts).catch((e) => (isQueryTimeoutError(e) ? { items: [], total: 0 } : Promise.reject(e)));
   if ((base.items || []).length) return base;
   const kw = String(opts.keyword || '').trim();
   if (!kw) return base;
+  // 粘贴分享文案常带无关词和空格：最多回退探测 2 次，且每次带硬超时，避免一次查返利触发 4~5 次百万级扫描
   const probes = [];
   const add = (s) => {
     const t = String(s || '').trim();
@@ -2926,8 +3022,11 @@ async function searchPublicByKeyword(ctx, user, opts) {
   };
   kw.split(/\s+/).forEach(add);
   add(kw.replace(/\s+/g, ''));
-  for (const p of probes.slice(0, 4)) {
-    const r = await listProductsPublic(ctx, user, { ...opts, keyword: p });
+  const maxMs = Math.min(1500, Number(opts.maxExecutionMs) || 1500);
+  const probeCap = Math.max(0, Math.min(2, opts.probeLimit === undefined ? 2 : Number(opts.probeLimit) || 0));
+  for (const p of probes.slice(0, probeCap)) {
+    const r = await listProductsPublic(ctx, user, { ...opts, keyword: p, maxExecutionMs: maxMs })
+      .catch((e) => (isQueryTimeoutError(e) ? { items: [], total: 0 } : { items: [], total: 0 }));
     if ((r.items || []).length) return r;
   }
   return base;
@@ -3155,21 +3254,22 @@ async function lookupPaste(ctx, user, input) {
     // 未精确命中该商品时，才按分享文案里的商品标题找相似商品，避免把无关商品混进精确结果
     if (!matches.length && !exactMatches.length && keyword) {
       let res = { items: [] };
+      const LOOKUP_MAX_MS = 1400;
       if (platformKey === 'taobao') {
         // 淘宝商品由聚合通道导入，按标题关键词在淘宝商品中匹配；关键词搜索仅用于用户主动粘贴的文案/链接识别
         res = keyword
-          ? await listProductsPublic(ctx, user, { keyword, platform: '淘宝', channelKey: 'jutuike', pageSize: maxResults })
+          ? await listProductsPublic(ctx, user, { keyword, platform: '淘宝', channelKey: 'jutuike', pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS }).catch(() => ({ items: [] }))
           : { items: [] };
       } else if (platformKey === 'jd' || platformKey === 'meituan' || platformKey === 'pdd') {
         // 按平台族检索（同时覆盖直连商品与聚合渠道导入商品）
         const platformName = platformKey === 'jd' ? '京东' : (platformKey === 'meituan' ? '美团' : '拼多多');
         res = keyword
-          ? await searchPublicByKeyword(ctx, user, { keyword, platform: platformName, pageSize: maxResults })
-          : await listProductsPublic(ctx, user, { platform: platformName, pageSize: maxResults });
+          ? await searchPublicByKeyword(ctx, user, { keyword, platform: platformName, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS })
+          : await listProductsPublic(ctx, user, { platform: platformName, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS }).catch(() => ({ items: [] }));
       } else {
         res = keyword
-          ? await searchPublicByKeyword(ctx, user, { keyword, channelKey: platformKey, pageSize: maxResults })
-          : await listProductsPublic(ctx, user, { channelKey: platformKey, pageSize: maxResults });
+          ? await searchPublicByKeyword(ctx, user, { keyword, channelKey: platformKey, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS })
+          : await listProductsPublic(ctx, user, { channelKey: platformKey, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS }).catch(() => ({ items: [] }));
       }
       const seen = new Set(matches.map(m => m.id));
       for (const it of res.items) if (!seen.has(it.id)) { matches.push(it); seen.add(it.id); }
@@ -3187,13 +3287,14 @@ async function lookupPaste(ctx, user, input) {
           const ukw = cleanPasteKeyword(unionTitle) || unionTitle.slice(0, 50);
           if (ukw) {
             let res = { items: [] };
+            const UNION_MAX_MS = 1200;
             if (platformKey === 'taobao') {
-              res = await listProductsPublic(ctx, user, { keyword: ukw, platform: '淘宝', channelKey: 'jutuike', pageSize: maxResults });
+              res = await listProductsPublic(ctx, user, { keyword: ukw, platform: '淘宝', channelKey: 'jutuike', pageSize: maxResults, maxExecutionMs: UNION_MAX_MS }).catch(() => ({ items: [] }));
             } else if (platformKey === 'jd' || platformKey === 'meituan' || platformKey === 'pdd') {
               const platformName = platformKey === 'jd' ? '京东' : (platformKey === 'meituan' ? '美团' : '拼多多');
-              res = await searchPublicByKeyword(ctx, user, { keyword: ukw, platform: platformName, pageSize: maxResults });
+              res = await searchPublicByKeyword(ctx, user, { keyword: ukw, platform: platformName, pageSize: maxResults, maxExecutionMs: UNION_MAX_MS });
             } else {
-              res = await searchPublicByKeyword(ctx, user, { keyword: ukw, channelKey: platformKey, pageSize: maxResults });
+              res = await searchPublicByKeyword(ctx, user, { keyword: ukw, channelKey: platformKey, pageSize: maxResults, maxExecutionMs: UNION_MAX_MS });
             }
             const seen = new Set(matches.map(m => m.id));
             for (const it of (res.items || [])) if (!seen.has(it.id)) { matches.push(it); seen.add(it.id); }
@@ -3229,7 +3330,7 @@ async function lookupPaste(ctx, user, input) {
           const jSync = require('../integrations/jutuikeSync');
           const found = await jtk.searchEcommerceGoods({
             pubId, sid: String(jcfg.sid || 'suanli'), keyword: matchKeyword, source: 'taobao', pageSize: 20,
-            fetchImpl: ctx.fetchImpl, timeoutMs: ctx.channelTimeoutMs
+            fetchImpl: ctx.fetchImpl, timeoutMs: Math.min(2500, Math.max(800, Number(ctx.channelTimeoutMs) || 2500))
           });
           const now = Date.now();
           const docs = [];
@@ -3332,7 +3433,31 @@ async function lookupPaste(ctx, user, input) {
         : '当前暂无已接入可售平台，无法查券'
     };
   }
-  const result = await searchPublicByKeyword(ctx, user, { keyword, pageSize: maxResults });
+  // 纯关键词查返利：按已接入渠道并行做小范围索引扫描（每路 ≤1.2 秒硬超时），
+  // 避免单条全局全文/全表扫描把查返利拖到 30 秒以上（Nginx 504）
+  const kwChannels = Array.from(new Set([
+    ...sellableChannelKeys(channels),
+    'meituan', 'jd', 'haojingke', 'jutuike'
+  ])).filter(Boolean);
+  const kwResults = await Promise.all(kwChannels.map((ck) =>
+    listProductsPublic(ctx, user, { keyword, channelKey: ck, pageSize: maxResults, maxExecutionMs: 900, skipLiveSearch: true, excludeTaobao: true })
+      .catch(() => ({ items: [] }))
+  ));
+  const mergedKw = [];
+  const kwSeen = new Set();
+  for (const r of kwResults) {
+    for (const it of (r.items || [])) {
+      if (!it || kwSeen.has(it.id)) continue;
+      kwSeen.add(it.id);
+      mergedKw.push(it);
+      if (mergedKw.length >= maxResults) break;
+    }
+    if (mergedKw.length >= maxResults) break;
+  }
+  let result = { items: mergedKw };
+  if (!mergedKw.length) {
+    result = await searchPublicByKeyword(ctx, user, { keyword, pageSize: maxResults, maxExecutionMs: 900, probeLimit: 1 }).catch(() => ({ items: [] }));
+  }
   const items = result.items || [];
   return {
     ...base,
@@ -3414,7 +3539,8 @@ function normalizeMirrorFields(input) {
 }
 
 const PRODUCT_STATS_KEY = 'admin_product_stats';
-const PRODUCT_STATS_TTL = 30 * 60 * 1000;
+// 百万级商品分桶统计一次要扫全表：改为 24 小时后台刷新一次，绝不让统计任务高频占用数据库
+const PRODUCT_STATS_TTL = 24 * 60 * 60 * 1000;
 let productStatsInflight = null;
 let productStatsKickAt = 0;
 
@@ -3425,10 +3551,10 @@ async function computeProductStats(ctx) {
     for (const g of (agg && agg.groups) || []) m[g.key || 'unknown'] = g.count;
     return m;
   };
-  // 串行执行，避免并发全表扫描互相拖慢
-  const chAgg = await ctx.store.aggregate('products', { groupBy: 'channelKey' });
-  const stAgg = await ctx.store.aggregate('products', { groupBy: 'status' });
-  const scAgg = await ctx.store.aggregate('products', { groupBy: 'scene' });
+  // 串行执行 + 强制走对应覆盖索引，避免并发全表扫描互相拖慢（无索引会退化成扫 200 万行文档，单次 5 分钟）
+  const chAgg = await ctx.store.aggregate('products', { groupBy: 'channelKey', forceIndex: 'idx_products_status_channel_sort', maxExecutionMs: 20000 });
+  const stAgg = await ctx.store.aggregate('products', { groupBy: 'status', forceIndex: 'idx_products_status_sort', maxExecutionMs: 20000 });
+  const scAgg = await ctx.store.aggregate('products', { groupBy: 'scene', forceIndex: 'idx_products_status_scene_sort', maxExecutionMs: 20000 });
   return {
     total: (chAgg && chAgg.count) || 0,
     byChannel: toMap(chAgg),

@@ -1465,25 +1465,28 @@ async function doLoad(force) {
     ]);
     if (!isCurrentLoad(scopeKey, generation)) return state;
     let home = null;
+    const pendingHome = homeReq.then((v) => {
+      home = v;
+      if (isCurrentLoad(scopeKey, generation)) applyHomeOnce(v);
+      return v;
+    });
     if (firstRes.type === 'home') {
       home = firstRes.v;
       applyHomeOnce(home);
-      if (bootReq) applyBootOnce(await bootReq);
+      // bootstrap 后台应用，不阻塞首页首屏
+      if (bootReq) bootReq.then((b) => { if (isCurrentLoad(scopeKey, generation)) applyBootOnce(b); }).catch(() => {});
     } else {
       applyBootOnce(firstRes.v);
-      home = await homeReq;
-      applyHomeOnce(home);
+      pendingHome.catch(() => {});
     }
-    const syncRes = await syncReq;
-    if (!isCurrentLoad(scopeKey, generation)) return state;
+    const applySync = async (syncRes, nearOnlyRes) => {
+    if (!isCurrentLoad(scopeKey, generation)) return;
     const skippedSync = !syncRes && bootFresh;
     if (!home && !syncRes && !skippedSync) throw new Error((syncErr && syncErr.message) || (homeErr && homeErr.message) || '网络异常');
     if (!syncRes && home && !skippedSync) {
       state.syncFailed = true;
       state.syncError = (syncErr && syncErr.message) || '目录同步失败';
     }
-    const nearOnlyRes = nearOnlyReq ? await nearOnlyReq : null;
-    if (!isCurrentLoad(scopeKey, generation)) return state;
     const nearItems = filterCityProducts(((nearOnlyRes && nearOnlyRes.items) || []).map(p => normalizeProduct(p)).filter(Boolean), loc);
 
     if (syncRes) {
@@ -1617,6 +1620,37 @@ async function doLoad(force) {
     state.notice = state.notice || NOTICE_DEFAULT;
     state.offline = false;
     state.offlineReason = '';
+    state.loaded = true;
+    state.updatedAt = Date.now();
+    notifyUpdate();
+    };
+    // 已有可展示商品（本地缓存 / 首页兜底 / bootstrap）时立即结束阻塞返回页面；
+    // 完整目录/增量/附近同步在后台继续应用，打开功能页不再等整城目录下载数秒
+    if (state.products.length > 0) {
+      state.loading = false;
+      state.loadingText = '';
+      state.loaded = true;
+      notifyUpdate();
+      (async () => {
+        if (firstRes.type !== 'home') { try { await pendingHome; } catch (e) { /* 首页兜底失败不影响目录同步 */ } }
+        const syncRes = await syncReq.catch(() => null);
+        if (!isCurrentLoad(scopeKey, generation)) return;
+        const nearOnlyRes = nearOnlyReq ? await nearOnlyReq.catch(() => null) : null;
+        if (!isCurrentLoad(scopeKey, generation)) return;
+        await applySync(syncRes, nearOnlyRes);
+        state.loaded = true;
+        state.updatedAt = Date.now();
+        notifyUpdate();
+      })().catch(() => {});
+      return state;
+    }
+    // 没有任何可展示内容（极端网络失败兜底）：同步等待首页与主目录
+    home = await pendingHome.catch(() => null);
+    const syncRes = await syncReq;
+    if (!isCurrentLoad(scopeKey, generation)) return state;
+    const nearOnlyRes = nearOnlyReq ? await nearOnlyReq : null;
+    if (!isCurrentLoad(scopeKey, generation)) return state;
+    await applySync(syncRes, nearOnlyRes);
     state.loaded = true;
     state.updatedAt = Date.now();
     notifyUpdate();

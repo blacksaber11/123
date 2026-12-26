@@ -62,7 +62,10 @@ function normSpec(spec = {}) {
   const noOrder = spec.noOrder === true;
   const likeSearch = spec.likeSearch === true;
   const fulltextOrder = spec.fulltextOrder === true && !likeSearch && !!search && search.keyword.length >= 2;
-  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset, skipCount: spec.skipCount === true, fields, forceIndex, noIdOrder, noOrder, likeSearch, fulltextOrder };
+  // 单条查询执行上限（毫秒）：通过 MySQL 优化器提示 MAX_EXECUTION_TIME 在服务端硬超时中止，
+  // 避免百万级表上的大范围扫描/排序把连接池与磁盘 IO 拖垮，进而拖慢其它接口
+  const maxExecutionMs = Math.max(0, Math.min(60000, Number(spec.maxExecutionMs) || 0));
+  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset, skipCount: spec.skipCount === true, fields, forceIndex, noIdOrder, noOrder, likeSearch, fulltextOrder, maxExecutionMs };
 }
 
 function matchesJs(doc, spec) {
@@ -323,6 +326,8 @@ function buildMysqlAggregate(table, rawSpec) {
   const sumFields = (rawSpec.sumFields || []).map(f => assertField(f));
   const groupBy = rawSpec.groupBy ? assertField(rawSpec.groupBy) : null;
   const where = buildWhere(table, spec);
+  const fromSql = `${table}${spec.forceIndex ? ` FORCE INDEX (\`${spec.forceIndex}\`)` : ''}`;
+  const hint = spec.maxExecutionMs > 0 ? ` /*+ MAX_EXECUTION_TIME(${spec.maxExecutionMs}) */` : '';
   const sumSelects = sumFields.map((f, i) => `SUM(${fieldExpr(table, f, true)}) AS s${i}`).join(', ');
   if (groupBy) {
     const rawLimit = Number(rawSpec.limit) || 0;
@@ -330,10 +335,10 @@ function buildMysqlAggregate(table, rawSpec) {
     const orderBy = sumFields.length ? `s0` : 'c';
     const limitSql = limit ? ` ORDER BY ${orderBy} DESC LIMIT ?` : '';
     const gExpr = fieldExpr(table, groupBy);
-    const sql = `SELECT ${gExpr} AS g, COUNT(*) AS c${sumSelects ? ', ' + sumSelects : ''} FROM ${table}${where.sql} GROUP BY ${gExpr}${limitSql}`;
+    const sql = `SELECT${hint} ${gExpr} AS g, COUNT(*) AS c${sumSelects ? ', ' + sumSelects : ''} FROM ${fromSql}${where.sql} GROUP BY ${gExpr}${limitSql}`;
     return { sql, params: limit ? [...where.params, limit] : where.params, sumFields, groupBy };
   }
-  const sql = `SELECT COUNT(*) AS c${sumSelects ? ', ' + sumSelects : ''} FROM ${table}${where.sql}`;
+  const sql = `SELECT${hint} COUNT(*) AS c${sumSelects ? ', ' + sumSelects : ''} FROM ${fromSql}${where.sql}`;
   return { sql, params: where.params, sumFields, groupBy: null };
 }
 
@@ -368,6 +373,7 @@ function buildMysqlQuery(table, rawSpec) {
   // 可选强制索引：低配 MySQL 优化器在「按排序索引倒序扫描」与「按渠道等值索引范围」间可能误判，
   // 导致为找少量聚推客/京东商品扫完数十万淘宝行；调用方明确知道选择性索引时可强制指定
   const fromSql = `${table}${spec.forceIndex ? ` FORCE INDEX (\`${spec.forceIndex}\`)` : ''}`;
+  const hint = spec.maxExecutionMs > 0 ? ` /*+ MAX_EXECUTION_TIME(${spec.maxExecutionMs}) */` : '';
   let orderSql = '';
   const orderParams = [];
   if (spec.noOrder) {
@@ -400,8 +406,8 @@ function buildMysqlQuery(table, rawSpec) {
   if (spec.fields && spec.fields.length) {
     const cols = spec.fields.map((f, i) => `${fieldExpr(table, f)} AS f${i}`).join(', ');
     return {
-      countSql: spec.skipCount ? null : `SELECT COUNT(*) AS c FROM ${fromSql}${where.sql}`,
-      dataSql: `SELECT id, ${cols} FROM ${fromSql}${where.sql}${orderSql} LIMIT ? OFFSET ?`,
+      countSql: spec.skipCount ? null : `SELECT${hint} COUNT(*) AS c FROM ${fromSql}${where.sql}`,
+      dataSql: `SELECT${hint} id, ${cols} FROM ${fromSql}${where.sql}${orderSql} LIMIT ? OFFSET ?`,
       countParams: spec.skipCount ? [] : where.params.slice(),
       dataParams: [...where.params, ...orderParams, spec.limit, spec.offset],
       limit: spec.limit,
@@ -411,8 +417,8 @@ function buildMysqlQuery(table, rawSpec) {
     };
   }
   return {
-    countSql: spec.skipCount ? null : `SELECT COUNT(*) AS c FROM ${fromSql}${where.sql}`,
-    dataSql: `SELECT doc FROM ${fromSql}${where.sql}${orderSql} LIMIT ? OFFSET ?`,
+    countSql: spec.skipCount ? null : `SELECT${hint} COUNT(*) AS c FROM ${fromSql}${where.sql}`,
+    dataSql: `SELECT${hint} doc FROM ${fromSql}${where.sql}${orderSql} LIMIT ? OFFSET ?`,
     countParams: spec.skipCount ? [] : where.params.slice(),
     dataParams: [...where.params, ...orderParams, spec.limit, spec.offset],
     limit: spec.limit,
