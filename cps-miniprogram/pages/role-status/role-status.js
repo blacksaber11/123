@@ -1,4 +1,5 @@
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 
 function money(cents) {
   return (Number(cents || 0) / 100).toFixed(2).replace(/\.00$/, '');
@@ -37,7 +38,7 @@ Page({
     contactMissing: false,
     savingContact: false
   },
-  onLoad() { this.load(); },
+  onLoad() { share.init(this); this.load(); },
   onShow() { if (this._loaded) this.load(); },
   onPullDownRefresh() { this.load().then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); }); },
   async load() {
@@ -190,5 +191,7 @@ Page({
   copyPay() {
     if (!this.data.paymentInfo) return;
     wx.setClipboardData({ data: this.data.paymentInfo });
-  }
+  },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 身份与收益' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 身份与收益' }); }
 });

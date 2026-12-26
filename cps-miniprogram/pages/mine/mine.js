@@ -1,4 +1,6 @@
 const API = require('../../utils/api');
+const location = require('../../utils/location');
+const share = require('../../utils/share');
 
 const pageCache = require('../../utils/pageCache');
 const nav = require('../../utils/nav');
@@ -24,7 +26,7 @@ Page({
     avatarUrl: '',
     displayName: '微信用户',
     statePill: '未开通推客',
-    cityLabel: '南京市',
+    cityLabel: '定位中…',
     realNameText: '未实名',
     earnedYuan: '0.00',
     savedYuan: '0.00',
@@ -38,23 +40,39 @@ Page({
     acting: false
   },
   onLoad() {
+    share.init(this);
     // 先用上次快照秒开页面，再后台刷新最新收益/订单数据，避免进入“我的”先闪一屏空白或未登录态
     const cached = pageCache.get(mineKey());
     if (cached) {
       this._hasView = true;
       this.setData(Object.assign({}, cached, { loading: false, acting: false }));
     } else if (API.token) {
-      this.setData({ loading: false, loggedIn: true });
+      // 冷启动已恢复本地用户资料时先渲染头部，避免进入“我的”长时间空白
+      const u = API.user || {};
+      this.setData({
+        loading: false, loggedIn: true,
+        displayName: u.phone || u.nickname || '微信用户',
+        avatarUrl: u.avatar || '',
+        roleLabel: u.roleLabel || '普通用户',
+        realNameText: u.realNameVerified ? '已实名' : '未实名'
+      });
     }
   },
-  onShow() { this.refresh(); },
+  onShow() {
+    if (typeof this.getTabBar === 'function' && this.getTabBar()) this.getTabBar().setData({ active: 'mine' });
+    this.refresh();
+  },
   async refresh() {
-    let city = '南京市';
+    const app = getApp();
+    if (app && app.globalData && app.globalData.ipPending && app.globalData.ipReady) {
+      try { await app.globalData.ipReady; } catch (e) { /* 忽略 */ }
+    }
+    let city = ((location.current() || location.cached() || {}).city) || '';
     try {
       const saved = wx.getStorageSync('cps_mp_city_v1');
-      if (saved) city = String(saved).split(' · ')[0];
+      if (saved && !city) city = String(saved).split(' · ')[0];
     } catch (e) { /* 忽略 */ }
-    this.setData({ cityLabel: city });
+    this.setData({ cityLabel: city || '定位中…' });
     if (!API.token) {
       this.setData({ loading: false, loggedIn: false });
       return;
@@ -62,9 +80,15 @@ Page({
     if (!this._hasView) this.setData({ loading: true });
     try {
       await API.ensureLogin();
-      const ov = await API.overview();
+      // 总览与推客数据并行请求，减少串行等待；任一失败不阻塞另一项渲染
+      let ovErr = null;
+      const [ov, povRaw] = await Promise.all([
+        API.overview().catch((e) => { ovErr = e; return null; }),
+        API.promoterOverview().catch(() => null)
+      ]);
+      if (!ov) throw ovErr || new Error('加载失败');
       const emp = API.isEmployee() || !!(ov && ov.isEmployee);
-      const pov = emp ? {} : await API.promoterOverview().catch(() => ({}));
+      const pov = emp ? {} : (povRaw || {});
       const user = (ov && ov.user) || API.user || {};
       const stats = (ov && ov.stats) || {};
       const beans = (ov && ov.beans) || {};
@@ -162,6 +186,9 @@ Page({
     if (c && c.loadMore) c.loadMore();
   },
   onShareAppMessage() {
-    return { title: '算利聚合 · 领券省钱 · 自购返现', path: API.sharePath('/pages/index/index') };
+    return share.friend(this, { title: '算利聚合 · 领券省钱 · 自购返现', path: '/pages/index/index' });
+  },
+  onShareTimeline() {
+    return share.timeline(this, { title: '算利聚合 · 领券省钱 · 自购返现' });
   }
 });

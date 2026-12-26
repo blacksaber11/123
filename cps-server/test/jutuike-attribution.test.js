@@ -113,3 +113,45 @@ test('无 sid 的美团霸王餐订单按同活动最近点击归因，多用户
   assert.equal(res2.unmatched, 1, JSON.stringify(res2));
   assert.equal((await ctx.store.findBy('orders', 'channelOrder', ['jutuike', 'BWC-TEST-0002'])).length, 0);
 });
+
+test('无 sid 订单带活动ID但该活动无点击时不得跨活动兜底，30分钟内多用户点击判为待归因', async (t) => {
+  const { app, base } = await createTestApp(t);
+  const ctx = app.ctx;
+  const u1 = await loginUser(base, 'jtk_attr_act_only');
+  const u2 = await loginUser(base, 'jtk_attr_act_two');
+
+  const orderMs = Date.now() - 15 * 60000;
+  await insertClick(ctx, 'sclkother00000000000001', u1.id, 'jutuike_138', orderMs - 5 * 60000);
+
+  // 场景一：订单明确是活动 999，但 999 没有任何点击（只有活动 138 有点击）→ 必须进入待归因，不能借用 138 的点击
+  const orderOther = {
+    order_sn: 'BWC-TEST-0003', act_id: 999, act_name: '美团霸王餐活动', sid: '', brand_id: 1,
+    order_title: '霸王餐跨活动订单', status: 3, pay_price: '19.90', order_price: '19.90',
+    jtk_share_fee: '0.50', create_time: bjTime(orderMs), pay_time: bjTime(orderMs), modified_time: bjTime(orderMs)
+  };
+  const r1 = await jutuikeSync.syncOrders(ctx, { ...(await ctx.store.get('channels', 'jutuike')), key: 'jutuike' }, {
+    apiKey: 'test-key', fetchImpl: mockJutuikeOrder('test-key', orderOther),
+    rangeStartMs: orderMs - 60000, rangeEndMs: orderMs + 60000,
+    skipCursorUpdate: true, includeDouyinLocal: false, sweepPayTime: false
+  });
+  assert.equal(r1.created, 0, JSON.stringify(r1));
+  assert.equal(r1.unmatched, 1, JSON.stringify(r1));
+  assert.equal((await ctx.store.findBy('orders', 'channelOrder', ['jutuike', 'BWC-TEST-0003'])).length, 0);
+
+  // 场景二：同一活动 30 分钟内两个不同用户先后点击（相隔 20 分钟），归属不明确 → 待归因
+  const order2Ms = Date.now() - 10 * 60000;
+  await insertClick(ctx, 'sclkfar000000000000001', u1.id, 'jutuike_138', order2Ms - 25 * 60000);
+  await insertClick(ctx, 'sclknear00000000000001', u2.id, 'jutuike_138', order2Ms - 5 * 60000);
+  const order2 = {
+    ...orderOther, order_sn: 'BWC-TEST-0004', act_id: 138,
+    create_time: bjTime(order2Ms), pay_time: bjTime(order2Ms), modified_time: bjTime(order2Ms)
+  };
+  const r2 = await jutuikeSync.syncOrders(ctx, { ...(await ctx.store.get('channels', 'jutuike')), key: 'jutuike' }, {
+    apiKey: 'test-key', fetchImpl: mockJutuikeOrder('test-key', order2),
+    rangeStartMs: order2Ms - 60000, rangeEndMs: order2Ms + 60000,
+    skipCursorUpdate: true, includeDouyinLocal: false, sweepPayTime: false
+  });
+  assert.equal(r2.created, 0, JSON.stringify(r2));
+  assert.equal(r2.unmatched, 1, JSON.stringify(r2));
+  assert.equal((await ctx.store.findBy('orders', 'channelOrder', ['jutuike', 'BWC-TEST-0004'])).length, 0);
+});

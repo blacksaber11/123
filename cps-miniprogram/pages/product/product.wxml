@@ -37,10 +37,11 @@
           <text class="price"><text style="font-size:22rpx;font-weight:700">¥</text>{{priceText}}</text>
           <text class="price-ori" wx:if="{{origPriceText !== priceText}}">¥{{origPriceText}}</text>
           <text class="pd-coupon-chip" wx:if="{{p.scene === 'ec' && p.couponAmountText}}">券 ¥{{p.couponAmountText}}</text>
+          <text class="pd-coupon-chip" wx:if="{{finalPriceText}}">预计到手 ¥{{finalPriceText}}</text>
         </view>
         <text class="badge orange">{{selectedPlatform}}</text>
       </view>
-      <view class="pd-ref-note" wx:if="{{p.scene === 'groupbuy' || p.scene === 'waimai' || p.scene === 'instant'}}">页面价格为参考价，以实际下单为准；若已有优惠券，价格会更低；金豆按实际付款金额计算。</view>
+      <view class="pd-ref-note" wx:if="{{p.scene === 'groupbuy' || p.scene === 'waimai' || p.scene === 'instant'}}">预计到手价=售价-预计返现金豆；页面价格为参考价，美团 App 可能有会员价/神券，实际价格与优惠以美团下单页为准；金豆按实际付款金额计算。</view>
       <view class="tip orange" wx:if="{{noRebateNote}}">
         <icon name="info" color="brand" size="{{26}}" /><text>{{noRebateNote}}</text>
       </view>
@@ -105,7 +106,7 @@
         </view>
         <view class="tip">
           <icon name="info" color="blue" size="{{26}}" />
-          <text>套餐内具体菜品 / 服务明细由美团商家提供，美团联盟接口暂不返回明细清单，请以美团商品页展示为准。</text>
+          <text>套餐内具体菜品 / 服务明细以美团商品页展示为准。</text>
         </view>
       </block>
 

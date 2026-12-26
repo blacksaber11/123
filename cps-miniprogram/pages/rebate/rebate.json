@@ -1,4 +1,6 @@
 {
   "navigationBarTitleText": "查返利",
-  "usingComponents": {}
+  "usingComponents": {
+    "ec-reco": "/components/ec-reco/ec-reco"
+  }
 }

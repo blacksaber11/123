@@ -1,9 +1,11 @@
 const catalog = require('../../utils/catalog');
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 const config = require('../../config');
 const pageCache = require('../../utils/pageCache');
 const nav = require('../../utils/nav');
 const rebateRules = require('../../utils/rebateRules');
+const directJump = require('../../utils/directJump');
 
 // 大牌在线点单品牌（价格可能与平台页面不同，点单前需提示用户先比价）
 function isBrandOrderActivity(a) {
@@ -48,10 +50,13 @@ Page({
     showBrandSheet: false
   },
   onLoad(query) {
+    share.init(this, query);
     this._id = String((query && query.id) || '');
     this._ct = String((query && query.ct) || '');
     this._autoGo = !!(query && String(query.go) === '1');
     this.setData({ id: this._id, shareCt: this._ct });
+    // 尽早预取入口，保证用户点击“立即领券下单”时可在点击事件内直接跳转目标小程序
+    if (this._id) this.prefetchLink();
     // 先用上次活动快照秒开，再后台刷新最新活动状态，避免跳转后先看到空白加载
     const cached = pageCache.get('activity:' + this._id);
     if (cached) {
@@ -74,6 +79,14 @@ Page({
       return;
     }
     const sceneName = a.scene ? (catalog.scene(a.scene).name || '优惠活动') : '优惠活动';
+    const formatTime = (value) => {
+      if (!value) return '';
+      const d = new Date(Number(value) || value);
+      if (Number.isNaN(d.getTime())) return '';
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    };
+    const period = [formatTime(a.startAt), formatTime(a.endAt)].filter(Boolean);
     const brandOrder = isBrandOrderActivity(a);
     const localLife = ['groupbuy', 'waimai', 'instant'].includes(String(a.scene || ''));
     const excl = rebateRules.detectRebateExclusion({ scene: a.scene || '', title: a.title || '', platform: a.platform || '' });
@@ -86,7 +99,9 @@ Page({
     this.setData({
       loading: false,
       act: {
-        id: a.id, title: a.title, rules: a.rules, faceValue: a.faceValue, image: a.image || '',
+        id: a.id, title: a.title, rules: a.rules, beanRule: a.beanRule || '',
+        faceValue: a.faceValue, image: a.image || '', startAt: a.startAt || null, endAt: a.endAt || null,
+        periodText: period.length ? (period.length > 1 ? period.join(' 至 ') : period[0]) : '',
         sceneKey: a.scene || 'ec', sceneName, platform: a.platform || '', isBrandOrder: brandOrder, noRebate
       },
       linkable: catalog.activityHasLink(a),
@@ -103,13 +118,8 @@ Page({
     }
     pageCache.set('activity:' + this._id, Object.assign({}, this.data, { loading: false, loadingLink: false, result: null, offlineMsg: '' }));
     wx.setNavigationBarTitle({ title: a.title || '活动详情' });
-    // 从场景页“去下单 / 去选座购票”进入时自动生成转链并打开目标小程序
-    if (this._autoGo && catalog.activityHasLink(a)) {
-      this._autoGo = false;
-      setTimeout(() => { if (!this.data.loadingLink) this.generateLink(); }, 260);
-    }
-    // 大牌点单：进入活动页即预取转链，用户点击“去点单”时可直接同步调起目标小程序（wx.navigateToMiniProgram 必须由用户点击触发）
-    if (brandOrder && catalog.activityHasLink(a)) this.prefetchLink();
+    // 进入活动页即预取目标小程序入口：用户点击“立即领券下单”时可直接同步跳转，无需二次点击
+    if (catalog.activityHasLink(a)) this.prefetchLink();
   },
   buildResult(res) {
     const copyCode = String(res.copyCode || res.tpwd || res.exclusiveCode || '').trim();
@@ -153,10 +163,12 @@ Page({
   prefetchLink() {
     if (this._prefetching || this._prefetchResult) return;
     this._prefetching = true;
+    const ct = this._ct || '';
     Promise.resolve()
-      .then(() => API.activityLink(this._id, this._ct ? { clickToken: this._ct } : {}))
+      .then(() => directJump.prefetchActivity(this._id, { ct }))
       .then((res) => {
-        if (res && !this._prefetchResult) this._prefetchResult = this.buildResult(res || {});
+        const data = res || directJump.getActivityRes(this._id, ct);
+        if (data && !this._prefetchResult) this._prefetchResult = this.buildResult(data || {});
       })
       .catch(() => { /* 预取失败留给点击时重试并提示 */ })
       .then(() => { this._prefetching = false; });
@@ -169,28 +181,25 @@ Page({
   },
   async generateLink() {
     if (this.data.loadingLink) return;
-    if (this.data.act && this.data.act.isBrandOrder && !this._brandPriceAgreed) {
-      this.setData({ showBrandSheet: true });
-      return;
-    }
     // 已预取到目标小程序入口：保持同步调用，确保 wx.navigateToMiniProgram 处于用户点击事件中
     const pre = this._prefetchResult;
     if (pre && pre.isMini && pre.result) {
       this.setData({ result: pre.result, shareCt: pre.ct || '', offlineMsg: '' });
-      this.openMini();
+      this.openMini(false, pre.result);
       return;
     }
     this.setData({ loadingLink: true, offlineMsg: '' });
     try {
       await API.ensureLogin();
       const res = await API.activityLink(this._id, this._ct ? { clickToken: this._ct } : {}) || {};
+      directJump.setActivityRes(this._id, this._ct || '', res);
       const built = this.buildResult(res);
       this._prefetchResult = built;
       const { result, ct, isMini } = built;
       this.setData({ result, shareCt: ct });
       if (isMini) {
-        // 异步回调内不能直接调起 wx.navigateToMiniProgram（会被微信拦截），提示用户再点一次按钮同步打开
-        wx.showToast({ title: '入口已生成，请点击按钮打开', icon: 'none' });
+        // 直接调起目标小程序；若因非点击手势被系统拦截，openMini 内会兜底一次确认，不再停留在中间结果页
+        this.openMini(false, result);
         return;
       }
       if (result.copyCode) {
@@ -220,8 +229,8 @@ Page({
       this.setData({ loadingLink: false });
     }
   },
-  openMini(retried) {
-    const r = this.data.result;
+  openMini(retried, resultOverride) {
+    const r = resultOverride || this.data.result;
     if (!r || !r.mini) return;
     try { require('../../utils/prefs').trackActivity(this.data.act, 'jump'); } catch (e) { /* 忽略 */ }
     const appId = String(r.mini.appId || '');
@@ -240,9 +249,9 @@ Page({
         const msg = (err && err.errMsg) || '';
         if (!retried && /TAP gesture/i.test(msg)) {
           wx.showModal({
-            title: '去领取优惠',
-            content: '点击“去打开”前往对应平台完成领取与下单。',
-            confirmText: '去打开',
+            title: '打开' + (r.platform || '') + '小程序',
+            content: '点击“打开”直接前往对应平台领取优惠并下单。',
+            confirmText: '打开',
             success: (res) => { if (res.confirm) this.openMini(true); }
           });
           return;
@@ -338,6 +347,15 @@ Page({
     const ct = this.data.shareCt || '';
     let path = '/pages/activity/activity?id=' + encodeURIComponent(this._id);
     if (ct) path += '&ct=' + encodeURIComponent(ct);
-    return { title: act ? (act.title + ' · 算利聚合') : '算利聚合 · 限时优惠活动', path: API.sharePath(path) };
+    return share.friend(this, { title: act ? (act.title + ' · 算利聚合') : '算利聚合 · 限时优惠活动', path });
+  },
+  onShareTimeline() {
+    const act = this.data.act;
+    const ct = this.data.shareCt || '';
+    return share.timeline(this, {
+      title: act ? (act.title + ' · 算利聚合') : '算利聚合 · 限时优惠活动',
+      query: { id: this._id, ct },
+      replaceQuery: true
+    });
   }
 });

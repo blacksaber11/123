@@ -1,4 +1,6 @@
 const API = require('../../utils/api');
+const share = require('../../utils/share');
+const legalDocs = require('../../utils/legalDocs');
 const h5 = require('../../utils/h5');
 const nav = require('../../utils/nav');
 
@@ -27,9 +29,11 @@ Page({
     bindCode: '',
     bindMsg: '',
     bindOk: false,
-    binding: false
+    binding: false,
+    docSheet: null
   },
   onLoad(query) {
+    share.init(this, query);
     const code = h5.safeToken(query && query.code ? String(query.code) : '');
     this._code = code.toUpperCase();
     this.setData({ code: this._code });
@@ -82,23 +86,17 @@ Page({
     }
   },
   toggleAgree() { this.setData({ agreed: !this.data.agreed }); },
+  openDoc(e) {
+    const name = String((e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.name) || '团规');
+    const paragraphs = legalDocs.DOCS[name] || legalDocs.DOCS['团规'] || [];
+    this.setData({ docSheet: { name, paragraphs } });
+  },
+  closeDoc() { this.setData({ docSheet: null }); },
   async join() {
     if (this.data.acting || this.data.joined) return;
     if (!this.data.agreed) {
-      // 点击“同意并加入”即视为同意《团规》与《信息授权》，无需再额外勾选
-      const teamName = (this.data.card && this.data.card.teamName) || '该团队';
-      const ok = await new Promise((resolve) => {
-        wx.showModal({
-          title: '同意加入团队',
-          content: `点击「同意并加入」即表示你已阅读并同意《团规》与《信息授权》，确认加入「${teamName}」。`,
-          confirmText: '同意并加入',
-          cancelText: '再想想',
-          success: (r) => resolve(!!(r && r.confirm)),
-          fail: () => resolve(false)
-        });
-      });
-      if (!ok) return;
-      this.setData({ agreed: true });
+      wx.showToast({ title: '请先阅读并勾选同意《团规》与《信息授权》', icon: 'none' });
+      return;
     }
     this.setData({ acting: true });
     try {
@@ -131,6 +129,9 @@ Page({
     this.loadCard();
   },
   onShareAppMessage() {
-    return { title: '算利聚合 · 领券省钱 · 自购返现', path: API.sharePath('/pages/index/index') };
+    return share.friend(this, { title: '算利聚合 · 领券省钱 · 自购返现', path: '/pages/index/index' });
+  },
+  onShareTimeline() {
+    return share.timeline(this, { title: '算利聚合 · 领券省钱 · 自购返现' });
   }
 });

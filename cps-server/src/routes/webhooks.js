@@ -14,7 +14,19 @@ function registerWebhookRoutes(router) {
     try {
       const evt = wechatTransfer.parseNotify(h.ctx.config, h.req.headers, h.rawBody);
       const actor = { type: 'system', id: 'wechat_transfer_notify', name: '微信打款回调', role: 'system' };
-      await withdrawSvc.applyWechatTransferEvent(h.ctx, evt, actor);
+      const result = await withdrawSvc.applyWechatTransferEvent(h.ctx, evt, actor);
+      if (result && result.reason === 'withdraw_not_found') {
+        // 未知商户单号先入持久化死信，再 ACK，避免微信对永久未知单号无限重投。
+        const id = `wechat_transfer_unknown:${evt.outBillNo}`;
+        await h.ctx.store.transaction(async (tx) => {
+          const current = await tx.get('dead_letters', id);
+          if (!current) await tx.insert('dead_letters', id, {
+            queue: 'wechat_transfer_unknown', refId: evt.outBillNo, status: 'pending',
+            payload: { outBillNo: evt.outBillNo, state: evt.state, transferBillNo: evt.transferBillNo || null },
+            error: 'WITHDRAW_NOT_FOUND', createdAt: Date.now(), updatedAt: Date.now()
+          });
+        });
+      }
       return { code: 'SUCCESS', message: '成功' };
     } catch (e) {
       return { __status: e.status || 400, code: 'FAIL', message: String((e && e.message) || '回调处理失败').slice(0, 200) };

@@ -61,19 +61,66 @@ let mem = null;
 let memAt = 0;
 const CACHE_MS = 1500;
 
+// 价格带维度（与服端 searchPersonalize 保持一致）
+const PRICE_BAND_KEYS = ['0-20', '20-50', '50-100', '100-200', '200+'];
+const PRICE_BAND_EDGES = [20, 50, 100, 200];
+// 时段维度：早餐 / 午餐 / 下午茶 / 晚餐 / 夜宵
+function hourBucketOf(ms) {
+  const h = new Date(ms || Date.now()).getHours();
+  if (h >= 5 && h < 11) return 'breakfast';
+  if (h >= 11 && h < 14) return 'lunch';
+  if (h >= 14 && h < 17) return 'afternoon';
+  if (h >= 17 && h < 21) return 'dinner';
+  return 'latenight';
+}
+function priceBandOf(price) {
+  const v = Number(price);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  for (let i = 0; i < PRICE_BAND_EDGES.length; i += 1) {
+    if (v < PRICE_BAND_EDGES[i]) return PRICE_BAND_KEYS[i];
+  }
+  return PRICE_BAND_KEYS[PRICE_BAND_KEYS.length - 1];
+}
+function hasPromoSignal(p) {
+  if (!p) return false;
+  const pr = p.promo;
+  if (pr && typeof pr === 'object' && ((Number(pr.tier) || 0) > 0 || pr.label)) return true;
+  if (Number(p.coupon) > 0 || Number(p.couponCents) > 0) return true;
+  if (Array.isArray(p.promotionLabels) && p.promotionLabels.length) return true;
+  const tagsText = Array.isArray(p.tags) ? p.tags.join(' ') : '';
+  return /券|折|特价|秒杀|补贴|满减|买一送一|团购/.test(tagsText);
+}
+
 function emptyPrefs() {
-  return { tags: {}, scenes: {}, categories: {}, brands: {}, views: 0, jumps: 0, updatedAt: 0 };
+  return {
+    tags: {}, scenes: {}, categories: {}, brands: {},
+    priceBands: {}, hours: {}, searches: {},
+    intentTags: {}, intentCategories: {}, intentBrands: {},
+    promoHit: 0, promoTotal: 0, nearHit: 0, nearTotal: 0,
+    views: 0, jumps: 0, updatedAt: 0
+  };
 }
 
 function read() {
   try {
     const raw = wx.getStorageSync(KEY);
     if (raw && typeof raw === 'object') {
+      const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
       return {
-        tags: raw.tags && typeof raw.tags === 'object' ? raw.tags : {},
-        scenes: raw.scenes && typeof raw.scenes === 'object' ? raw.scenes : {},
-        categories: raw.categories && typeof raw.categories === 'object' ? raw.categories : {},
-        brands: raw.brands && typeof raw.brands === 'object' ? raw.brands : {},
+        tags: obj(raw.tags),
+        scenes: obj(raw.scenes),
+        categories: obj(raw.categories),
+        brands: obj(raw.brands),
+        priceBands: obj(raw.priceBands),
+        hours: obj(raw.hours),
+        searches: obj(raw.searches),
+        intentTags: obj(raw.intentTags),
+        intentCategories: obj(raw.intentCategories),
+        intentBrands: obj(raw.intentBrands),
+        promoHit: Number(raw.promoHit) || 0,
+        promoTotal: Number(raw.promoTotal) || 0,
+        nearHit: Number(raw.nearHit) || 0,
+        nearTotal: Number(raw.nearTotal) || 0,
         views: Number(raw.views) || 0,
         jumps: Number(raw.jumps) || 0,
         updatedAt: Number(raw.updatedAt) || 0
@@ -116,6 +163,16 @@ function decay(data, now) {
     decayMap(data.scenes, f, 0.05);
     decayMap(data.categories, f, 0.05);
     decayMap(data.brands, f, 0.05);
+    decayMap(data.priceBands || {}, f, 0.05);
+    decayMap(data.hours || {}, f, 0.05);
+    decayMap(data.searches || {}, f, 0.05);
+    decayMap(data.intentTags || {}, f, 0.08);
+    decayMap(data.intentCategories || {}, f, 0.05);
+    decayMap(data.intentBrands || {}, f, 0.05);
+    ['promoHit', 'promoTotal', 'nearHit', 'nearTotal'].forEach(k => {
+      const v = (Number(data[k]) || 0) * f;
+      data[k] = v < 0.05 ? 0 : Math.round(v * 1000) / 1000;
+    });
   }
   data.updatedAt = now;
 }
@@ -124,19 +181,28 @@ function normalize(data) {
   const maxTag = Math.max(0, ...Object.keys(data.tags).map(k => Number(data.tags[k]) || 0));
   if (maxTag > MAX_TAG_WEIGHT) {
     const f = MAX_TAG_WEIGHT / maxTag;
-    Object.keys(data.tags).forEach(k => { data.tags[k] = Math.round((Number(data.tags[k]) || 0) * f * 1000) / 1000; });
-    Object.keys(data.scenes).forEach(k => { data.scenes[k] = Math.round((Number(data.scenes[k]) || 0) * f * 1000) / 1000; });
-    Object.keys(data.categories).forEach(k => { data.categories[k] = Math.round((Number(data.categories[k]) || 0) * f * 1000) / 1000; });
-    Object.keys(data.brands).forEach(k => { data.brands[k] = Math.round((Number(data.brands[k]) || 0) * f * 1000) / 1000; });
+    ['tags', 'scenes', 'categories', 'brands', 'priceBands', 'hours', 'searches', 'intentTags', 'intentCategories', 'intentBrands'].forEach((key) => {
+      const m = data[key] || {};
+      Object.keys(m).forEach(k => { m[k] = Math.round((Number(m[k]) || 0) * f * 1000) / 1000; });
+    });
   }
-  // 最多保留前 24 个标签 / 12 个场景与品类，避免本地存储无限增长
-  const topKeys = (map, n) => Object.keys(map).sort((a, b) => map[b] - map[a]).slice(0, n);
-  const tags = {}, scenes = {}, cats = {}, brands = {};
-  topKeys(data.tags, 24).forEach(k => { tags[k] = data.tags[k]; });
-  topKeys(data.scenes, 12).forEach(k => { scenes[k] = data.scenes[k]; });
-  topKeys(data.categories, 12).forEach(k => { cats[k] = data.categories[k]; });
-  topKeys(data.brands, 12).forEach(k => { brands[k] = data.brands[k]; });
-  data.tags = tags; data.scenes = scenes; data.categories = cats; data.brands = brands;
+  // 各维度只保留 TopN，避免本地存储无限增长
+  const topKeys = (map, n) => Object.keys(map || {}).sort((a, b) => map[b] - map[a]).slice(0, n);
+  const trim = (src, n) => { const out = {}; topKeys(src, n).forEach(k => { out[k] = src[k]; }); return out; };
+  data.tags = trim(data.tags, 24);
+  data.scenes = trim(data.scenes, 12);
+  data.categories = trim(data.categories, 12);
+  data.brands = trim(data.brands, 12);
+  data.priceBands = trim(data.priceBands, 5);
+  data.hours = trim(data.hours, 5);
+  data.searches = trim(data.searches, 20);
+  data.intentTags = trim(data.intentTags, 16);
+  data.intentCategories = trim(data.intentCategories, 12);
+  data.intentBrands = trim(data.intentBrands, 12);
+  data.promoHit = Math.round((Number(data.promoHit) || 0) * 1000) / 1000;
+  data.promoTotal = Math.round((Number(data.promoTotal) || 0) * 1000) / 1000;
+  data.nearHit = Math.round((Number(data.nearHit) || 0) * 1000) / 1000;
+  data.nearTotal = Math.round((Number(data.nearTotal) || 0) * 1000) / 1000;
   return data;
 }
 
@@ -184,6 +250,34 @@ function track(p, kind) {
   if (cat) data.categories[cat] = (Number(data.categories[cat]) || 0) + delta * 0.3;
   const brand = brandOf(p);
   if (brand) data.brands[brand] = (Number(data.brands[brand]) || 0) + delta * 0.2;
+
+  // 新增维度 1：消费价格带偏好
+  const band = priceBandOf(p.price);
+  if (band) data.priceBands[band] = (Number(data.priceBands[band]) || 0) + delta * 0.5;
+  // 新增维度 2：行为时段偏好（早餐/午餐/下午茶/晚餐/夜宵）
+  const hb = hourBucketOf(now);
+  data.hours[hb] = (Number(data.hours[hb]) || 0) + delta * 0.4;
+  // 新增维度 3：优惠/活动敏感度
+  const promoDelta = delta * 0.5;
+  data.promoTotal = (Number(data.promoTotal) || 0) + promoDelta;
+  if (hasPromoSignal(p)) data.promoHit = (Number(data.promoHit) || 0) + promoDelta;
+  // 新增维度 4：附近消费偏好（≤3km 真实距离商品）
+  const distRaw = p.distanceKm;
+  const dist = (distRaw === null || distRaw === undefined || distRaw === '') ? NaN : Number(distRaw);
+  if (Number.isFinite(dist) && dist >= 0) {
+    const nearDelta = delta * 0.35;
+    data.nearTotal = (Number(data.nearTotal) || 0) + nearDelta;
+    if (dist > 0 && dist <= 3) data.nearHit = (Number(data.nearHit) || 0) + nearDelta;
+  }
+  // 新增维度 5：强消费意向（只有去下单/下单行为才累计，权重显著高于浏览）
+  if (kind === 'jump' || kind === 'order') {
+    const intentDelta = kind === 'order' ? 3 : 2;
+    tags.forEach((t, i) => {
+      data.intentTags[t] = (Number(data.intentTags[t]) || 0) + (i === 0 ? intentDelta : intentDelta * 0.4);
+    });
+    if (cat) data.intentCategories[cat] = (Number(data.intentCategories[cat]) || 0) + intentDelta * 0.8;
+    if (brand) data.intentBrands[brand] = (Number(data.intentBrands[brand]) || 0) + intentDelta * 0.6;
+  }
   if (kind === 'jump' || kind === 'order') data.jumps = (Number(data.jumps) || 0) + 1;
   else data.views = (Number(data.views) || 0) + 1;
   normalize(data);
@@ -192,6 +286,21 @@ function track(p, kind) {
 
 function trackView(p) { track(p, 'view'); }
 function trackJump(p) { track(p, 'jump'); }
+
+/** 新增维度 6：搜索词兴趣（确认搜索/点选联想词时记录，重复搜索权重累加） */
+function normalizeSearchKeyword(kw) {
+  return String(kw || '').toLowerCase().replace(/[\s\r\n\t]+/g, ' ').replace(/[，。,.!?！？、~～"'“”‘’()（）【】\[\]]/g, '').trim().slice(0, 24);
+}
+function trackSearch(kw) {
+  const k = normalizeSearchKeyword(kw);
+  if (!k) return;
+  const now = Date.now();
+  const data = read();
+  decay(data, now);
+  data.searches[k] = (Number(data.searches[k]) || 0) + 1;
+  normalize(data);
+  write(data);
+}
 
 function trackActivity(act, kind) {
   if (!act) return;
@@ -271,6 +380,194 @@ function clear() {
   clearCache();
 }
 
+// 时段与品类的常见匹配（用于搜索排序）
+const TIME_TAG_HINTS = {
+  breakfast: { noodle: 1, cjk: 0.8, burger: 0.8, tea: 0.7, dessert: 0.7, snack: 0.6 },
+  lunch: { cjk: 1, noodle: 1, burger: 0.9, hotpot: 0.8, malatang: 0.8, bbq: 0.7 },
+  afternoon: { tea: 1, dessert: 1, snack: 0.8, burger: 0.5 },
+  dinner: { hotpot: 1, bbq: 1, sichuan: 0.9, buffet: 0.9, malatang: 0.8, cjk: 0.7 },
+  latenight: { bbq: 1, malatang: 1, hotpot: 0.9, fun: 0.8, snack: 0.7 }
+};
+function soldCountOf(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  const m = String(v == null ? '' : v).match(/([\d.]+)\s*(万|w|W)?/);
+  if (!m) return 0;
+  let n = parseFloat(m[1]);
+  if (!Number.isFinite(n)) return 0;
+  if (m[2]) n *= 10000;
+  return n;
+}
+function productPriceYuan(p) {
+  const v = Number(p && p.price);
+  if (Number.isFinite(v) && v > 0) return v;
+  const pc = Number(p && p.priceCents);
+  return Number.isFinite(pc) && pc > 0 ? pc / 100 : 0;
+}
+
+/**
+ * 搜索个性化加分（0~100），用于在关键词相关度相近时把用户更可能下单的商品排前：
+ * 维度：强消费意向(去下单/下单) 30 + 既有偏好 15 + 价格带 12 + 搜索词兴趣 15
+ *      + 时段 8 + 附近偏好 8 + 优惠偏好 5 + 质量(评分/销量) 5 + 返利/佣金倾向 10
+ */
+function searchBoost(p, kw) {
+  if (!p) return 0;
+  const data = readCached();
+  if (!data || !data.updatedAt) return 0;
+  const now = Date.now();
+  const f = Math.pow(0.5, Math.max(0, now - data.updatedAt) / HALF_LIFE_MS);
+  if (!(f > 0)) return 0;
+  const tags = inferTags(p);
+  const cat = categoryOf(p);
+  const brand = brandOf(p);
+  let total = 0;
+
+  // 1) 强消费意向 30：用户去下单/下单过的口味与品类重点加权
+  let intent = 0;
+  const itTags = data.intentTags || {};
+  let maxIT = 0;
+  Object.keys(itTags).forEach(k => { maxIT = Math.max(maxIT, (Number(itTags[k]) || 0) * f); });
+  if (maxIT > 0) {
+    tags.forEach((t, i) => {
+      const factor = i === 0 ? 1 : 0.75;
+      const direct = ((Number(itTags[t]) || 0) * f) / maxIT;
+      if (direct > 0) intent = Math.max(intent, direct * factor);
+      Object.keys(AFFINITY).forEach(seed => {
+        const aff = AFFINITY[seed] && AFFINITY[seed][t];
+        if (!aff) return;
+        const sw = ((Number(itTags[seed]) || 0) * f) / maxIT;
+        if (sw > 0) intent = Math.max(intent, sw * aff * 0.85 * factor);
+      });
+    });
+  }
+  const itCats = data.intentCategories || {};
+  let maxIC = 0;
+  Object.keys(itCats).forEach(k => { maxIC = Math.max(maxIC, (Number(itCats[k]) || 0) * f); });
+  if (cat && maxIC > 0 && itCats[cat]) intent = Math.max(intent, 0.85 * ((Number(itCats[cat]) || 0) * f) / maxIC);
+  const itBrands = data.intentBrands || {};
+  let maxIB = 0;
+  Object.keys(itBrands).forEach(k => { maxIB = Math.max(maxIB, (Number(itBrands[k]) || 0) * f); });
+  if (brand && maxIB > 0 && itBrands[brand]) intent = Math.max(intent, 0.8 * ((Number(itBrands[brand]) || 0) * f) / maxIB);
+  total += Math.min(1, intent) * 30;
+
+  // 2) 既有浏览偏好（含口味相似扩散）
+  total += Math.min(100, score(p)) * 0.15;
+
+  // 3) 价格带偏好 12
+  const pBand = priceBandOf(productPriceYuan(p));
+  const pbMap = data.priceBands || {};
+  let pbMax = 0;
+  Object.keys(pbMap).forEach(k => { pbMax = Math.max(pbMax, (Number(pbMap[k]) || 0) * f); });
+  if (pBand && pbMax > 0) {
+    const pIdx = PRICE_BAND_KEYS.indexOf(pBand);
+    let fit = 0;
+    PRICE_BAND_KEYS.forEach((k, idx) => {
+      const w = ((Number(pbMap[k]) || 0) * f) / pbMax;
+      if (!(w > 0)) return;
+      const gap = Math.abs(idx - pIdx);
+      const fac = gap === 0 ? 1 : (gap === 1 ? 0.55 : (gap === 2 ? 0.2 : 0));
+      fit = Math.max(fit, w * fac);
+    });
+    total += fit * 12;
+  }
+
+  // 4) 历史搜索词兴趣 15
+  const sMap = data.searches || {};
+  let sMax = 0;
+  Object.keys(sMap).forEach(k => { sMax = Math.max(sMax, (Number(sMap[k]) || 0) * f); });
+  if (sMax > 0) {
+    const cur = normalizeSearchKeyword(kw);
+    const text = [p.title, p.brand, p.storeName, p.hotelName, p.category, p.spec, Array.isArray(p.tags) ? p.tags.join(' ') : ''].filter(Boolean).join(' ').toLowerCase();
+    let best = 0;
+    Object.keys(sMap).forEach(k => {
+      if (!k || k === cur) return;
+      const w = ((Number(sMap[k]) || 0) * f) / sMax;
+      if (w <= 0) return;
+      if (text.indexOf(k) >= 0) { best = Math.max(best, w); return; }
+      const termTags = inferTags({ title: k });
+      if (tags.length && termTags.some(t => tags.indexOf(t) >= 0)) best = Math.max(best, w * 0.8);
+    });
+    total += best * 15;
+  }
+
+  // 5) 时段匹配 8
+  const hb = hourBucketOf(now);
+  const hMap = data.hours || {};
+  let hMax = 0;
+  Object.keys(hMap).forEach(k => { hMax = Math.max(hMax, (Number(hMap[k]) || 0) * f); });
+  if (hMax > 0 && tags.length) {
+    const pref = ((Number(hMap[hb]) || 0) * f) / hMax;
+    const hints = TIME_TAG_HINTS[hb] || {};
+    let match = 0;
+    tags.forEach(t => { if (hints[t]) match = Math.max(match, hints[t]); });
+    total += pref * match * 8;
+  }
+
+  // 6) 附近偏好 8
+  const nearTotal = Number(data.nearTotal || 0) * f;
+  const nearHit = Number(data.nearHit || 0) * f;
+  const nearRatio = nearTotal > 0.2 ? nearHit / nearTotal : 0.4;
+  const pDist = (p.distanceKm === null || p.distanceKm === undefined || p.distanceKm === '') ? NaN : Number(p.distanceKm);
+  if (Number.isFinite(pDist) && pDist > 0 && pDist <= 3) total += Math.min(1, nearRatio) * 8;
+
+  // 7) 优惠/活动偏好 5
+  const promoTotal = Number(data.promoTotal || 0) * f;
+  if (promoTotal > 0.2 && hasPromoSignal(p)) {
+    total += Math.min(1, (Number(data.promoHit || 0) * f) / promoTotal) * 5;
+  }
+
+  // 8) 质量分 5（评分 + 销量）
+  const rtMatch = String(p.rating || '').match(/[\d.]+/);
+  const rt = rtMatch ? parseFloat(rtMatch[0]) : (Number(p.goodRate) > 10 ? Number(p.goodRate) / 20 : (Number(p.goodRate) || 0));
+  const sold = soldCountOf(p.sold);
+  const soldScore = sold >= 1000 ? 1 : (sold >= 200 ? 0.8 : (sold >= 50 ? 0.55 : (sold > 0 ? 0.3 : 0)));
+  total += Math.min(1, (Math.min(5, Math.max(0, rt)) / 5) * 0.6 + soldScore * 0.4) * 5;
+
+  // 9) 返利/佣金倾向 10（预计返现金豆占比 / 渠道佣金率越高越优先，兼顾用户实惠与平台佣金）
+  const price = productPriceYuan(p);
+  const beans = Number(p.estimateBeans) || 0;
+  let commScore = 0;
+  if (price > 0 && beans > 0) commScore = Math.min(1, (beans / (price * 100)) / 0.25);
+  else if (Number(p.netCCents) > 0 && Number(p.priceCents) > 0) commScore = Math.min(1, (Number(p.netCCents) / Number(p.priceCents)) / 0.25);
+  const ratePct = Number(p.commissionRate) || (Number(p.feeRateBps) / 100) || 0;
+  if (ratePct > 0) commScore = Math.max(commScore, Math.min(1, ratePct / 15));
+  total += commScore * 10;
+
+  return Math.round(Math.min(100, Math.max(0, total)));
+}
+
+/** 生成给服务端搜索排序用的精简画像（只含维度权重，不含敏感信息） */
+function profileForServer(nowMs) {
+  const data = read();
+  if (!data.updatedAt) return '';
+  const now = nowMs || Date.now();
+  const f = Math.pow(0.5, Math.max(0, now - data.updatedAt) / HALF_LIFE_MS);
+  if (!(f > 0)) return '';
+  const pairs = (map, n) => Object.keys(map || {})
+    .map(k => [k, Math.round((Number(map[k]) || 0) * f * 100) / 100])
+    .filter(x => x[1] > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, n);
+  const round2 = v => Math.round((Number(v) || 0) * f * 100) / 100;
+  const out = {
+    v: 2,
+    t: pairs(data.tags, 6),
+    c: pairs(data.categories, 5),
+    b: pairs(data.brands, 4),
+    it: pairs(data.intentTags, 5),
+    ic: pairs(data.intentCategories, 4),
+    ib: pairs(data.intentBrands, 3),
+    pb: pairs(data.priceBands, 3),
+    h: pairs(data.hours, 2),
+    k: pairs(data.searches, 6),
+    pr: [round2(data.promoHit), round2(data.promoTotal)],
+    nr: [round2(data.nearHit), round2(data.nearTotal)]
+  };
+  if (!out.t.length && !out.c.length && !out.b.length && !out.it.length && !out.ic.length && !out.ib.length && !out.pb.length && !out.h.length && !out.k.length) return '';
+  try { return JSON.stringify(out); } catch (e) { return ''; }
+}
+
 module.exports = {
-  KEY, inferTags, track, trackView, trackJump, trackActivity, score, topTags, summary, clear, AFFINITY
+  KEY, inferTags, track, trackView, trackJump, trackActivity, trackSearch, score, searchBoost,
+  profileForServer, topTags, summary, clear, AFFINITY,
+  PRICE_BAND_KEYS, PRICE_BAND_EDGES, priceBandOf, hourBucketOf
 };

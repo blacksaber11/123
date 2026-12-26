@@ -56,4 +56,9 @@ function isFinal(status) {
   return ['refunded', 'reversed'].includes(status);
 }
 
-module.exports = { STATUS, STATUS_LABEL, TRANSITIONS, canTransition, assertTransition, refundable, isFinal };
+/** 首单/有效下单：已付款且未退款、未冲正、未因异常挂起 */
+function isFirstOrderStatus(status) {
+  return ['paid', 'pending_review', 'credited', 'completed'].includes(status);
+}
+
+module.exports = { STATUS, STATUS_LABEL, TRANSITIONS, canTransition, assertTransition, refundable, isFinal, isFirstOrderStatus };

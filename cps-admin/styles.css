@@ -490,3 +490,70 @@ html.no-auth .app{display:none}
 .p-citybar .pcb-item:hover { border-color: #c9b8f5; transform: translateY(-1px); }
 .p-citybar .pcb-item.on { border-color: #6b4bc4; background: linear-gradient(150deg, #f6f2ff, #fff); box-shadow: 0 6px 16px rgba(107,75,196,.16); }
 .p-citybar .pcb-item.on b { color: #5b3ec8; }
+
+/* ===== 城市用户热力地图 ===== */
+.um-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+@media (max-width: 1400px) { .um-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.um-toolbar { display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; margin-bottom: 14px; flex-wrap: wrap; }
+.um-metric-seg { flex: none; }
+.um-live { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: #65748b; }
+.um-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #12a06a; box-shadow: 0 0 0 4px rgba(18, 160, 106, .14); animation: umPulse 1.8s ease-in-out infinite; }
+@keyframes umPulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.um-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 14px; margin-bottom: 14px; align-items: stretch; }
+@media (max-width: 1180px) { .um-layout { grid-template-columns: 1fr; } }
+.um-map-card { overflow: hidden; }
+.um-map-wrap { position: relative; padding: 6px 12px 14px; background: radial-gradient(circle at 48% 40%, #fbfdff 0%, #f3f7fc 55%, #eaf1f9 100%); border-radius: 0 0 14px 14px; }
+.um-map-canvas { width: 100%; }
+.um-map-svg { display: block; width: 100%; height: auto; max-height: 620px; }
+.um-prov { fill: #f8fbff; stroke: #cfdcec; stroke-width: .9; transition: fill .2s; }
+.um-prov:hover { fill: #eef5ff; }
+.um-city { cursor: pointer; }
+.um-city:hover > circle:nth-of-type(3), .um-city.hover > circle:nth-of-type(3) { stroke: #172033; stroke-width: 2; }
+.um-city-label { font-size: 12px; font-weight: 650; fill: #24324a; paint-order: stroke; stroke: rgba(255,255,255,.92); stroke-width: 3px; pointer-events: none; }
+.um-city.sel .um-city-label { fill: #b42318; font-weight: 800; }
+.um-tip { display: none; position: absolute; z-index: 5; min-width: 148px; background: rgba(23, 32, 51, .94); color: #fff; border-radius: 10px; padding: 9px 11px; font-size: 12px; line-height: 1.55; box-shadow: 0 8px 22px rgba(15, 23, 42, .28); pointer-events: none; }
+.um-tip-t { font-weight: 700; margin-bottom: 4px; font-size: 12.5px; }
+.um-tip-t span { font-weight: 400; opacity: .72; font-size: 11px; }
+.um-tip-r { display: flex; justify-content: space-between; gap: 14px; opacity: .92; }
+.um-tip-r b { font-weight: 700; }
+.um-tip-tip { margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,.18); font-size: 10.5px; opacity: .65; }
+.um-legend { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 0 6px; font-size: 11.5px; color: #65748b; }
+.um-legend-bar { width: 180px; height: 10px; border-radius: 999px; background: linear-gradient(90deg, #E8F1FF 0%, #9CCBFF 15%, #FFE083 35%, #FFB347 55%, #FF6B35 75%, #E23D28 90%, #8E160B 100%); box-shadow: inset 0 0 0 1px rgba(23,32,51,.08); }
+.um-legend-max { margin-left: auto; color: #475569; }
+.um-side { display: flex; flex-direction: column; min-height: 0; }
+.um-sel { padding: 4px 2px 12px; border-bottom: 1px dashed #e6ecf4; }
+.um-sel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.um-sel-name { font-size: 20px; font-weight: 800; color: #172033; line-height: 1.25; }
+.um-sel-sub { margin-top: 3px; font-size: 11.5px; color: #8a96aa; }
+.um-sel-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+.um-sel-metrics > div { background: #f7f9fc; border-radius: 10px; padding: 9px 8px; text-align: center; }
+.um-sel-metrics span { display: block; font-size: 10.5px; color: #7b889c; }
+.um-sel-metrics b { display: inline-block; margin-top: 3px; font-size: 17px; font-weight: 800; color: #172033; }
+.um-sel-metrics em { font-style: normal; font-size: 10px; color: #8a96aa; margin-left: 2px; }
+.um-sel-foot { margin-top: 9px; font-size: 11px; color: #8a96aa; }
+.um-top-title { margin: 12px 0 6px; font-size: 12px; font-weight: 700; color: #475569; }
+.um-top-list { display: flex; flex-direction: column; gap: 4px; overflow: auto; max-height: 430px; padding-right: 2px; }
+.um-top-row { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: transparent; padding: 6px 6px; border-radius: 9px; cursor: pointer; text-align: left; font-family: inherit; }
+.um-top-row:hover { background: #f5f8fd; }
+.um-top-row.sel { background: #fff4ec; }
+.um-rank { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: #f1f4f9; color: #64748b; font-size: 10.5px; font-weight: 700; flex: none; }
+.um-rank.top { background: #fff1ec; color: #d6452a; }
+.um-top-main { flex: 1; min-width: 0; }
+.um-top-name { display: flex; align-items: baseline; gap: 6px; font-size: 12.5px; font-weight: 650; color: #172033; }
+.um-top-name small { font-size: 10px; font-weight: 400; color: #94a3b8; }
+.um-top-track { display: block; height: 5px; border-radius: 999px; background: #eef2f8; margin-top: 4px; overflow: hidden; }
+.um-top-track i { display: block; height: 100%; border-radius: 999px; }
+.um-top-val { flex: none; font-size: 12.5px; font-weight: 700; color: #172033; }
+.um-top-val small { font-weight: 400; font-size: 10px; color: #8a96aa; margin-left: 2px; }
+
+/* ===== 工作台嵌入城市热力地图 ===== */
+.um-dash-card { margin-bottom: 14px; }
+.um-dash-kpis { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.um-dash-kpis > span { background: #f6f9fd; border: 1px solid #e8eef7; border-radius: 9px; padding: 6px 11px; font-size: 11.5px; color: #65748b; }
+.um-dash-kpis em { font-style: normal; margin-right: 5px; color: #7b889c; }
+.um-dash-kpis b { font-size: 14px; color: #172033; font-weight: 800; margin-right: 2px; }
+.um-dash-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 14px; align-items: center; }
+@media (max-width: 1100px) { .um-dash-wrap { grid-template-columns: 1fr; } }
+.um-dash-map { background: radial-gradient(circle at 48% 40%, #fbfdff 0%, #f3f7fc 60%, #eaf1f9 100%); border-radius: 12px; padding: 2px 6px; }
+.um-dash-map .um-map-svg { max-height: 360px; }
+.um-dash-side { min-width: 0; }

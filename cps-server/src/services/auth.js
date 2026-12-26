@@ -90,6 +90,25 @@ async function resolveWxPhone(config, phoneCode) {
   return json.phone_info.purePhoneNumber || json.phone_info.phoneNumber || '';
 }
 
+/* 登录/定位采集的设备与环境信息：仅保留白名单字段，去除不可见字符并限制长度，防止脏数据写入 */
+const DEVICE_STR_KEYS = ['brand', 'model', 'system', 'platform', 'language', 'version', 'SDKVersion', 'appVersion', 'envVersion', 'networkType'];
+const DEVICE_NUM_KEYS = ['screenWidth', 'screenHeight', 'windowWidth', 'windowHeight', 'pixelRatio', 'statusBarHeight'];
+function sanitizeDevice(input) {
+  if (!input || typeof input !== 'object') return null;
+  const out = {};
+  for (const k of DEVICE_STR_KEYS) {
+    const v = input[k];
+    if (v === undefined || v === null) continue;
+    const s = String(v).replace(/[<>\u0000-\u001f]/g, '').trim().slice(0, 60);
+    if (s) out[k] = s;
+  }
+  for (const k of DEVICE_NUM_KEYS) {
+    const v = Number(input[k]);
+    if (Number.isFinite(v) && v >= 0 && v < 100000) out[k] = Math.round(v * 100) / 100;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 async function userWxLogin(ctx, input, meta = {}) {
   const { store, config } = ctx;
   if (input.agreed !== true) throw badRequest('请先阅读并同意《用户协议》与《隐私政策》');
@@ -97,6 +116,9 @@ async function userWxLogin(ctx, input, meta = {}) {
   if (!code || code.length > 200) throw badRequest('登录凭证不能为空');
   const wx = await wxCode2Session(config, code);
   const nowMs = Date.now();
+  const device = sanitizeDevice(input.device);
+  const loginIp = meta.ip ? String(meta.ip).slice(0, 60) : '';
+  const userAgent = meta.userAgent ? String(meta.userAgent).slice(0, 200) : '';
   const result = await store.transaction(async (tx) => {
     let user = (await tx.findBy('users', 'openid', wx.openid))[0];
     const created = !user;
@@ -119,13 +141,30 @@ async function userWxLogin(ctx, input, meta = {}) {
         phoneEnc: '',
         phoneMask: '',
         phoneHash: '',
+        phoneBoundAt: null,
         riskStatus: 'normal',
         teamId: null,
         isLeader: false,
         leaderStatus: null,
         leaderTeamId: null,
         protectedMonth: null,
+        province: '',
         city: '',
+        district: '',
+        street: '',
+        address: '',
+        areaId: '',
+        geo: null,
+        locationSource: '',
+        locationPrecise: false,
+        locationUpdatedAt: null,
+        device: device || null,
+        lastLoginAt: nowMs,
+        lastLoginIp: loginIp,
+        lastActiveAt: nowMs,
+        lastUserAgent: userAgent,
+        loginCount: 1,
+        registerSource: input.inviteCode ? 'invite' : 'direct',
         inviteCode,
         inviterId: null,
         createdAt: nowMs,
@@ -147,6 +186,18 @@ async function userWxLogin(ctx, input, meta = {}) {
           }
         }
       }
+    } else {
+      // 老用户每次登录补充最近登录时间 / IP / 设备与环境信息，并累计登录次数
+      const patch = {
+        lastLoginAt: nowMs,
+        lastActiveAt: nowMs,
+        loginCount: (Number(user.loginCount) || 0) + 1,
+        updatedAt: nowMs
+      };
+      if (loginIp) patch.lastLoginIp = loginIp;
+      if (userAgent) patch.lastUserAgent = userAgent;
+      if (device) patch.device = device;
+      user = await tx.update('users', user.id, patch);
     }
     if (user.riskStatus === 'banned') throw forbidden('账号已被封禁，请联系客服');
     const session = await createSession(tx, 'user_sessions', 'userId', user.id, config.session.userTtlMs, meta);
@@ -194,7 +245,9 @@ async function bindPhone(ctx, user, input, meta = {}) {
     const doc = await tx.update('users', user.id, {
       phoneEnc: encryptField(phone, config.fieldKey),
       phoneMask: maskPhone(phone),
-      phoneHash
+      phoneHash,
+      phoneBoundAt: Date.now(),
+      updatedAt: Date.now()
     });
     await audit(tx, { action: 'bind_phone', module: 'auth', actor: { type: 'user', id: user.id, name: user.nickname, role: 'user' }, target: user.id, ip: meta.ip, requestId: meta.requestId });
     return doc;
@@ -400,6 +453,7 @@ async function updateUserProfile(ctx, user, input = {}, meta = {}) {
   }
   if (!Object.keys(patch).length) throw badRequest('没有需要保存的资料');
   const fresh = await store.transaction(async (tx) => {
+    patch.updatedAt = Date.now();
     await tx.update('users', user.id, patch);
     await audit(tx, {
       action: 'update_profile', module: 'users',

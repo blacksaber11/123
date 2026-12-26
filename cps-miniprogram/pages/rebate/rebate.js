@@ -1,5 +1,6 @@
 const catalog = require('../../utils/catalog');
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 
 function moneyText(n) {
   const v = Number(n) || 0;
@@ -50,9 +51,10 @@ Page({
     loading: false,
     error: '',
     result: null,
-    supportedText: '京东 · 淘宝 · 美团'
+    supportedText: '京东 · 淘宝 · 拼多多 · 美团'
   },
   onLoad(query) {
+    share.init(this, query);
     let preset = '';
     if (query && query.text) {
       try { preset = decodeURIComponent(String(query.text)); } catch (e) { preset = String(query.text); }
@@ -136,5 +138,7 @@ Page({
     const id = e.currentTarget.dataset.id;
     if (!id) return;
     wx.navigateTo({ url: '/pages/product/product?id=' + encodeURIComponent(id) });
-  }
+  },
+  onShareAppMessage() { return share.friend(this, { title: '查返利 · 粘贴链接一查有没有返金豆' }); },
+  onShareTimeline() { return share.timeline(this, { title: '查返利 · 粘贴链接一查有没有返金豆' }); }
 });

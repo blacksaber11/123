@@ -88,3 +88,16 @@
 .down-row { display: flex; justify-content: space-between; padding: 4rpx 0; font-size: 23rpx; color: #4B5563; }
 .flow-cats { white-space: nowrap; margin-bottom: 6rpx; }
 .flow-cats .badge { margin-right: 10rpx; display: inline-block; padding: 7rpx 20rpx; font-size: 22rpx; }
+.phone-auth-btn { width: 100%; margin: 0; background: transparent; border: 0; border-radius: 0; line-height: 1.4; text-align: left; font-weight: normal; box-sizing: border-box; }
+.phone-auth-btn::after { border: none; }
+
+/* 提现前绑定微信分账接收账户 */
+.rc-card { margin-bottom: 19rpx; }
+.rc-card.is-unbound { border: 1rpx solid #FFD9BE; background: #FFFBF7; }
+.rc-card.is-bound { border: 1rpx solid #C8EEDB; background: #F7FDF9; }
+.rc-head { display: flex; align-items: center; gap: 16rpx; }
+.rc-ic { width: 68rpx; height: 68rpx; border-radius: 18rpx; background: #FFFFFF; display: flex; align-items: center; justify-content: center; flex: none; box-shadow: 0 4rpx 14rpx rgba(22, 32, 46, .05); }
+.rc-title { display: block; font-size: 28rpx; color: #172033; }
+.rc-desc { display: block; margin-top: 6rpx; font-size: 22rpx; line-height: 1.55; color: #65748B; }
+.rc-actions { margin-top: 16rpx; display: flex; align-items: center; gap: 12rpx; }
+.rc-err { margin-top: 10rpx; font-size: 21rpx; color: #D9480F; line-height: 1.5; }

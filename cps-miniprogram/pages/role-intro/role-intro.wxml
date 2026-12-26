@@ -41,7 +41,7 @@
         </view>
         <view class="tip orange" style="margin-top:12rpx">
           <icon name="info" color="brand" size="{{26}}" />
-          <text>可查看 {{agentCity}} 的全部团长与全部用户（做好区分）；同城仅授权一个区域代理账号，团长或个人账号只隶属于一个区域代理。</text>
+          <text>可查看 {{agentCity}} 的团长与用户脱敏名单及本组织订单贡献汇总；同城仅授权一个区域代理账号，团长或个人账号只隶属于一个区域代理。</text>
         </view>
         <button class="btn orange block" style="margin-top:16rpx" bindtap="goAgentConsole">查看{{agentCity}}代理数据</button>
       </view>
@@ -88,7 +88,7 @@
       </view>
       <view class="small muted center-link" bindtap="goStatus">查看我的角色与申请进度 ›</view>
 
-      <view class="sec-head"><b>分佣规则说明</b></view>
+      <view class="sec-head"><b>返利与分成规则</b></view>
       <view class="card">
         <view class="rule-list">
           <view class="rule-item" wx:for="{{rulesItems}}" wx:key="index">

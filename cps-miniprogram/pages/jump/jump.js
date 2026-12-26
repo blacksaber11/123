@@ -1,4 +1,5 @@
 const config = require('../../config');
+const share = require('../../utils/share');
 
 function parsePayload(raw) {
   const text = String(raw || '');
@@ -29,6 +30,7 @@ Page({
     opening: false
   },
   onLoad(query) {
+    share.init(this, query);
     const p = parsePayload(query && query.payload);
     const appId = String(p.appId || '');
     const path = String(p.path || '').replace(/^\/+/, '');
@@ -108,5 +110,7 @@ Page({
     } else {
       wx.reLaunch({ url: '/pages/index/index' });
     }
-  }
+  },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 领券省钱 · 自购返现' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 领券省钱 · 自购返现' }); }
 });

@@ -2,7 +2,6 @@
   "enablePullDownRefresh": true,
   "onReachBottomDistance": 120,
   "usingComponents": {
-    "ec-reco": "/components/ec-reco/ec-reco",
-    "store-card": "/components/store-card/store-card"
+    "ec-reco": "/components/ec-reco/ec-reco"
   }
 }

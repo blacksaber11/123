@@ -94,12 +94,15 @@
     const F = Ext.f;
     const tab = F.userTab || 'all';
     const kw = String(F.userKw || '').trim().toLowerCase();
+    const roleFilter = F.userRole || 'all';
+    const roleCounts = { all: all.length, normal: 0, promoter: 0, leader: 0, region_agent: 0, employee: 0 };
+    all.forEach(u => { const r = roleOf(u); roleCounts[r] = (roleCounts[r] || 0) + 1; });
     const baseFiltered = all.filter(u => {
-      if (F.userRole && F.userRole !== 'all' && roleOf(u) !== F.userRole) return false;
+      if (roleFilter !== 'all' && roleOf(u) !== roleFilter) return false;
       if (F.userRisk && F.userRisk !== 'all' && (u.riskStatus || 'normal') !== F.userRisk) return false;
       if (F.userOpened === 'yes' && !u.opened) return false;
       if (F.userOpened === 'no' && u.opened) return false;
-      if (kw && !`${u.id} ${u.nickname || ''} ${u.phoneMask || ''} ${u.realNameMask || ''} ${u.city || ''} ${u.serviceCity || ''}`.toLowerCase().includes(kw)) return false;
+      if (kw && !`${u.id} ${u.nickname || ''} ${u.phone || ''} ${u.phoneMask || ''} ${u.realNameMask || ''} ${u.province || ''} ${u.city || ''} ${u.district || ''} ${u.street || ''} ${u.address || ''} ${u.serviceCity || ''} ${u.lastLoginIp || ''}`.toLowerCase().includes(kw)) return false;
       return true;
     });
     const totalBeans = report.reduce((s, p) => s + (Number(p.buyerBeans) || 0) + (Number(p.shareBeans) || 0) + (Number(p.leaderBeans) || 0), 0);
@@ -113,11 +116,18 @@
       const rows = baseFiltered.map(u => {
         const role = roleOf(u);
         const risk = u.riskStatus || 'normal';
+        const fullPhone = u.phone || u.phoneMask || '';
+        const addr = u.address || [u.province, u.city, u.district, u.street].filter(Boolean).join(' · ');
+        const regionText = [u.province, u.city].filter(Boolean).join(' ');
+        const geoText = (u.lat !== null && u.lat !== undefined && u.lng !== null && u.lng !== undefined) ? `${Number(u.lat).toFixed(3)}, ${Number(u.lng).toFixed(3)}` : '';
+        const dev = u.device || {};
+        const devText = [dev.brand && dev.model ? `${dev.brand} ${dev.model}` : (dev.model || dev.brand || ''), dev.system || '', dev.appVersion ? 'v' + dev.appVersion : ''].filter(Boolean).join(' · ');
         return H.tr([
-          `<div class="cell-user">${V.avatar(u.nickname || u.id, { size: 32 })}<div class="cu-main"><div class="cu-name">${esc(u.nickname || '未设置昵称')}</div><div class="cu-sub">${esc(u.id)}</div></div></div>`,
-          `${H.badge(ROLE_LABEL[role] || role, ROLE_BADGE[role] || 'off')}${u.opened ? ` <span class="badge off">Lv${u.level || 1}</span>` : ''}${u.isLeader && role !== 'leader' ? ' ' + H.badge('团长', 'warn') : ''}<div class="cu-sub">${u.realNameVerified ? '已实名 · ' + esc(u.realNameMask || '') : '未实名'}</div>`,
-          `${esc(u.phoneMask || '未绑定')}<div class="cu-sub">${esc(u.city || u.serviceCity || '未知城市')}</div>`,
-          `${u.teamId ? `<span class="mask">${esc(String(u.teamId).slice(0, 14))}</span>` : '<span class="muted">未入团</span>'}${u.serviceCity ? `<div class="cu-sub">服务城市 ${esc(u.serviceCity)}</div>` : ''}`,
+          `<div class="cell-user">${V.avatar(u.nickname || u.id, { size: 32 })}<div class="cu-main"><div class="cu-name">${esc(u.nickname || '未设置昵称')}${u.hasAvatar ? ' <span class="badge ok">已设头像</span>' : ''}</div><div class="cu-sub">${esc(u.id)}</div></div></div>`,
+          `${H.badge(ROLE_LABEL[role] || role, ROLE_BADGE[role] || 'off')}${u.opened ? ` <span class="badge off">Lv${u.level || 1}</span>` : ''}${u.isLeader && role !== 'leader' ? ' ' + H.badge('团长', 'warn') : ''}<div class="cu-sub">${u.realNameVerified ? '已实名 · ' + esc(u.realNameMask || '') : '未实名'}</div><div class="cu-sub">${u.teamId ? '团队 ' + esc(String(u.teamId).slice(0, 14)) : '未入团'}${u.serviceCity ? ' · 服务 ' + esc(u.serviceCity) : ''}</div>`,
+          `${fullPhone ? `<span class="strong">${esc(fullPhone)}</span>` : '<span class="muted">未绑定手机</span>'}<div class="cu-sub">${u.phoneBound ? '已授权绑定' : '未绑定'}${regionText ? ' · ' + esc(regionText) : ''}${u.serviceCity ? ' · 服务城市 ' + esc(u.serviceCity) : ''}</div>`,
+          `${esc(addr || '未知地址')}${(u.district || u.street) ? `<div class="cu-sub">${esc([u.district, u.street].filter(Boolean).join(' · '))}${geoText ? ' · ' + geoText : ''}</div>` : (geoText ? `<div class="cu-sub">${geoText}</div>` : '')}`,
+          `<span class="small">${dt(u.lastActiveAt || u.lastLoginAt || u.createdAt)}</span><div class="cu-sub">${u.lastLoginIp ? esc(u.lastLoginIp) : '无 IP'}${devText ? ' · ' + esc(devText) : ''}</div>`,
           H.badge(RISK_LABEL[risk] || risk, risk === 'normal' ? 'ok' : 'danger'),
           `<span class="small">${dt(u.createdAt)}</span>`,
           `<button class="btn sm" onclick="adminOpenUserDetail('${escAttr(u.id)}')">详情</button>` +
@@ -129,19 +139,21 @@
       });
       body = `<div class="card">
         <div class="filter-bar">
-          <input class="input" id="extUserKw" style="width:240px" placeholder="搜索昵称 / 用户ID / 手机 / 实名 / 城市" value="${escAttr(F.userKw)}" onkeydown="if(event.key==='Enter')extUserSearch()">
+          <input class="input" id="extUserKw" style="width:260px" placeholder="搜索昵称 / 用户ID / 手机 / 实名 / 城市 / 地址" value="${escAttr(F.userKw)}" onkeydown="if(event.key==='Enter')extUserSearch()">
           <button class="btn" onclick="extUserSearch()">搜索</button>
           <button class="btn ghost" onclick="extUserReset()">重置</button>
           <span class="spacer"></span>
-          <div class="seg">${[['all', '全部身份'], ['normal', '普通用户'], ['promoter', '推客'], ['leader', '团长'], ['region_agent', '区域代理'], ['employee', '员工']].map(([k, l]) => `<button class="${F.userRole === k ? 'active' : ''}" onclick="extUserSetF('userRole','${k}')">${l}</button>`).join('')}</div>
+          <div class="seg">${[['all', '全部用户'], ['normal', '普通用户'], ['promoter', '推客'], ['leader', '团长'], ['region_agent', '区域代理'], ['employee', '员工']].map(([k, l]) => `<button class="${roleFilter === k ? 'active' : ''}" onclick="extUserSetF('userRole','${k}')">${l} <span class="small muted">${roleCounts[k] || 0}</span></button>`).join('')}</div>
         </div>
         <div class="filter-bar" style="background:#fff">
-          ${[['all', '全部风险'], ['normal', '正常'], ['frozen', '已冻结'], ['banned', '已封禁']].map(([k, l]) => `<button class="fchip ${F.userRisk === k ? 'active' : ''}" onclick="extUserSetF('userRisk','${k}')">${l}</button>`).join('')}
+          ${[['all', '全部风险'], ['normal', '正常'], ['frozen', '已冻结'], ['banned', '已封禁']].map(([k, l]) => `<button class="fchip ${(F.userRisk || 'all') === k ? 'active' : ''}" onclick="extUserSetF('userRisk','${k}')">${l}</button>`).join('')}
           <span style="width:10px"></span>
-          ${[['', '全部开通状态'], ['yes', '已开通推客'], ['no', '未开通推客']].map(([k, l]) => `<button class="fchip ${F.userOpened === k ? 'active' : ''}" onclick="extUserSetF('userOpened','${k}')">${l}</button>`).join('')}
-          <span class="spacer small muted">筛选结果 ${baseFiltered.length} / ${all.length} 人</span>
+          ${[['', '全部开通状态'], ['yes', '已开通推客'], ['no', '未开通推客']].map(([k, l]) => `<button class="fchip ${(F.userOpened || '') === k ? 'active' : ''}" onclick="extUserSetF('userOpened','${k}')">${l}</button>`).join('')}
+          <span style="width:10px"></span>
+          <button class="btn sm" onclick="go('us-map','m05')">查看城市用户热力地图</button>
+          <span class="spacer small muted">当前类别：${esc(({ all: '全部用户', normal: '普通用户', promoter: '推客', leader: '团长', region_agent: '区域代理', employee: '员工' }[roleFilter] || roleFilter))} · 筛选结果 ${baseFiltered.length} / 全部 ${all.length} 人</span>
         </div>
-        ${H.table(['用户', '身份 / 实名', '手机 / 城市', '团队 / 服务城市', '风险', '注册时间', '操作'], rows.length ? rows : [`<tr><td colspan="7" style="text-align:center;color:#8a96aa">没有符合条件的用户</td></tr>`], { cls: 'sticky-actions' })}
+        ${H.table(['用户', '身份 / 实名 / 团队', '手机号 / 城市', '地址 / 定位', '设备 / 最近活跃', '风险', '注册时间', '操作'], rows.length ? rows : [`<tr><td colspan="8" style="text-align:center;color:#8a96aa">没有符合条件的用户</td></tr>`], { cls: 'sticky-actions' })}
       </div>`;
     } else if (tab === 'promoters') {
       const levelCounts = [1, 2, 3].map(lv => promoters.filter(p => Number(p.level || 1) === lv).length);
@@ -235,7 +247,7 @@
       }))}</div>`;
     }
 
-    return H.head('用户与推客', '用户、推客、团长、邀请关系与收益一站式管理 · 身份与风控状态清晰可查', [
+    return H.head('用户管理', '全部用户（普通用户 / 推客 / 团长 / 区域代理 / 员工）· 身份筛选、推广订单、下游与订单明细一站式查看', [
       `<button class="btn" onclick="AdminLive.refresh()">刷新数据</button>`
     ]) +
       H.notice('身份可手动设置：用户列表每行可直接「开通推客/调级」「开通团长」「开通区域代理」；推客调级未开通时会自动开通推客；开通区域代理会按城市等级匹配方案、自动生成区域经理管理端账号（初始账号密码在开通成功弹窗中展示）。', 'blue') +
@@ -270,13 +282,37 @@
       const beans = d.beans || {};
       const cash = d.cash || {};
       const stats = d.stats || {};
-      const head = `<div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">${V.avatar(u.nickname || u.id, { size: 46 })}<div style="min-width:0"><div style="font-size:15px;font-weight:700">${esc(u.nickname || '未设置昵称')}</div><div class="small muted">${esc(u.id)} · ${esc(u.phoneMask || '未绑定')}</div></div><div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">${H.badge(ROLE_LABEL[role] || role, ROLE_BADGE[role] || 'off')}${u.opened ? H.badge('Lv' + (u.level || 1), 'info') : ''}${H.badge(RISK_LABEL[risk] || risk, risk === 'normal' ? 'ok' : 'danger')}</div></div>`;
+      const avatarHtml = u.avatar ? `<img src="${esc(u.avatar)}" alt="头像" style="width:46px;height:46px;border-radius:50%;object-fit:cover;flex:none">` : V.avatar(u.nickname || u.id, { size: 46 });
+      const head = `<div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">${avatarHtml}<div style="min-width:0"><div style="font-size:15px;font-weight:700">${esc(u.nickname || '未设置昵称')}</div><div class="small muted">${esc(u.id)} · ${esc(u.phone || u.phoneMask || '未绑定手机')}</div></div><div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">${H.badge(ROLE_LABEL[role] || role, ROLE_BADGE[role] || 'off')}${u.opened ? H.badge('Lv' + (u.level || 1), 'info') : ''}${H.badge(RISK_LABEL[risk] || risk, risk === 'normal' ? 'ok' : 'danger')}</div></div>`;
+      const dev = u.device || {};
+      const locSrcLabel = { gps: 'GPS 精确定位', fuzzy: '微信模糊定位', ip: 'IP 城市定位', manual: '手动选择城市', fallback: '默认城市回退', wx: '微信定位', network: '网络定位' }[u.locationSource] || (u.locationSource || '未记录');
+      const geoText = (u.lat !== null && u.lat !== undefined && u.lng !== null && u.lng !== undefined) ? `${Number(u.lat).toFixed(6)}, ${Number(u.lng).toFixed(6)}` : '—';
+      const contactKv = H.kv([
+        ['手机号', u.phone ? `<span class="strong">${esc(u.phone)}</span>（${u.phoneBound ? '已授权绑定' : '未绑定'}${u.phoneBoundAt ? ' · ' + dt(u.phoneBoundAt) : ''}）` : '未绑定手机号'],
+        ['省 / 市', esc([u.province, u.city].filter(Boolean).join(' / ') || '—')],
+        ['区 / 街道', esc([u.district, u.street].filter(Boolean).join(' / ') || '—')],
+        ['完整地址', esc(u.address || '—')],
+        ['经纬度', geoText],
+        ['定位方式 / 时间', `${esc(locSrcLabel)}${u.locationPrecise ? ' · 精确定位' : ''}${u.locationUpdatedAt ? ' · ' + dt(u.locationUpdatedAt) : ''}`],
+        ['注册来源 / 邀请码', `${u.registerSource === 'invite' ? '邀请注册' : (u.registerSource ? esc(u.registerSource) : '直接注册')}${u.inviteCode ? ' · ' + esc(u.inviteCode) : ''}`]
+      ]);
+      const deviceKv = H.kv([
+        ['最近登录', `${dt(u.lastLoginAt)}${u.lastLoginIp ? ' · IP ' + esc(u.lastLoginIp) : ''} · 累计 ${u.loginCount || 0} 次`],
+        ['最近活跃', dt(u.lastActiveAt)],
+        ['设备型号', esc([dev.brand, dev.model].filter(Boolean).join(' ') || '—')],
+        ['系统 / 基础库', esc([dev.system || '—', '基础库 ' + (dev.SDKVersion || '—'), '微信 ' + (dev.version || '—')].join(' · '))],
+        ['小程序版本', esc(`${dev.appVersion || '—'}${dev.envVersion ? '（' + dev.envVersion + '）' : ''}`)],
+        ['屏幕 / 网络', esc(`${dev.screenWidth || '—'}×${dev.screenHeight || '—'}${dev.pixelRatio ? ' @' + dev.pixelRatio + 'x' : ''}${dev.networkType ? ' · ' + dev.networkType : ''}`)],
+        ['User-Agent', `<span style="word-break:break-all;font-size:11.5px;color:#65748b">${esc(u.lastUserAgent || '—')}</span>`]
+      ]);
       const metric = (k, v, d2) => `<div class="dkpi" style="padding:11px 13px"><div class="dkpi-top" style="font-size:10.5px">${esc(k)}</div><div class="dkpi-val" style="font-size:18px;margin-top:4px">${v}</div><div class="dkpi-foot">${esc(d2 || '')}</div></div>`;
-      const cards = `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin-bottom:14px">
+      const cards = `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:14px">
         ${metric('可用金豆', beans.availableBeans != null ? beans.availableBeans + ' 豆' : '未开通', `待结算 ${beans.pendingBeans || 0} · 累计 ${beans.totalEarnedBeans || 0}`)}
         ${metric('现金余额', cash.availableYuan != null ? '¥' + cash.availableYuan : '未开通', `冻结 ¥${cash.frozenYuan || '0.00'} · 累计提现 ¥${cash.totalWithdrawnYuan || '0.00'}`)}
-        ${metric('累计订单', stats.orders || 0, `已结算 ${stats.creditedOrders || 0} 单`)}
-        ${metric('邀请 / 团队', `${stats.directInvitees || 0} 人`, `${u.teamId ? '已入团' : '未入团'}${u.serviceCity ? ' · ' + u.serviceCity : ''}`)}
+        ${metric('自己下单', stats.orders || 0, `已结算 ${stats.creditedOrders || 0} 单`)}
+        ${metric('推广订单数量', stats.promotionOrders || 0, `已结算 ${stats.promotionCreditedOrders || 0} 单`)}
+        ${metric('直接邀请下级', `${stats.directInvitees || 0} 人`, `${u.teamId ? '已入团' : '未入团'}${u.serviceCity ? ' · ' + u.serviceCity : ''}`)}
+        ${metric('身份 / 等级', ROLE_LABEL[role] || role, `Lv${u.level || 1}${u.isLeader ? ' · 团长' : ''}${role === 'region_agent' ? ' · ' + (u.serviceCity || u.city || '') : ''}`)}
       </div>`;
       const kv = H.kv([
         ['实名认证', u.realNameVerified ? `已实名 ${esc(u.realNameMask || '')}` : '未实名'],
@@ -288,12 +324,167 @@
         ['团长期限', u.isLeader ? (u.roleExpireAt ? `${dt(u.roleExpireAt)}（${u.roleSource === 'admin_grant' ? '管理端开通' : '申请开通'}）` : '未设置到期时间') : '未开通团长'],
         ['收益流水 / 提现', `${stats.profitFlows || 0} 条 / ${stats.withdraws || 0} 笔`]
       ]);
-      openDrawer('用户详情 · ' + (u.nickname || u.id), head + cards + `<div class="card"><div class="card-h"><h3>账户信息</h3></div><div class="card-b">${kv}</div></div>` +
+      openDrawer('用户详情 · ' + (u.nickname || u.id), head + cards + `<div class="card"><div class="card-h"><h3>联系与位置信息</h3><span class="sub">昵称 / 手机 / 地址 / 定位</span></div><div class="card-b">${contactKv}</div></div>` +
+        `<div class="card"><div class="card-h"><h3>设备与活跃信息</h3><span class="sub">设备 / IP / 最近登录与活跃</span></div><div class="card-b">${deviceKv}</div></div>` +
+        `<div class="card"><div class="card-h"><h3>账户信息</h3></div><div class="card-b">${kv}</div></div>` +
+        `<div class="card"><div class="card-h"><h3>推广 / 团队 / 下游分析</h3><span class="sub">按时段查看个人、团队、下游每人产生佣金及每笔订单明细</span></div><div class="card-b" id="userTeamReport" data-uid="${escAttr(u.id)}">${loading('推广与团队分析') ? '<div class="notice blue" style="margin:0">加载中…</div>' : ''}</div></div>` +
         `<div class="card"><div class="card-h"><h3>最近订单</h3><span class="sub">${(d.recentOrders || []).length} 笔</span></div>${H.table(['订单号', '状态', '实付', '时间'], (d.recentOrders || []).slice(0, 8).map(o => H.tr([esc(o.orderNo || o.id), H.badge(o.status || '—', 'off'), yuan(o.payAmount), dt(o.createdAt)])))}</div>` +
         `<div class="card"><div class="card-h"><h3>最近收益流水</h3><span class="sub">${(d.recentFlows || []).length} 条</span></div>${H.table(['类型', '金豆', '金额', '时间'], (d.recentFlows || []).slice(0, 10).map(f => H.tr([esc(f.type || ''), String(f.beans || 0), yuan(Number(f.amountCents || 0) / 100), dt(f.createdAt)])))}</div>`,
         `<button class="btn ghost" onclick="closeDrawer()">关闭</button>` + identityActions(u) +
         (risk === 'normal' ? `<button class="btn danger" onclick="closeDrawer();adminUserRisk('${escAttr(u.id)}','freeze')">冻结账号</button>` : `<button class="btn" onclick="closeDrawer();adminUserRisk('${escAttr(u.id)}','${risk === 'banned' ? 'unban' : 'unfreeze'}')">解除限制</button>`));
+      setTimeout(() => { if (window.adminLoadUserTeamReport) window.adminLoadUserTeamReport(u.id, 30); }, 0);
     } catch (e) { alert('加载用户失败：' + ((e && e.message) || e)); }
+  };
+
+  /* ===== 用户详情：推广 / 团队 / 区域代理 时段佣金与每笔订单分析 ===== */
+  const UTR = { id: '', days: 30, start: 0, end: 0, loading: false, data: null, error: '' };
+  const utrEsc = esc;
+  const utrTs = ms => { const d = new Date(Number(ms)); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+  function utrRangeOf(days) {
+    const now = Date.now();
+    const end = new Date(now); end.setHours(23, 59, 59, 999);
+    if (Number(days) === 0) return { start: Date.UTC(2000, 0, 1), end: end.getTime(), label: '全部时段' };
+    const n = Number(days) || 30;
+    const start = new Date(now - (n - 1) * 86400000); start.setHours(0, 0, 0, 0);
+    return { start: start.getTime(), end: end.getTime(), label: `近 ${n} 天` };
+  }
+  function utrTable(head, rows, emptyText) {
+    return H.table(head, rows.length ? rows : [`<tr><td colspan="${head.length}" style="text-align:center;color:#8a96aa">${utrEsc(emptyText || '暂无数据')}</td></tr>`]);
+  }
+  function renderUserTeamReport(r) {
+    if (!r) return '<div class="notice blue" style="margin:0">暂无数据</div>';
+    const p = r.personal || {};
+    const e = p.earned || {};
+    const range = r.range || {};
+    const presetBtns = [[7, '近7天'], [30, '近30天'], [90, '近90天'], [0, '全部时段']].map(([d, label]) => `<button class="btn sm ${Number(UTR.days) === d ? 'primary' : ''}" onclick="adminUserReportPreset(${d})">${label}</button>`).join(' ');
+    const startVal = utrTs(UTR.start || range.start);
+    const endVal = utrTs(UTR.end || range.end);
+    const header = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <div class="seg">${presetBtns}</div>
+      <span class="small muted">时段：</span><input class="input" type="date" id="utrStart" value="${startVal}" style="width:140px">
+      <span class="small muted">至</span><input class="input" type="date" id="utrEnd" value="${endVal}" style="width:140px">
+      <button class="btn sm" onclick="adminUserReportRange()">查询</button>
+      <span class="small muted">当前：${utrEsc(range.startText || startVal)} ~ ${utrEsc(range.endText || endVal)}</span>
+    </div>`;
+    const stat = (label, val, sub) => `<div class="dkpi" style="padding:10px 12px"><div class="dkpi-top" style="font-size:10.5px">${utrEsc(label)}</div><div class="dkpi-val" style="font-size:17px;margin-top:3px">${val}</div><div class="dkpi-foot">${utrEsc(sub || '')}</div></div>`;
+    const summary = `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px">
+      ${stat('本人下单', `${p.selfOrders || 0} 单`, `有效 ${p.selfValidOrders || 0} 单 · GMV ¥${p.selfGmvYuan || '0.00'}`)}
+      ${stat('个人佣金合计', `¥${e.totalYuan || '0.00'}`, `自购 ¥${e.buyerYuan || '0.00'} · 分享 ¥${e.shareYuan || '0.00'}`)}
+      ${stat('团长佣金', `¥${e.leaderYuan || '0.00'}`, e.leaderCents ? '团长管理奖（时段内）' : '非团长或无团长佣金')}
+      ${stat('区域代理佣金', `¥${e.regionalYuan || '0.00'}`, e.regionalCents ? '区域代理津贴（时段内）' : '非区域代理或无佣金')}
+      ${stat('推广订单', `${p.promotionOrders || 0} 单`, `推广 GMV ¥${p.promotionGmvYuan || '0.00'}`)}
+      ${stat('下级人数', `${(r.downlines || []).length} 人`, '直接邀请 + 团队成员')}
+      ${stat('本人自购佣金', `¥${e.buyerYuan || '0.00'}`, `${(p.selfOrders || 0)} 单自购返利`)}
+      ${stat('分享/推客佣金', `¥${e.shareYuan || '0.00'}`, '推广订单带来的佣金')}
+    </div>`;
+    const downRows = (r.downlines || []).map(d => H.tr([
+      `<span class="strong">${utrEsc(d.nickname || d.userId)}</span><div class="small muted">${utrEsc(d.phone || '')} · ${utrEsc(d.userId)}</div>`,
+      `${H.badge(d.roleLabel || d.role || '—', 'info')}<div class="small muted">Lv${d.level || 1}${d.isLeader ? ' · 团长' : ''}${d.city ? ' · ' + utrEsc(d.city) : ''}</div>`,
+      H.badge(d.relation || '下级', d.relation === '团队成员' ? 'warn' : 'off'),
+      `${d.selfOrders || 0} 单<div class="small muted">GMV ¥${d.selfGmvYuan || '0.00'}</div>`,
+      `${d.promotionOrders || 0} 单<div class="small muted">GMV ¥${d.promotionGmvYuan || '0.00'}</div>`,
+      `<span class="strong">${d.earnedBeans || 0} 豆</span><div class="small muted">¥${d.earnedYuan || '0.00'}（自购 ${d.buyerBeans || 0} / 分享 ${d.shareBeans || 0} / 团长 ${d.leaderBeans || 0} / 区域 ${d.regionalBeans || 0}）</div>`,
+      d.lastOrderAt ? `<span class="small">${dt(d.lastOrderAt)}</span>` : '<span class="muted">—</span>'
+    ]));
+    const downSection = `<div class="card-h" style="padding:6px 0 8px;border:0"><h3>下游详情</h3><span class="sub">共 ${(r.downlines || []).length} 人 · 每人自己下单/推广订单及产生佣金</span></div>` +
+      utrTable(['下级用户', '身份', '关系', '自己下单', '推广订单', '产生佣金', '最近下单'], downRows, '该用户暂无直接下级或团队成员');
+
+    const orderRows = (r.orders || []).map(o => H.tr([
+      `<span class="small">${dt(o.createdAt)}</span><div class="small muted">${utrEsc(o.orderNo)}</div>`,
+      `<span class="small">${utrEsc(o.productTitle || '')}</span><div class="small muted">${utrEsc(o.platform || '')}</div>`,
+      `<span class="strong">${utrEsc(o.buyerNickname || o.buyerId || '—')}</span><div class="small muted">${utrEsc(o.buyerPhone || '')}</div>`,
+      o.sharerId ? `${utrEsc(o.sharerNickname || o.sharerId)}<div class="small muted">${utrEsc(o.sharerId)}</div>` : '<span class="muted">无（自购）</span>',
+      o.leaderId ? utrEsc(o.leaderNickname || o.leaderId) : '<span class="muted">—</span>',
+      o.regionalAgentId ? utrEsc(o.regionalAgentNickname || o.regionalAgentId) : '<span class="muted">—</span>',
+      `<span class="strong">¥${o.payYuan || '0.00'}</span>`,
+      H.badge(o.statusLabel || o.status || '—', ['credited', 'completed'].includes(o.status) ? 'ok' : ['refunded', 'reversed'].includes(o.status) ? 'off' : 'warn'),
+      `¥${o.buyerSelfYuan || '0.00'}`,
+      `¥${o.shareYuan || '0.00'}`,
+      `¥${o.leaderYuan || '0.00'}`,
+      `¥${o.regionalYuan || '0.00'}`,
+      `<span class="strong">¥${o.chainYuan || '0.00'}</span>`
+    ]));
+    const orderSection = `<div class="card-h" style="padding:14px 0 8px;border:0"><h3>每笔订单情况</h3><span class="sub">最多展示最近 200 笔 · 只有已确认收货生成分润快照的订单才有佣金金额</span></div>` +
+      utrTable(['时间 / 订单号', '商品', '下单用户', '上级（分享人）', '团长', '区域经理', '实付', '状态', '自购返利', '推客佣金', '团长佣金', '区域代理佣金', '合计佣金'], orderRows, '所选时段暂无相关订单');
+
+    let teamSection = '';
+    if (r.team) {
+      const t = r.team.totals || {};
+      const mRows = (r.team.members || []).map(m => H.tr([
+        `<span class="strong">${utrEsc(m.nickname || m.userId)}</span><div class="small muted">${utrEsc(m.phone || '')} · ${utrEsc(m.userId)}</div>`,
+        `${H.badge(m.role || '—', 'info')}<div class="small muted">Lv${m.level || 1}${m.isLeader ? ' · 团长' : ''}</div>`,
+        `${m.selfOrders || 0} 单<div class="small muted">GMV ¥${m.selfGmvYuan || '0.00'}</div>`,
+        `${m.promotionOrders || 0} 单<div class="small muted">GMV ¥${m.promotionGmvYuan || '0.00'}</div>`,
+        `<span class="strong">${m.earnedBeans || 0} 豆</span><div class="small muted">¥${m.earnedYuan || '0.00'}（自购 ${m.buyerBeans || 0} / 分享 ${m.shareBeans || 0}）</div>`,
+        `<span class="strong">¥${m.generatedYuan || '0.00'}</span><div class="small muted">其订单产生的全链佣金</div>`,
+        m.lastOrderAt ? `<span class="small">${dt(m.lastOrderAt)}</span>` : '<span class="muted">—</span>'
+      ]));
+      teamSection = `<div class="card-h" style="padding:14px 0 8px;border:0"><h3>团长视角：个人与团队情况</h3><span class="sub">${utrEsc(r.team.teamName || '')} · 成员 ${r.team.memberCount || 0} 人</span></div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px">
+          ${stat('团队订单', `${t.orders || 0} 单`, `有效 ${t.validOrders || 0} 单 · GMV ¥${t.gmvYuan || '0.00'}`)}
+          ${stat('团队产生佣金', `¥${t.chainYuan || '0.00'}`, `自购 ¥${t.buyerYuan || '0.00'} · 分享 ¥${t.shareYuan || '0.00'}`)}
+          ${stat('团长佣金（本人）', `¥${t.leaderAwardYuan || '0.00'}`, '时段内团长管理奖')}
+          ${stat('成员数', `${r.team.memberCount || 0} 人`, '团队内非团长成员')}
+        </div>` +
+        utrTable(['团队成员', '身份', '自己下单', '推广订单', '个人获得佣金', '产生佣金（其订单）', '最近下单'], mRows, '团队暂无成员');
+    }
+
+    let regionalSection = '';
+    if (r.regional) {
+      const rt = r.regional.totals || {};
+      const lRows = (r.regional.leaders || []).map(l => H.tr([
+        `<span class="strong">${utrEsc(l.nickname || l.userId)}</span><div class="small muted">${utrEsc(l.phone || '')} · ${utrEsc(l.userId)}</div>`,
+        `${utrEsc(l.teamName || '—')}<div class="small muted">${utrEsc(l.city || '')} · 成员 ${l.memberCount || 0} 人</div>`,
+        `${l.orders || 0} 单<div class="small muted">有效 ${l.validOrders || 0} 单</div>`,
+        `<span class="strong">¥${l.gmvYuan || '0.00'}</span><div class="small muted">净佣金 ¥${l.netCYuan || '0.00'}</div>`,
+        `<span class="strong">¥${l.totalCommissionYuan || '0.00'}</span>`,
+        `<span class="strong">¥${l.leaderYuan || '0.00'}</span>`,
+        `<span class="strong" style="color:#d6452a">¥${l.regionalYuan || '0.00'}</span>`
+      ]));
+      regionalSection = `<div class="card-h" style="padding:14px 0 8px;border:0"><h3>区域经理视角：下游团长与区域代理佣金</h3><span class="sub">代理城市：${utrEsc((r.regional.cities || []).join('、') || '—')} · 下游团长 ${r.regional.leaderCount || 0} 人</span></div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px">
+          ${stat('区域订单', `${rt.orders || 0} 单`, `有效 ${rt.validOrders || 0} 单 · GMV ¥${rt.gmvYuan || '0.00'}`)}
+          ${stat('团队产生佣金', `¥${rt.teamCommissionYuan || '0.00'}`, `团长佣金合计 ¥${rt.teamLeaderAwardYuan || '0.00'}`)}
+          ${stat('我的区域代理佣金', `¥${rt.regionalAwardYuan || '0.00'}`, `${rt.regionalAwardBeans || 0} 豆（时段内）`)}
+          ${stat('下游团长', `${r.regional.leaderCount || 0} 人`, `覆盖 ${(r.regional.cities || []).length} 个代理城市`)}
+        </div>` +
+        utrTable(['下游团长', '团队 / 城市', '订单数', 'GMV', '团队产生佣金', '团长佣金', '我的区域代理佣金'], lRows, '该区域暂无下游团长数据');
+    }
+
+    return header + summary + `<div class="card" style="margin-bottom:10px"><div class="card-b" style="padding-bottom:8px">${downSection}</div></div>` +
+      (teamSection ? `<div class="card" style="margin-bottom:10px"><div class="card-b" style="padding-bottom:8px">${teamSection}</div></div>` : '') +
+      (regionalSection ? `<div class="card" style="margin-bottom:10px"><div class="card-b" style="padding-bottom:8px">${regionalSection}</div></div>` : '') +
+      `<div class="card"><div class="card-b" style="padding-bottom:8px">${orderSection}</div></div>`;
+  }
+  window.adminLoadUserTeamReport = async function (id, days) {
+    UTR.id = id; UTR.days = Number(days != null ? days : UTR.days) || 30;
+    if (days != null) { const rg = utrRangeOf(UTR.days); UTR.start = rg.start; UTR.end = rg.end; }
+    if (!UTR.start || !UTR.end) { const rg = utrRangeOf(UTR.days); UTR.start = rg.start; UTR.end = rg.end; }
+    const box = document.getElementById('userTeamReport');
+    if (!box) return;
+    box.innerHTML = '<div class="notice blue" style="margin:0">正在统计所选时段个人 / 团队 / 下游佣金与订单…</div>';
+    try {
+      const data = await AdminAPI.userTeamReport(id, { start: UTR.start, end: UTR.end });
+      UTR.data = data;
+      const cur = document.getElementById('userTeamReport');
+      if (cur) cur.innerHTML = renderUserTeamReport(data);
+    } catch (err) {
+      const cur = document.getElementById('userTeamReport');
+      if (cur) cur.innerHTML = `<div class="notice orange" style="margin:0">加载失败：${esc((err && err.message) || err)} <button class="btn sm" onclick="adminLoadUserTeamReport('${escAttr(id)}')">重试</button></div>`;
+    }
+  };
+  window.adminUserReportPreset = function (days) {
+    const rg = utrRangeOf(days);
+    UTR.days = days; UTR.start = rg.start; UTR.end = rg.end;
+    window.adminLoadUserTeamReport(UTR.id, days);
+  };
+  window.adminUserReportRange = function () {
+    const sEl = document.getElementById('utrStart'); const eEl = document.getElementById('utrEnd');
+    const s = sEl && sEl.value ? new Date(sEl.value + 'T00:00:00').getTime() : 0;
+    const e = eEl && eEl.value ? new Date(eEl.value + 'T23:59:59.999').getTime() : 0;
+    if (!Number.isFinite(s) || !Number.isFinite(e) || s > e) { alert('请选择正确的开始与结束日期'); return; }
+    UTR.days = -1; UTR.start = s; UTR.end = e;
+    window.adminLoadUserTeamReport(UTR.id, null);
   };
 
   /* 管理端直接开通 / 续期团长：客服确认收款后，按账号开通并设置到期日期 */

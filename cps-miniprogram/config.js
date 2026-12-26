@@ -29,10 +29,20 @@ function isValidMiniAppId(appId) {
   return MINI_APP_ID_RE.test(String(appId || '').trim());
 }
 
+// 中台动态追加的直跳小程序白名单（后续接入拼多多/抖音等新平台只改中台配置，无需重发小程序）
+const dynamicTargetAppIds = [];
+function setDynamicTargetAppIds(list) {
+  dynamicTargetAppIds.length = 0;
+  (Array.isArray(list) ? list : []).forEach(v => {
+    const id = String(v || '').trim();
+    if (MINI_APP_ID_RE.test(id) && dynamicTargetAppIds.indexOf(id) < 0) dynamicTargetAppIds.push(id);
+  });
+}
+
 // 防止服务端 / 中间人下发任意小程序 AppID：只允许白名单内目标
 function isAllowedTargetAppId(appId) {
   const id = String(appId || '').trim();
-  return isValidMiniAppId(id) && TARGET_APP_IDS.indexOf(id) >= 0;
+  return isValidMiniAppId(id) && (TARGET_APP_IDS.indexOf(id) >= 0 || dynamicTargetAppIds.indexOf(id) >= 0);
 }
 
 // 目标小程序路径安全校验：禁止控制字符、空白、目录穿越（含 URL 编码形式）
@@ -47,11 +57,12 @@ function isSafeMiniPath(rawPath) {
 
 module.exports = {
   // 小程序版本号唯一来源：页面内展示与上传脚本均读取此值，发版时只改这里
-  APP_VERSION: '1.1.2',
+  APP_VERSION: '1.4.5',
   API_BASE_DEVELOP: 'http://127.0.0.1:3100',
   API_BASE_PRODUCTION: 'https://sljh.qining.xin',
   TARGET_APP_IDS,
   isValidMiniAppId,
+  setDynamicTargetAppIds,
   isAllowedTargetAppId,
   isSafeMiniPath
 };

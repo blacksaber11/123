@@ -3,19 +3,30 @@ const API = require('../../utils/api');
 const reco = require('../../utils/reco');
 const location = require('../../utils/location');
 const nav = require('../../utils/nav');
+const share = require('../../utils/share');
 
 function money(n) {
   const v = Number(n) || 0;
   return v.toFixed(v % 1 === 0 ? 0 : 1);
 }
 
-// 首页每个分组只渲染首屏少量商品（美团式：首屏小数据 + 查看更多分页加载），
-// 避免单次 setData 超过微信 1MB 上限导致整页无商品。
-const HOME_PREVIEW = 6;
-// 大牌推荐：一个品牌一个窗口，按大品牌到小品牌（同层级佣金优先）排序，首页默认展示 8 个（4 列 × 2 行不留空位）
-const HOME_BRAND_PREVIEW = 8;
+// 首页每个分组首屏展示数量：首屏给足 12 个（2 列 × 6 行），用户进来就有得挑；
+// 继续下滑/触底时逐批追加，同时保留「查看全部」进入分组页看完整列表，避免单次 setData 超 1MB。
+const HOME_PREVIEW = 12;
+const HOME_LOAD_STEP = 12;
+const HOME_MAX_PREVIEW = 60;
+// 大牌推荐：一个品牌一个窗口，按大品牌到小品牌（同层级佣金优先）排序，首页默认展示 12 个（4 列 × 3 行）
+const HOME_BRAND_PREVIEW = 12;
+const HOME_BRAND_LOAD_STEP = 8;
+const HOME_BRAND_MAX = 28;
+function sameCityName(a, b) {
+  const x = String(a || '').replace(/市$/, '').trim();
+  const y = String(b || '').replace(/市$/, '').trim();
+  return !x || !y || x === y;
+}
 
-function cardView(p) {
+// hideDist：街道级定位用的是街道中心坐标，不展示精确距离，仅保留评分/配送时长/销量
+function cardView(p, hideDist) {
   const priceNum = Number(p.price) || 0;
   const origNum = Number(p.origPrice) || 0;
   const saved = Math.max(0, origNum - priceNum);
@@ -23,7 +34,7 @@ function cardView(p) {
   const netPrice = beans > 0 ? Math.max(0, priceNum - beans / 100) : 0;
   const metaBits = [
     p.rating ? '★ ' + p.rating : '',
-    p.distanceText || (p.scene === 'waimai' && p.deliveryDuration ? '约' + p.deliveryDuration + '分钟' : ''),
+    (!hideDist && p.distanceText) || (p.scene === 'waimai' && p.deliveryDuration ? '约' + p.deliveryDuration + '分钟' : ''),
     p.sold ? '已售 ' + p.sold : ''
   ].filter(Boolean);
   return {
@@ -45,16 +56,18 @@ function cardView(p) {
 Page({
   data: {
     notice: '',
-    city: '南京市',
-    cityName: '南京市',
+    city: '定位中…',
+    cityName: '',
     cityPrecise: false,
     locating: false,
     stateText: '未开通推客',
     scenes: [],
     groups: [],
+    homeExpand: 1,
     platforms: [],
     platform: '',
     loading: true,
+    loadingMore: false,
     offline: false,
     offlineReason: '',
     opened: false,
@@ -66,26 +79,74 @@ Page({
     showProfile: false,
     profileNick: '',
     profileAvatar: '',
+    profilePhoneBound: false,
+    profilePhoneMask: '',
     profileSaving: false
   },
   onLoad(query) {
-    if (query && query.inviteCode) API.setPendingInvite(query.inviteCode);
+    share.init(this, query);
     // 本地列表稳定打散 seed：页面生命周期内固定，避免每次重绘顺序乱闪
     this._localSeed = Math.floor(Math.random() * 997) + 1;
-    this.syncLocLabel();
+    const app0 = getApp();
+    const ipPending0 = !!(app0 && app0.globalData && app0.globalData.ipPending);
+    this._feedCity = ipPending0 ? '' : ((location.current() || {}).city || '');
+    if (!ipPending0) this.syncLocLabel();
     this.setData({ scenes: this.buildScenes() });
-    // 本地缓存秒开 / 首页兜底 / 增量同步完成时都会触发重绘，首屏不必等待全量目录下载
-    this._offUpdate = catalog.onUpdate(() => { this.applyFeed(); });
+    // 本地缓存秒开 / 首页兜底 / bootstrap / 增量同步完成时都会触发重绘，首屏不必等待全量目录下载
+    this._offUpdate = catalog.onUpdate(() => { this.syncCatalogUser(); this.applyFeed(); });
   },
   onUnload() {
     if (this._offUpdate) { this._offUpdate(); this._offUpdate = null; }
   },
-  onShow() {
+  /** 拿到登录结果或目录更新时立即同步顶部用户信息，不让用户栏等完整目录同步 */
+  syncCatalogUser() {
+    const st = catalog.getState() || {};
+    const u = st.user || API.user || null;
+    if (!u && !API.token) return;
+    const loggedIn = !!(API.token && u);
+    const isEmployee = API.isEmployee();
+    const opened = !!st.opened || !!(u && u.opened);
+    const patch = {
+      loggedIn, isEmployee,
+      opened: isEmployee ? false : opened,
+      stateText: isEmployee ? '员工账号' : (opened ? '已开通推客' : '未开通推客'),
+      userNick: (u && u.nickname) || '',
+      userAvatar: (u && u.avatar) || '',
+      notice: st.notice || catalog.NOTICE_DEFAULT,
+      offline: !!st.offline,
+      offlineReason: st.offlineReason || '',
+      profilePhoneBound: !!(u && u.phoneBound),
+      profilePhoneMask: (u && u.phone) || ''
+    };
+    const d = this.data;
+    const changed = Object.keys(patch).some((k) => d[k] !== patch[k]);
+    if (changed) this.setData(patch);
+  },
+  async onShow() {
+    if (typeof this.getTabBar === 'function' && this.getTabBar()) this.getTabBar().setData({ active: 'home' });
     const app = getApp();
     if (app && app.globalData) app.globalData.homeSeq = (app.globalData.homeSeq || 0) + 1;
+    // 启动时正在按 IP 识别城市：首页先显示「定位中」，绝不先渲染南京或旧城市
+    if (app && app.globalData && app.globalData.ipPending && app.globalData.ipReady) {
+      this.setData({ city: '定位中…', cityName: '', locating: true, loading: true, loadingText: '正在识别所在城市…', groups: [], platforms: [], platform: '' });
+      try { await app.globalData.ipReady; } catch (e) { /* 忽略 */ }
+      this.setData({ locating: false });
+    }
     this.syncLocLabel();
+    const cached = location.cached();
+    // IP 识别完成后立即加载当地商品
     this.refresh(false);
-    this.ensureLocated();
+    if (!cached || !cached.city) {
+      // 后台识别真实城市；若与正在展示的城市不同再切换刷新
+      location.ensureCity().then((loc) => {
+        if (!loc || !loc.city) return;
+        this.syncLocLabel();
+        const nowCity = (location.current() || {}).city || '';
+        if (nowCity && nowCity !== (this.data.cityName || '')) this.refresh(false);
+      }).catch(() => {});
+    } else {
+      this.ensureLocated(false);
+    }
     this.refreshUnread();
   },
   async refreshUnread() {
@@ -107,36 +168,36 @@ Page({
       color: s.color, ink: s.ink
     }));
   },
-  /* 同步顶部定位标签：精确到街道时显示「区 · 街道」，完整标签在城市页展示，避免被截断只看到市名 */
+  /* 同步顶部定位标签：显示已选/已定位位置（区 · 街道 或 城市），不主动请求权限 */
   syncLocLabel() {
     const c = location.current();
-    this.setData({ city: c.shortLabel || c.label || c.city, cityName: c.city || '', cityPrecise: !!c.precise });
+    const label = (c && (c.shortLabel || c.label || c.city)) || '选择位置';
+    this.setData({
+      city: label,
+      cityName: (c && c.city) || '',
+      cityPrecise: !!(c && c.precise),
+      cityLevelPrompt: !!(c && !c.precise && c.accuracy !== 'district')
+    });
   },
-  /* 首次进入或缓存过期时调起定位：定位接口 → 服务端逆地理到街道（失败按全国城市坐标就近匹配）→ 重新加载附近商品 */
-  async ensureLocated() {
+  /* 不申请 GPS 权限：已有本机定位（手动地址 / 上次识别城市）时直接复用，仅首次无定位时才用服务端 IP 识别城市。 */
+  async ensureLocated(force) {
     if (this._locating) return;
-    const c = location.cached();
-    const freshOk = c && c.updatedAt && (Date.now() - c.updatedAt < 30 * 60 * 1000)
-      && (c.manual || c.source === 'ip' || (c.lat !== undefined && c.lat !== null && !c.denied));
-    if (freshOk) return;
-    if (c && c.denied && Date.now() - c.updatedAt < 30 * 60 * 1000) {
-      if (!this._deniedTip) {
-        this._deniedTip = true;
-        wx.showToast({ title: '未开启定位，当前展示默认城市，可点顶部选择城市', icon: 'none', duration: 2600 });
-      }
-      return;
-    }
+    const cached = location.cached();
+    if (!force && cached && cached.city) return;
+    const beforeCity = (location.current() || {}).city || '';
     this._locating = true;
     this.setData({ locating: true });
     try {
-      const loc = await location.locate(false).catch(() => null);
-      if (loc && loc.city) {
-        this.setData({ city: loc.shortLabel || loc.label || loc.city, cityName: loc.city, cityPrecise: !!loc.precise });
-        if (loc.denied && !this._deniedTip) {
-          this._deniedTip = true;
-          wx.showToast({ title: '未开启定位，当前展示默认城市，可点顶部选择城市', icon: 'none', duration: 2600 });
-        }
-        await this.refresh(true);
+      const loc = await location.locate(!!force).catch(() => null);
+      if (!loc) return;
+      this.syncLocLabel();
+      // 只有首次 IP 识别的城市与当前不同才刷新目录；相同城市不强制重载，避免每次进首页都等网络
+      if ((loc.city || '') && loc.city !== beforeCity) {
+        await this.refresh(false);
+      }
+      if (!loc.precise && !this._locationHintShown) {
+        this._locationHintShown = true;
+        wx.showToast({ title: '已识别所在城市，点左上角设置小区/街道，附近推荐更精准', icon: 'none', duration: 2600 });
       }
     } finally {
       this._locating = false;
@@ -144,22 +205,51 @@ Page({
     }
   },
   async refresh(force) {
-    const locNow = location.current();
+    let locNow = location.current();
+    const app = getApp();
+    if ((!locNow || !locNow.city) && app && app.globalData && app.globalData.ipPending && app.globalData.ipReady) {
+      this.setData({ city: '定位中…', cityName: '', locating: true, loading: true, loadingText: '正在识别所在城市…', groups: [], platforms: [], platform: '' });
+      try { await app.globalData.ipReady; } catch (e) { /* 忽略 */ }
+      this.setData({ locating: false });
+      locNow = location.current();
+    }
+    if (!locNow || !locNow.city) {
+      // 还没有 IP 城市（识别中或识别失败）：不加载任何默认城市（如南京）商品
+      const failed = !!(locNow && locNow.ipFailed);
+      this.setData({
+        city: failed ? '定位失败' : '定位中…',
+        cityName: '',
+        groups: [], platforms: [], platform: '',
+        loading: !failed,
+        loadingMore: false,
+        loadingText: failed ? '未能识别所在城市，点击顶部位置手动选择' : '正在识别所在城市…'
+      });
+      return;
+    }
     const prevCity = this.data.cityName || '';
-    const cityChanged = !!(locNow && locNow.city && prevCity && locNow.city !== prevCity);
+    const feedCity = this._feedCity || '';
+    const cityChanged = !!(locNow && locNow.city && ((prevCity && locNow.city !== prevCity) || (feedCity && locNow.city !== feedCity)));
     const patch = {
       loading: cityChanged || (this.data.groups || []).length === 0,
       loadingText: `正在加载${(locNow && locNow.city) || this.data.cityName || '当前城市'}优惠…`
     };
     if (cityChanged) {
-      // 切换城市：先清空旧城市内容并展示加载进度，避免短暂展示错城市商品或空页面无反馈
+      // 切换城市：立即清空旧城市内容并展示加载进度，同时重置首页展开批次，避免短暂展示错城市商品
       patch.groups = [];
+      patch.platforms = [];
+      patch.platform = '';
+      patch.homeExpand = 1;
       patch.city = locNow.shortLabel || locNow.label || locNow.city;
       patch.cityName = locNow.city;
       patch.cityPrecise = !!locNow.precise;
+      try { if (wx.pageScrollTo) wx.pageScrollTo({ scrollTop: 0, duration: 0 }); } catch (e) { /* 忽略 */ }
     }
+    this._feedCity = (locNow && locNow.city) || this._feedCity || '';
     this.setData(patch);
-    const st = await catalog.load(!!force);
+    // 先用已有的内存/本地缓存立即渲染首屏，再在后台静默增量同步，避免每次进入首页都长时间等待南京优惠加载
+    const loadP = catalog.load(!!force);
+    this.applyFeed();
+    const st = await loadP;
     const scenes = this.buildScenes();
     const opened = !!st.opened;
     const u = st.user || API.user || null;
@@ -177,6 +267,8 @@ Page({
       isEmployee,
       userNick: (u && u.nickname) || '',
       userAvatar: (u && u.avatar) || '',
+      profilePhoneBound: !!(u && u.phoneBound),
+      profilePhoneMask: (u && u.phone) || '',
       stateText: isEmployee ? '员工账号' : (opened ? '已开通推客' : '未开通推客')
     });
     this.applyFeed();
@@ -194,8 +286,29 @@ Page({
     this.setData({
       showProfile: true,
       profileNick: nick && nick !== '微信用户' ? nick : '',
-      profileAvatar: avatar || ''
+      profileAvatar: avatar || '',
+      profilePhoneBound: !!user.phoneBound,
+      profilePhoneMask: user.phone || ''
     });
+  },
+  /** 资料弹窗内可选授权手机号：拿到微信 code 上报绑定，便于管理端与客服联系 */
+  async onProfileGetPhone(e) {
+    const detail = (e && e.detail) || {};
+    if (!detail.code) {
+      const msg = String(detail.errMsg || '');
+      if (/deny|cancel/i.test(msg)) wx.showToast({ title: '已取消手机号授权', icon: 'none' });
+      else wx.showToast({ title: '未获取到手机号授权，请重试', icon: 'none' });
+      return;
+    }
+    try {
+      await API.ensureLogin();
+      const res = await API.bindPhone(detail.code, { agreed: true });
+      const u = (res && res.user) || API.user || {};
+      this.setData({ profilePhoneBound: !!(u.phoneBound || u.phone), profilePhoneMask: u.phone || '' });
+      wx.showToast({ title: '手机号授权成功', icon: 'success' });
+    } catch (err) {
+      wx.showToast({ title: String((err && err.message) || '授权失败，请重试').slice(0, 20), icon: 'none' });
+    }
   },
   onProfileNickInput(e) {
     this.setData({ profileNick: (e && e.detail && e.detail.value) || '' });
@@ -267,6 +380,12 @@ Page({
   },
   noop() {},
   onReachBottom() {
+    // 首页分组内逐批追加更多当地商品，不用先跳到分组页；追加到底后继续由底部推荐流补位
+    const groups = this.data.groups || [];
+    const hasMoreGroups = groups.some(g => g && g.canExpand);
+    if (hasMoreGroups) {
+      this.setData({ homeExpand: (Number(this.data.homeExpand) || 1) + 1 }, () => this.applyFeed());
+    }
     const c = this.selectComponent('#ecReco');
     if (c && c.loadMore) c.loadMore();
   },
@@ -274,10 +393,24 @@ Page({
    * 首页商品分组：
    * 1) 每次只展示一家 CPS 平台的内容（不与其它平台混放，不做跨平台比较）；
    * 2) 同一平台内展示多个内容分组（大牌精选 / 人气美食 / 休闲玩乐 / 周末出游 / 居家好物）；
-   * 3) 组内排序：附近 + 中低合适价格带 + 爱吃爱玩的本地生活优先，再叠加用户点击习惯；高佣高价后置。
+   * 3) 组内排序：本地城市优先 → 当地销量高优先 → 用户点击习惯；高佣高价后置。
    */
   applyFeed() {
     const st = catalog.getState();
+    const curLoc = location.current();
+    const scopeCity = String(st.cacheScope || '').split('|')[0];
+    // 目录缓存还停留在旧城市时不渲染旧商品：等新城市首批当地商品到达后自动重绘
+    if (curLoc && curLoc.city && scopeCity && !sameCityName(scopeCity, curLoc.city)) {
+      this.setData({
+        platform: '', platforms: [], groups: [], loading: true, loadingMore: true,
+        loadingText: '正在加载' + (curLoc.city || '当地') + '本地优惠…'
+      });
+      return;
+    }
+    this._feedCity = (curLoc && curLoc.city) || this._feedCity || '';
+    const expand = Math.max(1, Number(this.data.homeExpand) || 1);
+    const previewLimit = Math.min(HOME_MAX_PREVIEW, HOME_PREVIEW + (expand - 1) * HOME_LOAD_STEP);
+    const brandLimit = Math.min(HOME_BRAND_MAX, HOME_BRAND_PREVIEW + (expand - 1) * HOME_BRAND_LOAD_STEP);
     const cats = catalog.homeCategories();
     const platforms = catalog.homePlatforms();
     // 首页固定展示本地生活（不切换平台）：按默认顺序取有本地生活内容的平台（美团优先），
@@ -288,43 +421,51 @@ Page({
     );
     const platform = (localPlatforms.length ? localPlatforms : platforms)[0] || '';
     if (!platform) {
-      this.setData({ platform: '', platforms, groups: [], loading: !!st.loading, loadingText: st.loadingText || '' });
+      this.setData({ platform: '', platforms, groups: [], loading: !!st.loading, loadingMore: false, loadingText: st.loadingText || '' });
       return;
     }
     const hist = reco.history();
+    // 定位后附近商品已按距离排前，卡片直接展示距离信息，便于用户感知附近推荐
+    const hideDist = false;
     const groups = cats.map((c, idx) => {
       if (c.key === 'brand') {
         // 大牌推荐：只推荐本地生活商品，一个品牌一个窗口，高佣金大牌排前面
         const wins = catalog.homeBrands(platform);
         if (!wins.length) return null;
-        const top = wins.slice(0, HOME_BRAND_PREVIEW);
+        const top = wins.slice(0, brandLimit);
         return {
           key: c.key, name: c.name, platform, brandMode: true,
           brands: top,
           total: wins.length,
-          hasMore: true,
+          hasMore: wins.length > top.length,
+          canExpand: wins.length > top.length && top.length < HOME_BRAND_MAX,
           best: 1e6 + (Number(top[0].bestBeans) || 0), idx
         };
       }
       const raw = catalog.homeFeed(c.key).filter(p => p.platform === platform);
       if (!raw.length) return null;
-      // 保留“附近 + 中低合适价格带 + 爱吃爱玩”的基础顺序，再叠加点击习惯；按门店轮流排列避免一家店占满半页
-      const ranked = catalog.diversifyByStore(reco.rank(raw, hist, { seed: this._localSeed || 1 }));
+      // 各类别按本地销量高优先，销量相同再按用户点击习惯排序
+      const ranked = reco.rank(raw, hist, { seed: this._localSeed || 1 });
       const best = ranked.length ? reco.interestScore(ranked[0], hist) : 0;
+      const shown = ranked.slice(0, previewLimit);
       return {
         key: c.key, name: c.name, platform,
-        // 首屏只下发预览商品，完整列表进入分组页分页加载
-        items: ranked.slice(0, HOME_PREVIEW).map(cardView),
+        items: shown.map(p => cardView(p, hideDist)),
         total: ranked.length,
-        hasMore: ranked.length > HOME_PREVIEW,
+        hasMore: ranked.length > shown.length,
+        canExpand: ranked.length > shown.length && shown.length < HOME_MAX_PREVIEW,
         best, idx
       };
     }).filter(Boolean).sort((a, b) => a.idx - b.idx);
     // 首页已展示商品 id：底部“猜你喜欢”按首页展示的本地生活品类补其他商品，并排除已展示项
     const recoExcludeIds = [];
     groups.forEach(g => (g.items || []).forEach(it => { if (it && it.id) recoExcludeIds.push(String(it.id)); }));
+    const continuing = !!(st.citySyncing && groups.length);
     const patch = {
-      platform, platforms, groups, loading: groups.length ? false : !!st.loading, loadingText: st.loadingText || '',
+      platform, platforms, groups, loading: groups.length ? false : !!st.loading,
+      loadingMore: groups.length ? (!!st.loading || continuing) : !!st.loading,
+      loadingText: continuing ? '正在继续加载更多当地优惠，可先慢慢挑选…' : (st.loadingText || ''),
+      locScopeHint: (st.locationScope && st.locationScope.hint) || '',
       // 首页已展示的分组顺序（大牌/美食/玩乐/出游/居家好物），推荐按同样品类补位
       recoHomeCats: groups.map(g => g.key).join(','),
       recoExcludeIds: recoExcludeIds.slice(0, 60).join(',')
@@ -374,6 +515,9 @@ Page({
   goLogin() { wx.navigateTo({ url: '/pages/relogin/relogin?redirect=' + encodeURIComponent('/pages/mine/mine') }); },
   tapUser() { if (this.data.loggedIn) this.goMine(); else this.goLogin(); },
   onShareAppMessage() {
-    return { title: '算利聚合 · 领券省钱 · 自购返现', path: API.sharePath('/pages/index/index') };
+    return share.friend(this, { title: '算利聚合 · 领券省钱 · 自购返现', path: '/pages/index/index' });
+  },
+  onShareTimeline() {
+    return share.timeline(this, { title: '算利聚合 · 领券省钱 · 自购返现', replaceQuery: true });
   }
 });

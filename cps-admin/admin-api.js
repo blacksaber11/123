@@ -132,12 +132,15 @@
     /* 渠道 */
     dashboard() { return this.request('GET', '/api/admin/dashboard'); },
     reportsOverview(days) { return this.request('GET', '/api/admin/reports/overview?days=' + (Number(days) || 7)); },
+    reportsInsights(days) { return this.request('GET', '/api/admin/reports/insights?days=' + (Number(days) || 7)); },
     reportsChannels(query) { const q = query ? '?' + new URLSearchParams(query).toString() : ''; return this.request('GET', '/api/admin/reports/channels' + q); },
     reportsRealtimeCommission(days) { return this.request('GET', '/api/admin/reports/realtime-commission?days=' + (days === 0 || days === 'all' ? 0 : (Number(days) || 1)) + '&_t=' + Date.now()); },
     reportsChannelProfit(query) { const p = Object.assign({}, query || {}); if (p.preset) delete p.preset; p._t = Date.now(); return this.request('GET', '/api/admin/reports/channel-profit?' + new URLSearchParams(p).toString()); },
     reportsPromoters() { return this.request('GET', '/api/admin/reports/promoters'); },
     users(query) { return this.request('GET', '/api/admin/users?' + new URLSearchParams(query || {}).toString()); },
+    userCityMap() { return this.request('GET', '/api/admin/users/city-map?t=' + Date.now()); },
     getUser(id) { return this.request('GET', '/api/admin/users/' + encodeURIComponent(id)); },
+    userTeamReport(id, query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/admin/users/' + encodeURIComponent(id) + '/team-report' + (q ? '?' + q : '')); },
     setUserRisk(id, payload) { return this.request('POST', '/api/admin/users/' + encodeURIComponent(id) + '/risk', payload || {}); },
     promoters(query) { return this.request('GET', '/api/admin/promoters?' + new URLSearchParams(query || {}).toString()); },
     setPromoterLevel(userId, payload) { return this.request('POST', '/api/admin/promoters/' + encodeURIComponent(userId) + '/level', payload || {}); },
@@ -156,6 +159,9 @@
     channelTests() { return this.request('GET', '/api/admin/channel-tests?pageSize=50'); },
     syncTasks() { return this.request('GET', '/api/admin/sync-tasks'); },
     triggerSync(key) { return this.request('POST', '/api/admin/sync-tasks/' + encodeURIComponent(key) + '/run', {}); },
+    /* 用户端频道与平台配置（动态下发，新增平台/选项无需重发小程序） */
+    clientConfig() { return this.request('GET', '/api/admin/client-config'); },
+    saveClientConfig(payload) { return this.request('PUT', '/api/admin/client-config', payload); },
     /* 渠道活动（CPS 政策） */
     channelCampaigns(query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/admin/channel-campaigns' + (q ? '?' + q : '')); },
     createCampaign(payload) { return this.request('POST', '/api/admin/channel-campaigns', payload); },
@@ -169,9 +175,14 @@
     maintainActivities(payload) { return this.request('POST', '/api/admin/activities/maintain', payload || {}); },
     activityLink(id) { return this.request('POST', '/api/admin/activities/' + encodeURIComponent(id) + '/link', {}); },
     setActivityStatus(id, payload) { return this.request('POST', '/api/admin/activities/' + encodeURIComponent(id) + '/status', payload || {}); },
+    setActivityDisplay(id, payload) { return this.request('POST', '/api/admin/activities/' + encodeURIComponent(id) + '/display', payload || {}); },
     /* 功能渠道分配 */
     featureChannels() { return this.request('GET', '/api/admin/feature-channels'); },
     saveFeatureChannel(key, payload) { return this.request('PUT', '/api/admin/feature-channels/' + encodeURIComponent(key), payload); },
+    channelPool() { return this.request('GET', '/api/admin/channel-pool'); },
+    saveChannelPool(payload) { return this.request('PUT', '/api/admin/channel-pool', payload); },
+    runChannelPoolCompare(payload) { return this.request('POST', '/api/admin/channel-pool/compare', payload || {}); },
+    channelRotation(query) { const p = Object.assign({}, query || {}); if (p.preset) delete p.preset; p._t = Date.now(); return this.request('GET', '/api/admin/channel-rotation?' + new URLSearchParams(p).toString()); },
     /* 渠道变动巡检 / 风险修复 */
     watchConfig() { return this.request('GET', '/api/admin/channel-watch/config'); },
     saveWatchConfig(payload) { return this.request('PUT', '/api/admin/channel-watch/config', payload); },

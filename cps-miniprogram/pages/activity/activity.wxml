@@ -24,6 +24,9 @@
           </view>
           <view class="act-title">{{act.title}}</view>
           <view class="act-rules">{{act.rules || '以活动页实际规则为准'}}</view>
+          <view class="act-detail-row" wx:if="{{act.platform}}"><text class="act-detail-label">活动平台</text><text>{{act.platform}}</text></view>
+          <view class="act-detail-row" wx:if="{{act.periodText}}"><text class="act-detail-label">活动时间</text><text>{{act.periodText}}</text></view>
+          <view class="act-detail-row" wx:if="{{act.beanRule}}"><text class="act-detail-label">返利说明</text><text>{{act.beanRule}}</text></view>
         </view>
       </view>
 
@@ -47,12 +50,12 @@
       <block wx:elif="{{linkable}}">
         <!-- 唯一主按钮：领券后自动前往对应平台；返回本页可再次点击重新前往 -->
         <view class="act-action">
-          <button class="btn orange block act-main-btn" bindtap="generateLink" loading="{{loadingLink}}" disabled="{{loadingLink}}">{{act.isBrandOrder ? (result ? (result.mini ? '打开' + result.platform + '小程序' : '重新去点单') : '去点单') : (result ? '重新领取优惠' : '立即领券下单')}}</button>
-          <view class="act-hint" wx:if="{{act.isBrandOrder}}">{{result && result.mini ? '入口已生成，点击按钮即可打开' + result.platform + '小程序点单' : '大牌在线点单不返金豆 · 点单前建议先去品牌小程序比价'}}</view>
+          <button class="btn orange block act-main-btn" bindtap="generateLink" loading="{{loadingLink}}" disabled="{{loadingLink}}">{{act.isBrandOrder ? (result && result.mini ? '打开' + result.platform + '小程序' : '去点单') : (result && result.mini ? '打开' + result.platform + '小程序' : (result ? '重新领取优惠' : '立即领券下单'))}}</button>
+          <view class="act-hint" wx:if="{{act.isBrandOrder}}">{{result && result.mini ? '点击按钮直接打开' + result.platform + '小程序点单' : '大牌在线点单不返金豆 · 点单前建议先去品牌小程序比价'}}</view>
           <view class="act-hint" wx:else>{{result ? '点击即可重新打开对应平台领取优惠' : '点击领取后自动前往对应平台 · 下单后订单自动同步'}}</view>
         </view>
 
-        <view class="act-result" wx:if="{{result}}">
+        <view class="act-result" wx:if="{{result && !result.mini}}">
           <view class="ar-head">
             <view class="ar-dot"></view>
             <text class="ar-title">{{result.mini ? '入口已生成 · ' + result.platform : '活动入口已生成'}}</text>

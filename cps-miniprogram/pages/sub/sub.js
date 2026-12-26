@@ -1,4 +1,6 @@
 const API = require('../../utils/api');
+const location = require('../../utils/location');
+const share = require('../../utils/share');
 const pageCache = require('../../utils/pageCache');
 const config = require('../../config');
 function subKey(type) { return 'sub:' + String(type || '') + ':' + String((API.user && API.user.id) || 'guest'); }
@@ -6,6 +8,8 @@ const catalog = require('../../utils/catalog');
 const reco = require('../../utils/reco');
 const userProfile = require('../../utils/userProfile');
 const nav = require('../../utils/nav');
+const directJump = require('../../utils/directJump');
+const legalDocs = require('../../utils/legalDocs');
 
 const TITLES = {
   claims: '我的领券',
@@ -17,7 +21,7 @@ const TITLES = {
   levels: '推客等级',
   tool: '商品转链工具',
   invite: '邀请好友',
-  rules: '返现说明',
+  rules: '返利说明',
   'leader-apply': '团长招募',
   'leader-center': '团长中心',
   'team-center': '我的团队',
@@ -77,43 +81,12 @@ const TICKET_TYPES = [
   { value: 'team', label: '团长与团队' },
   { value: 'account', label: '账号与实名' }
 ];
-const DOCS = {
-  '用户协议': [
-    '一、算利聚合是第三方优惠信息与返利工具，仅提供优惠信息展示、专属推广链接 / 口令与订单进度同步服务，不参与商品交易、支付、配送、开票与售后；不同平台商品分开展示，不做跨平台混排与比较。',
-    '二、用户通过本平台跳转或复制口令前往对应平台下单，交易合同关系成立于用户与对应平台 / 商家之间；预估返现金额以最终结算为准。',
-    '三、用户应遵守法律法规与对应平台规则，禁止刷单、套现、虚假交易、批量注册等违规行为。',
-    '四、平台有权根据风控与合规要求调整功能、返利展示口径与规则，并在页面公示。'
-  ],
-  '隐私政策': [
-    '一、我们仅在提供登录、返利记录、订单同步、提现与税务申报等必要范围内收集信息，包括微信标识、昵称、头像、位置（经授权）、手机号（经授权）、实名信息（用于提现与开户）与订单记录标识。',
-    '二、位置信息仅用于展示附近门店与城市优惠，可随时在设置中管理；手机号与实名信息加密存储，不用于营销。',
-    '三、账号数据按账号隔离缓存在本机，退出登录即清除本地缓存。',
-    '四、未经用户授权，我们不会向无关第三方提供个人信息；对应平台订单同步仅传输必要的订单与优惠状态信息。'
-  ],
-  '推客协议': [
-    '一、推客服务为 0 元开通，不收取开通费、保证金或培训费；开通条件为完成实名认证、同意本协议。',
-    '二、推客可享自购返现、分享佣金、推广工具与等级成长；商品交易与售后仍由对应平台提供。',
-    '三、等级分为 Lv1 / Lv2 / Lv3，按有效订单、到账金豆及直邀有效用户自动升级，只升不降；不设多级分销、不按人头计酬。',
-    '四、团队关系仅通过团长发送的微信小程序邀请卡片建立，同一用户同一时间只能加入一个团，入团后 30 天锁定期内不可更换；团队激励遵守各联盟规则，仅限平台政策允许范围。',
-    '五、禁止虚假交易、刷单、自买自返套现、拆单、机器点击、劫持流量、诱导点击 / 分享、代购 / 转售 / 二次交易、篡改或屏蔽官方推广位参数等违规行为，违规将冻结收益并追究责任。',
-    '六、本平台为独立第三方导购返利平台，与美团、淘宝、京东等平台无官方隶属或代理关系；所有商标、商品信息与活动归对应平台所有，平台不参与交易与售后。'
-  ],
-  '平台合规说明': [
-    '一、平台定位：算利聚合为独立第三方优惠导购与返利工具，不参与商品交易、支付、配送、开票与售后；所有订单均跳转或通过对应平台官方口令回到对应平台完成。',
-    '二、分平台展示：按各联盟合规要求，不同平台商品分开展示、不混放、不做跨平台比价；仅展示已接入并允许推广的平台与商品，未接入平台不展示。',
-    '三、淘宝联盟：遵守淘宝客推广规范，不向用户提供淘宝 / 天猫商品链接、店铺或关键词搜索服务；淘宝 / 天猫商品仅展示精选内容，通过官方淘口令复制后前往淘宝 App 下单，不篡改推广位参数。',
-    '四、美团联盟：使用带官方推广位标识的转链 / 活动物料，不代购、不转售、不二次交易，不以自身名义接受消费者结算，不进行虚假交易或套现。',
-    '五、京东联盟：支持自购返现与分享佣金，按京东联盟规则记录与结算；不进行虚假宣传、不承诺收益、不篡改官方推广位。',
-    '六、拼多多多多进宝：其推广者规范禁止在返利渠道提供返现功能、描述及商品搜索，本平台公开展示与搜索均不包含拼多多商品。',
-    '七、收益透明：返利来源于各联盟官方推广佣金，平台留存必要的技术服务与运营成本后，其余按规则发放；不宣传“零抽成”“全网最高”等虚假或绝对化用语，所有预估金额以最终结算为准。',
-    '八、风控与禁止行为：禁止刷单、虚假交易、套现、机器点击、劫持流量、诱导点击 / 分享、代购转售、搬运或篡改他人推广素材；违规将冻结收益、取消推客资格并追究法律责任。'
-  ]
-};
+const DOCS = legalDocs.DOCS;
 const FAQS = [
   ['返现（金豆）什么时候到账？', '本平台是第三方优惠返利工具，不参与交易。对应平台订单同步为完成后，且平台实际收到对应联盟结算款，系统才会自动发放金豆；无需在本平台确认收货或核销。'],
   ['怎么把金豆变成现金？', '100 金豆 = ¥1.00，在「金豆账户 → 金豆换钱」兑换到现金余额，再在「提现」申请打款。'],
   ['退款了会怎样？', '退款、售后请前往对应平台操作；对应平台状态同步后，对应返利按实际所得自动冲正，余额不足时形成负金豆，后续入账自动抵扣。'],
-  ['未开通推客能看到返现吗？', '可以。所有登录用户自购均可按平台返利规则获得返利金豆，无需先开通推客；开通推客后额外解锁分享返佣，按分享人等级结算，等级越高分享返佣越高，具体金额以商品页展示与订单结算为准。'],
+  ['未开通推客能看到返利吗？', '可以。所有登录用户自购均可按平台返利规则获得返利金豆，无需先开通推客；开通推客后额外解锁分享返佣，按分享人等级结算，等级越高分享返佣越高；仅「有返利的场景」且商品页 / 活动页展示预计返利或返利说明的订单有返利，具体金额以商品页展示与订单结算为准。'],
   ['团长怎么入驻？', '团长招募需联系平台客服付费开通：提供账号昵称或手机号，平台核实收款后在管理端为账号开通团长权限并设置有效期；开通后可在推客中心「我的团队」查看团队与团员情况。'],
   ['平台提供哪些售后？', '本平台仅处理返利、金豆、提现与账号相关问题；商品退换货、发票及对应平台售后请前往对应平台办理。']
 ];
@@ -172,9 +145,10 @@ Page({
     levelShort: 'Lv1',
     displayName: '微信用户',
     phoneText: '',
+    phoneBinding: false,
     realNameVerified: false,
     realNameMask: '',
-    city: '南京市',
+    city: '定位中…',
     beans: 0,
     beansYuan: '0.00',
     beanPending: 0,
@@ -207,10 +181,17 @@ Page({
     withdrawInput: '',
     withdrawTax: '0.00',
     withdrawNet: '0.00',
-    withdrawAgree: true,
+    withdrawAgree: false,
     wdRules: { min: 100, max: 20000, daily: 3, feeRate: 0, payoutText: '微信零钱' },
     withdrawDayCount: 0,
     withdraws: [],
+    // 提现前需绑定微信账户（用于打款到微信零钱）
+    receiverBound: false,
+    receiverRequired: false,
+    receiverReady: false,
+    receiverOpenidMask: '',
+    receiverLastError: '',
+    receiverBinding: false,
     realNameInput: '',
     idInput: '',
     leaderApply: null,
@@ -233,17 +214,20 @@ Page({
     ageLabel: '不设置'
   },
   onLoad(query) {
+    share.init(this, query);
     const type = String((query && query.type) || 'settings');
     this._pendingOpen = !!(query && query.pendingOpen === '1');
     const appVersion = config.APP_VERSION;
     const blocked = API.isEmployee() && EMPLOYEE_BLOCKED_TYPES.indexOf(type) >= 0;
     const pl = userProfile.labels();
-    this.setData({ type, title: TITLES[type] || '算利聚合', appVersion, employeeBlocked: blocked, genderLabel: pl.gender, ageLabel: pl.ageGroup });
+    const docName = String((query && query.doc) || '').trim();
+    const docSheet = docName && DOCS[docName] ? { name: docName, paragraphs: DOCS[docName] } : null;
+    this.setData({ type, title: TITLES[type] || '算利聚合', appVersion, employeeBlocked: blocked, genderLabel: pl.gender, ageLabel: pl.ageGroup, docSheet });
     // 先用上次进入该子页的快照秒开，再后台刷新，避免跳转后先看到空白加载
     const cached = pageCache.get(subKey(type));
     if (cached) {
       this._hasView = true;
-      this.setData(Object.assign({}, cached, { type, title: TITLES[type] || '算利聚合', appVersion, loading: false, acting: false }));
+      this.setData(Object.assign({}, cached, { type, title: TITLES[type] || '算利聚合', appVersion, loading: false, acting: false, docSheet }));
     }
     if (wx.setNavigationBarTitle) wx.setNavigationBarTitle({ title: TITLES[type] || '算利聚合' });
   },
@@ -275,8 +259,10 @@ Page({
       const beanAcc = (ov && ov.beans) || {};
       const cashAcc = (ov && ov.cash) || {};
       const beans = Number(beanAcc.availableBeans || 0);
-      let city = user.city || '南京市';
-      try { const saved = wx.getStorageSync('cps_mp_city_v1'); if (saved) city = String(saved); } catch (e) { /* 忽略 */ }
+      const loc = location.current() || location.cached() || {};
+      let city = loc.city || user.city || '';
+      try { const saved = wx.getStorageSync('cps_mp_city_v1'); if (saved && !city) city = String(saved); } catch (e) { /* 忽略 */ }
+      if (!city) city = '定位中…';
       this.setData({
         loggedIn: true,
         opened: !!pov.opened,
@@ -301,7 +287,7 @@ Page({
       });
       await this.loadType(ov, pov);
       this._hasView = true;
-      pageCache.set(subKey(this.data.type), Object.assign({}, this.data, { loading: false, acting: false }));
+      pageCache.set(subKey(this.data.type), Object.assign({}, this.data, { loading: false, acting: false, docSheet: null, contactSheet: false }));
     } catch (e) {
       if (!this._hasView) wx.showToast({ title: friendlyErr(e, '加载失败，请检查网络后重试'), icon: 'none' });
     } finally {
@@ -317,6 +303,8 @@ Page({
       const r = await API.claims(q).catch(() => ({}));
       const rawItems = (r && r.items) || [];
       this._claimsRaw = rawItems;
+      // 预取领券记录中活动入口，点击「去使用」可直接跳目标小程序
+      directJump.prefetchActivities(rawItems.filter(c => c && (c.kind === 'activity' || c.activityId)).map(c => c.activityId || c.productId).slice(0, 8));
       const modeLabel = (c) => {
         if (c.linkMode === 'mini_program') return '小程序';
         if (c.linkMode === 'coupon_link') return '平台领券';
@@ -394,10 +382,12 @@ Page({
         })
       });
     } else if (type === 'withdraw') {
-      const [ws, rules] = await Promise.all([
+      const [ws, rules, receiver] = await Promise.all([
         API.withdraws().catch(() => []),
-        API.request('GET', '/api/withdraw/rules').catch(() => null)
+        API.request('GET', '/api/withdraw/rules').catch(() => null),
+        API.withdrawReceiver().catch(() => null)
       ]);
+      const rc = receiver || {};
       const wdRules = rules ? {
         min: Number(rules.minAmountYuan || 10) || 10,
         max: Number(rules.maxAmountYuan || 20000) || 20000,
@@ -409,6 +399,11 @@ Page({
       const todayStart = dayStart.getTime();
       this.setData({
         wdRules,
+        receiverBound: !!rc.bound,
+        receiverRequired: rc.required != null ? !!rc.required : !!rc.profitSharingReady,
+        receiverReady: !!rc.profitSharingReady,
+        receiverOpenidMask: rc.openidMask || '',
+        receiverLastError: rc.lastError || '',
         // 今日次数仅统计有效申请（驳回 / 失败 / 撤销不计入）
         withdrawDayCount: (ws || []).filter(w => Number(w.createdAt || 0) >= todayStart && ['rejected', 'failed', 'cancelled', 'canceled'].indexOf(String(w.status || '')) < 0).length,
         withdraws: (ws || []).map(w => {
@@ -609,6 +604,8 @@ Page({
     if (kind === 'activity') {
       const aid = raw.activityId || raw.productId;
       if (aid) {
+        if (directJump.openActivity(aid, { act: { id: aid } })) return;
+        directJump.prefetchActivity(aid).catch(() => null);
         wx.navigateTo({ url: '/pages/activity/activity?id=' + encodeURIComponent(aid) + '&go=1' });
         return;
       }
@@ -772,6 +769,34 @@ Page({
     this.setData({ withdrawInput: v, withdrawTax: t.tax.toFixed(2), withdrawNet: t.net.toFixed(2) });
   },
   toggleAgree() { this.setData({ withdrawAgree: !this.data.withdrawAgree }); },
+  /** 提现前绑定微信账户（用于打款到微信零钱）：绑定成功后才可发起提现 */
+  async bindWechatReceiver() {
+    if (this.data.acting || this.data.receiverBinding) return;
+    if (!this.data.realNameVerified) {
+      wx.showToast({ title: '请先完成实名认证后再绑定微信账户', icon: 'none' });
+      this.goRealname();
+      return;
+    }
+    this.setData({ receiverBinding: true });
+    try {
+      const res = await API.bindWithdrawReceiver();
+      const r = (res && res.receiver) || {};
+      const bound = !!(res && (res.bound || res.ok) && (r.bound !== false));
+      this.setData({
+        receiverBinding: false,
+        receiverBound: bound,
+        receiverRequired: true,
+        receiverOpenidMask: r.openidMask || this.data.receiverOpenidMask,
+        receiverLastError: ''
+      });
+      wx.showToast({ title: res && res.already ? '微信账户已绑定' : '绑定成功，可发起提现', icon: 'success' });
+      await this.load();
+    } catch (e) {
+      const msg = friendlyErr(e, '绑定失败，请重试');
+      this.setData({ receiverBinding: false, receiverLastError: msg });
+      wx.showToast({ title: msg, icon: 'none' });
+    }
+  },
   async doWithdraw() {
     if (this.data.acting) return;
     if (!this.data.realNameVerified) {
@@ -779,10 +804,14 @@ Page({
       this.goRealname();
       return;
     }
+    if (this.data.receiverRequired && !this.data.receiverBound) {
+      wx.showToast({ title: '请先绑定微信账户后再提现', icon: 'none' });
+      return;
+    }
     const raw = String(this.data.withdrawInput || '').trim();
     const amt = Math.round((Number(raw) || 0) * 100) / 100;
     const rules = this.data.wdRules || { min: 100, max: 20000, daily: 3 };
-    if (!this.data.withdrawAgree) { wx.showToast({ title: '请先阅读并同意《税务授权》与提现规则', icon: 'none' }); return; }
+    if (!this.data.withdrawAgree) { wx.showToast({ title: '请先阅读并勾选同意《税务授权》与《提现规则》', icon: 'none' }); return; }
     if (!raw || !isFinite(amt) || amt < rules.min) { wx.showToast({ title: '最低提现 ¥' + rules.min, icon: 'none' }); return; }
     if (amt > rules.max) { wx.showToast({ title: '单次提现上限 ¥' + Number(rules.max).toLocaleString(), icon: 'none' }); return; }
     if (amt > Number(this.data.cashYuan) + 0.001) { wx.showToast({ title: '提现金额超过可提现余额 ¥' + this.data.cashYuan, icon: 'none' }); return; }
@@ -794,6 +823,12 @@ Page({
       if (!this._wdReqId) this._wdReqId = reqId('wd');
       const res = await API.createWithdraw(amt, this._wdReqId);
       this._wdReqId = '';
+      // 记录用户已阅读并同意《税务授权》与《提现规则》
+      try {
+        await API.request('POST', '/api/auth/agreements', {
+          type: 'withdraw_tax_authorization', version: '1.8', agreed: true
+        }, { signed: true });
+      } catch (e) {}
       const net = res && res.netYuan != null ? Number(res.netYuan) : (res && res.netAmount != null ? Number(res.netAmount) : t.net);
       wx.showToast({ title: '提现申请已提交，预计到账 ¥' + net.toFixed(2), icon: 'none' });
       this.setData({ withdrawInput: '' });
@@ -928,10 +963,33 @@ Page({
         if (!city) return;
         try { wx.setStorageSync('cps_mp_city_v1', city); } catch (e) { /* 忽略 */ }
         that.setData({ city });
-        API.reportLocation(city);
+        API.reportLocation(city, { address: city, source: 'manual', precise: false });
         wx.showToast({ title: '位置授权已更新：' + city, icon: 'none' });
       }
     });
+  },
+  /** 微信手机号授权：拿 code 上报服务端换取并绑定手机号，供管理端查看联系信息 */
+  async onGetPhoneNumber(e) {
+    const detail = (e && e.detail) || {};
+    if (!detail.code) {
+      const msg = String(detail.errMsg || '');
+      if (/deny|cancel/i.test(msg)) wx.showToast({ title: '已取消手机号授权', icon: 'none' });
+      else wx.showToast({ title: '未获取到手机号授权，请重试', icon: 'none' });
+      return;
+    }
+    if (this.data.phoneBinding) return;
+    this.setData({ phoneBinding: true });
+    try {
+      await API.ensureLogin();
+      const res = await API.bindPhone(detail.code, { agreed: true });
+      const u = (res && res.user) || API.user || {};
+      const phoneText = u.phone || this.data.phoneText || '';
+      this.setData({ phoneBinding: false, phoneText, displayName: phoneText || u.nickname || this.data.displayName });
+      wx.showToast({ title: '手机号授权成功', icon: 'success' });
+    } catch (err) {
+      this.setData({ phoneBinding: false });
+      wx.showToast({ title: String((err && err.message) || '授权失败，请重试').slice(0, 20), icon: 'none' });
+    }
   },
   phoneAuthTip() {
     if (this.data.phoneText) { wx.showToast({ title: '已授权手机号：' + this.data.phoneText, icon: 'none' }); return; }
@@ -940,6 +998,10 @@ Page({
   openDoc(e) {
     const name = e.currentTarget.dataset.name;
     this.setData({ docSheet: { name, paragraphs: DOCS[name] || [] } });
+  },
+  openContactDoc(e) {
+    const name = (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.name) || '团长入驻协议';
+    this.setData({ contactSheet: false, docSheet: { name, paragraphs: DOCS[name] || [] } });
   },
   closeDoc() { this.setData({ docSheet: null }); },
   async logoutNow() {
@@ -970,9 +1032,15 @@ Page({
   },
   onShareAppMessage() {
     const type = this.data.type;
+    const title = '算利聚合 · 领券省钱 · 自购返现';
     if (type === 'invite' && this.data.inviteCode) {
-      return { title: '算利聚合 · 领券省钱 · 自购返现', path: '/pages/index/index?inviteCode=' + encodeURIComponent(this.data.inviteCode) };
+      return share.friend(this, { title, path: '/pages/index/index?inviteCode=' + encodeURIComponent(this.data.inviteCode) });
     }
-    return { title: '算利聚合 · 领券省钱 · 自购返现', path: API.sharePath('/pages/index/index') };
+    return share.friend(this, { title, path: '/pages/index/index' });
+  },
+  onShareTimeline() {
+    const title = '算利聚合 · 领券省钱 · 自购返现';
+    const code = (this.data.type === 'invite' && this.data.inviteCode) ? this.data.inviteCode : '';
+    return share.timeline(this, { title, code });
   }
 });

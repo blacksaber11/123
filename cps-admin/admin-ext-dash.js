@@ -16,7 +16,7 @@
     auditor: { label: '只读审计', tag: '只读审计视角', desc: '只读查看经营、资金、风控与审计数据，所有页面不提供写操作', heroStats: ['gmv', 'netC', 'orders', 'todo'], kpis: ['gmv', 'netC', 'orders', 'retention', 'refund', 'promoters', 'withdraw', 'tickets'], primary: { label: '查看审计日志', page: 'sy-audit', mod: 'm10' } }
   };
 
-  const D = { extraLoaded: false, extraLoading: false, region: null, apps: null, overview: null, range: 7, rangeLoading: false };
+  const D = { extraLoaded: false, extraLoading: false, region: null, apps: null, overview: null, range: 7, rangeLoading: false, cityMap: null, cityMapLoading: false };
 
   function currentRole() {
     const u = (window.AdminAPI && AdminAPI.user) || {};
@@ -28,11 +28,20 @@
     const jobs = [];
     if (Ext.can('regions:read')) jobs.push(AdminAPI.regionOverview().then(v => { D.region = v; }).catch(() => {}));
     if (Ext.can('applications:read')) jobs.push(AdminAPI.tierApplications({ limit: 100 }).then(v => { D.apps = (v && v.items) || []; }).catch(() => {}));
+    if (Ext.can('users:read')) jobs.push(AdminAPI.userCityMap().then(v => { D.cityMap = v; }).catch(() => {}));
     Promise.all(jobs).then(() => {
       D.extraLoading = false; D.extraLoaded = true;
       if (activePage === 'dash-home') renderPage();
     });
   }
+  window.DashRefreshCityMap = function () {
+    if (D.cityMapLoading) return;
+    D.cityMapLoading = true;
+    AdminAPI.userCityMap().then(v => {
+      D.cityMap = v; D.cityMapLoading = false;
+      if (activePage === 'dash-home') renderPage();
+    }).catch(e => { D.cityMapLoading = false; toast('地图数据加载失败：' + ((e && e.message) || e)); });
+  };
   window.DashSetRange = function (days) {
     D.range = Number(days) || 7;
     if (D.range === 7) { D.overview = null; renderPage(); return; }
@@ -156,6 +165,7 @@
     const quickDefs = [
       ['数据分析', '析', 'rp-overview', 'm02', 'reports:read'],
       ['用户与推客', '户', 'us-list', 'm05', 'users:read'],
+      ['城市用户地图', '图', 'us-map', 'm05', 'users:read'],
       ['订单管理', '单', 'or-list', 'm07', 'orders:read'],
       ['提现审核', '提', 'wd-review', 'm08', 'withdraw:read'],
       ['角色申请', '角', 'role-applications', 'm13', 'applications:read'],
@@ -222,6 +232,42 @@
       </div>`, { right: `<button class="btn sm" onclick="go('role-applications','m13')">角色申请审核</button>` });
     }
 
+    // 城市用户热力地图直接嵌入工作台
+    const cm = D.cityMap;
+    let cityMapCard = '';
+    if (Ext.can('users:read')) {
+      if (!cm) {
+        if (!D.cityMapLoading) {
+          D.cityMapLoading = true;
+          AdminAPI.userCityMap().then(v => { D.cityMap = v; D.cityMapLoading = false; if (activePage === 'dash-home') renderPage(); })
+            .catch(() => { D.cityMapLoading = false; });
+        }
+        cityMapCard = `<section class="card um-dash-card"><div class="chart-head"><div><h3>全国城市用户热力地图</h3><div class="sub">按市级聚合用户数 · 颜色越深 / 光晕越大表示人数越密集</div></div></div><div class="card-b"><div class="notice blue" style="margin:0">正在加载各城市用户分布数据…</div></div></section>`;
+      } else {
+        const located = (cm.cities || []).filter(c => c.located);
+        const topCities = located.slice().sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0)).slice(0, 6);
+        const svg = window.AdminCityHeat ? window.AdminCityHeat.renderSvg(cm, 'count', { compact: true }) : '<div class="empty-mini">地图组件加载中…</div>';
+        const topHtml = topCities.map((c, i) => `<div class="um-top-row" style="cursor:default"><span class="um-rank ${i < 3 ? 'top' : ''}">${i + 1}</span><span class="um-top-main"><span class="um-top-name">${esc(c.city)}<small>${esc(c.province || '')}</small></span><span class="um-top-track"><i style="width:${Math.max(4, Math.round((Number(c.count) || 0) / Math.max(1, Number(cm.maxCityUsers) || 1) * 100))}%;background:#ff6b35"></i></span></span><span class="um-top-val">${c.count || 0}<small>人</small></span></div>`).join('');
+        cityMapCard = `<section class="card um-dash-card">
+          <div class="chart-head"><div><h3>全国城市用户热力地图</h3><div class="sub">实时按市级聚合 · 每 20 秒可在完整地图页自动刷新</div></div>
+            <div class="right" style="display:flex;gap:6px;align-items:center"><span class="um-live"><i class="um-live-dot"></i>更新于 ${dt(cm.generatedAt)}</span><button class="btn sm" onclick="DashRefreshCityMap()">刷新</button><button class="btn sm" onclick="go('us-map','m05')">查看完整地图</button></div></div>
+          <div class="card-b" style="padding-top:8px">
+            <div class="um-dash-kpis">
+              <span><em>覆盖城市</em><b>${Number(cm.cityCount) || located.length}</b> 个</span>
+              <span><em>已定位用户</em><b>${cm.locatedUsers || 0}</b> 人</span>
+              <span><em>今日新增</em><b>${cm.todayNewUsers || 0}</b> 人</span>
+              <span><em>近7日活跃</em><b>${cm.active7dUsers || 0}</b> 人</span>
+              <span><em>未定位</em><b>${cm.unlocatedUsers || 0}</b> 人</span>
+            </div>
+            <div class="um-dash-wrap">
+              <div class="um-dash-map">${svg}</div>
+              <div class="um-dash-side"><div class="um-top-title">用户最多城市 TOP 6</div><div class="um-top-list" style="max-height:300px">${topHtml || '<div class="empty-mini">暂无城市定位数据</div>'}</div></div>
+            </div>
+          </div>
+        </section>`;
+      }
+    }
+
     return `<div class="hero">
       <div class="hero-main">
         <div>
@@ -239,6 +285,7 @@
       <div class="hero-stats">${heroStats.map(s => `<div class="hero-stat"><div class="hk">${esc(s.l)}</div><div class="hv">${esc(s.v)}</div><div class="hd">${esc(s.d)}</div></div>`).join('')}</div>
     </div>` +
       `<div class="dash-kpis">${kpiList}</div>` +
+      cityMapCard +
       `<div class="dash-grid-2">
         <section class="card">
           <div class="chart-head"><div><h3>经营趋势</h3><div class="sub">近 ${ov.days || 7} 天 · 有效 GMV 与净佣金 C（元）</div></div><div class="right"><div class="seg">${[7, 14, 30].map(dv => `<button class="${Number(D.range) === dv ? 'active' : ''}" onclick="DashSetRange(${dv})">近${dv}天</button>`).join('')}</div></div></div>

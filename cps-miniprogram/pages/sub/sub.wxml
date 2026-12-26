@@ -137,7 +137,7 @@
       </view>
       <view class="comp-bar">
         <icon name="shield" color="gray" size="{{24}}" />
-        <text>金豆是平台返利记账：对应平台订单完成、过售后期且平台实际收到对应联盟结算款后才入账；入账后可兑换现金并申请提现。退款将按实际所得冲正，余额不足时形成负金豆。</text>
+        <text>金豆是平台返利记账：对应平台订单完成、过售后期且平台实际收到对应平台结算款后才入账；入账后可兑换现金并申请提现。退款将按实际所得冲正，余额不足时形成负金豆。</text>
       </view>
     </block>
 
@@ -190,6 +190,23 @@
         <text>现金余额不足 ¥1，需先将已入账金豆换钱{{beans >= 100 ? '（可用 ' + beans + ' 金豆）' : ''}}</text>
         <button class="btn sm" style="margin:0" bindtap="goExchange">去换钱</button>
       </view>
+      <!-- 提现前绑定微信账户：提现打款到绑定的微信零钱 -->
+      <view class="card rc-card {{receiverBound ? 'is-bound' : 'is-unbound'}}">
+        <view class="rc-head">
+          <view class="rc-ic"><icon name="shield" color="{{receiverBound ? 'green' : 'orange'}}" size="{{32}}" /></view>
+          <view class="flex1">
+            <b class="rc-title">微信收款账户</b>
+            <span wx:if="{{receiverBound}}" class="rc-desc">已绑定微信账户{{receiverOpenidMask ? '（' + receiverOpenidMask + '）' : ''}}，提现将打款到该微信零钱</span>
+            <span wx:else class="rc-desc">提现前请先绑定微信账户，绑定后提现将打款到该微信零钱</span>
+          </view>
+          <text class="badge {{receiverBound ? 'green' : 'orange'}}">{{receiverBound ? '已绑定' : '未绑定'}}</text>
+        </view>
+        <view wx:if="{{!receiverBound}}" class="rc-actions">
+          <button wx:if="{{receiverReady}}" class="btn sm" bindtap="bindWechatReceiver" loading="{{receiverBinding}}" disabled="{{receiverBinding || acting}}">绑定微信账户</button>
+          <text wx:else class="small muted">微信收款通道暂未就绪，请稍后重试或联系客服</text>
+        </view>
+        <view wx:if="{{!receiverBound && receiverLastError}}" class="rc-err">{{receiverLastError}}</view>
+      </view>
       <view class="card">
         <view class="form-item">
           <label>提现金额（元）</label>
@@ -215,12 +232,12 @@
       </view>
       <view class="check-row" bindtap="toggleAgree" style="margin:4rpx 0 19rpx">
         <view class="check {{withdrawAgree ? 'on' : ''}}"><icon name="check" color="white" size="{{22}}" /></view>
-        <text class="small">我已阅读并同意《税务授权》与提现规则，确认到账方式为{{wdRules.payoutText}}</text>
+        <text class="small">我已阅读并同意<text style="color:#FF6A1F;font-weight:700" data-name="税务授权" catchtap="openDoc">《税务授权》</text>与<text style="color:#FF6A1F;font-weight:700" data-name="提现规则" catchtap="openDoc">《提现规则》</text>，确认到账方式为{{wdRules.payoutText}}</text>
       </view>
-      <button class="btn" bindtap="doWithdraw" loading="{{acting}}" disabled="{{acting}}">提交提现申请</button>
+      <button class="btn" bindtap="doWithdraw" loading="{{acting}}" disabled="{{acting || (receiverRequired && !receiverBound)}}">{{receiverRequired && !receiverBound ? '请先绑定微信账户后再提现' : '提交提现申请'}}</button>
       <view class="tip" style="margin-top:19rpx">
         <icon name="info" color="blue" size="{{26}}" />
-        <text>仅可将已入账金豆兑换的现金余额申请提现；提现前需完成实名认证（开通推客非必需）；最低提现 ¥{{wdRules.min}}、单次上限 ¥{{wdRules.max}}、每日最多 {{wdRules.daily}} 次；手续费 {{wdRules.feeRate > 0 ? (wdRules.feeRate / 100) + '%' : '0（免手续费）'}}；预扣税额按劳务报酬累计预扣法试算，以实际打款与申报为准；打款失败将解冻退回可用余额。</text>
+        <text>仅可将已入账金豆兑换的现金余额申请提现；提现前需完成实名认证并绑定微信账户（用于提现打款到微信零钱）；最低提现 ¥{{wdRules.min}}、单次上限 ¥{{wdRules.max}}、每日最多 {{wdRules.daily}} 次；手续费 {{wdRules.feeRate > 0 ? (wdRules.feeRate / 100) + '%' : '0（免手续费）'}}；预扣税额按劳务报酬累计预扣法试算，以实际打款与申报为准；打款失败将解冻退回可用余额。</text>
       </view>
       <view class="sec-head"><b>提现记录</b></view>
       <view class="card">
@@ -297,9 +314,9 @@
         <view class="foot-note"><icon name="info" color="gray" size="{{24}}" /><text>100 金豆 = ¥1.00；具体返现金额以下单页展示及订单最终结算为准。{{levelsUpgradeNote}}</text></view>
         <view class="tip" style="margin-bottom:19rpx">
           <icon name="info" color="blue" size="{{26}}" />
-          <text>自购返现所有登录用户均可享，开通推客或加入团队后不变；分享佣金需开通推客，等级越高分享佣金越高，加入团队更有优势；团长对团内其他成员的订单另有额外奖励（本人购买或直接分享不重复享受）。具体返佣口径属于平台内部规则，不对外公示。</text>
+          <text>自购返现所有登录用户均可享，开通推客或加入团队后不变；分享佣金需开通推客，等级越高分享佣金越高，加入团队更有优势；团长对团内其他成员的订单另有额外奖励（本人购买或直接分享不重复享受）。具体返利场景与各角色分成可查看《返利说明》，返利金额以订单最终结算为准。</text>
         </view>
-        <button class="btn ghost" bindtap="goRules">查看返现说明</button>
+        <button class="btn ghost" bindtap="goRules">查看返利说明</button>
       </block>
     </block>
 
@@ -390,42 +407,79 @@
       </block>
     </block>
 
-    <!-- 返现说明 -->
+    <!-- 返利说明 -->
     <block wx:elif="{{type === 'rules'}}">
       <view class="card">
-        <view class="sec-head" style="margin-top:0"><b>返现怎么到账</b></view>
-        <view class="small" style="color:#4E5663;line-height:1.8">商品页会直接展示本单预计返现金额与金豆，无需自己换算。对应平台订单完成且平台收到对应联盟结算款后，金豆自动到账；100 金豆 = ¥1.00，可「金豆换钱」后提现。不同商品、品类与活动对应的返现金额可能不同，以下单页展示与最终结算为准。</view>
-      </view>
-      <view class="card">
-        <view class="sec-head" style="margin-top:0"><b>自购、分享与各角色返利来源</b></view>
+        <view class="sec-head" style="margin-top:0"><b>返利怎么到账</b></view>
         <view class="rule-list">
-          <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx"><b>用户返利：</b>以下统一以用户拿到的返利为 1 作为基准；所有用户（普通用户 / 推客 / 团长 / 区域代理）通过本平台专属链接自购均可获得返利金豆。</text></view>
-          <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx"><b>推客分享返佣：</b>仅已开通推客（含团长 / 区域代理）分享给好友下单可享，按推客等级约为用户返利的 44% / 56% / 67%（Lv1 / Lv2 / Lv3），等级越高返佣越高；好友本人同时享用户返利。</text></view>
-          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx"><b>团长管理津贴：</b>团内团员自购或团员分享产生的订单，团长额外获得约为用户返利的 11%；团长本人购买或本人分享不重复发放。</text></view>
-          <view class="rule-item"><text class="rule-no">4</text><text class="rule-tx"><b>区域代理津贴：</b>授权城市内本地生活（到店团购、外卖、闪购等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算，约为用户返利的 10%～18%；代理本人购买或分享不发放，代理兼团长时同一订单只发区域代理津贴、不重复发团长津贴。</text></view>
-          <view class="rule-item"><text class="rule-no">5</text><text class="rule-tx"><b>单层分享：</b>每单仅一层分享关系，不设二级 / 三级分佣——A 分享给 B、B 再分享给 C 时，C 的订单只归属 B，A 不再获得分佣。</text></view>
+          <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx"><b>下单：</b>通过本平台商品页 / 活动页专属链接进入对应平台下单，商品页会直接展示预计返利金额与金豆，无需自行换算。</text></view>
+          <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx"><b>确认结算：</b>对应平台订单完成 / 核销并过售后期，且平台收到对应平台结算款后核算返利。</text></view>
+          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx"><b>金豆到账：</b>返利以金豆自动入账，100 金豆 = ¥1.00，可「金豆换钱」后申请提现；不同商品、品类与活动的返利金额可能不同，以下单页展示与最终结算为准。</text></view>
         </view>
       </view>
+
       <view class="card">
-        <view class="sec-head" style="margin-top:0"><b>不返利场景与返还上限</b></view>
-        <view class="small" style="color:#4E5663;line-height:1.8">
-          <b>不返利场景（整单不返金豆，也不计团长 / 区域代理津贴）：</b>外卖 / 团购使用领取的通用优惠券（红包 / 神券 / 券包等）下单、软件会员购买、电影票下单、大牌在线点单；其他场景正常返利。
-          <b>返还上限：</b>平台按订单类型控制单笔返还总额，确保平台留存必要的技术服务与运营成本；具体返利与津贴金额以商品页展示及订单最终结算为准。
-          <b>团队关系：</b>入团需通过团长分享的小程序卡片确认，同一时间只属于一个团，加入团队不收取任何费用；团员与团长绑定长期有效，不因一段时间未下单自动解除；每个团长或个人账号只隶属于一个区域代理。平台不设多级分销、不按人头计酬、不收取入门费。
+        <view class="sec-head" style="margin-top:0"><b>各角色分成规则</b></view>
+        <view class="rule-list">
+          <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx"><b>普通用户（自购返利）：</b>所有用户通过本平台专属链接自购均可获得返利金豆；是否开通推客、加入团队或角色身份不改变自购返利比例。</text></view>
+          <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx"><b>推客（分享返佣）：</b>仅已开通推客分享给好友下单可享，按推客等级约为用户返利的 44% / 56% / 67%（Lv1 / Lv2 / Lv3），等级越高返佣越高；好友本人同时享自购返利；自己分享给自己不重复发放。</text></view>
+          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx"><b>团长（团长管理津贴）：</b>团内团员自购或团员分享产生的订单，团长额外获得约为用户返利的 11%；团长本人购买或本人分享不重复发放；团长自购仍享自购返利。</text></view>
+          <view class="rule-item"><text class="rule-no">4</text><text class="rule-tx"><b>区域代理（区域代理津贴）：</b>授权城市内本地生活（到店团购、外卖、闪购、酒店、门票等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算，约为用户返利的 10%～18%；代理本人购买或分享不发放，代理兼团长时同一订单只发区域代理津贴、不重复发团长津贴；非本地生活订单不计区域代理津贴。</text></view>
+          <view class="rule-item"><text class="rule-no">5</text><text class="rule-tx"><b>员工账号：</b>不展示个人返利、分享佣金、金豆与提现入口；员工消费贡献与拓展贡献归集到所属团长 / 区域代理，由所属组织统一结算。</text></view>
+          <view class="rule-item"><text class="rule-no">6</text><text class="rule-tx"><b>单层分享：</b>每单仅一层分享关系，不设二级 / 三级分佣——A 分享给 B、B 再分享给 C 时，C 的订单只归属 B，A 不再获得分佣；平台不按人头计酬、不收入门费。</text></view>
         </view>
+        <view class="tip" style="margin:10rpx 0 0"><icon name="info" color="blue" size="{{26}}" /><text>以上比例均以用户拿到的自购返利为基准 1 说明相对关系；具体返利与津贴金额以商品页展示及订单最终结算为准。</text></view>
       </view>
+
       <view class="card">
-        <view class="sec-head" style="margin-top:0"><b>联盟合规与透明公示</b></view>
-        <view class="small" style="color:#4E5663;line-height:1.8">
-          <b>返利来源：</b>返利来自美团联盟、淘宝联盟、京东联盟等官方推广佣金；平台留存必要的技术服务与运营成本后，其余按规则发放给用户 / 推客，不宣传“零抽成”“全网最高”。
-          <b>分平台展示：</b>不同平台商品分开展示、不混放、不做跨平台比价；未接入平台不展示。
-          <b>淘宝联盟：</b>不提供淘宝 / 天猫商品链接或关键词搜索，仅展示精选商品并通过官方淘口令前往淘宝下单。
-          <b>拼多多多多进宝：</b>规则禁止返利渠道提供返现功能、描述及商品搜索，故平台不展示拼多多商品。
-          <b>禁止行为：</b>刷单、虚假交易、套现、机器点击、劫持流量、诱导点击 / 分享、代购转售、篡改推广位参数等。
+        <view class="sec-head" style="margin-top:0"><b>有返利的场景</b></view>
+        <view class="rule-list">
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>电商隐藏券：</b>京东、淘宝、拼多多等平台精选商品。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>外卖红包：</b>美团、淘宝闪购等外卖商品 / 活动；使用通用优惠券（红包 / 神券 / 券包等）的订单除外。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>到店团购：</b>美团等到店套餐；大牌在线点单及使用通用优惠券的订单除外。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>酒店民宿：</b>已接入平台的酒店、民宿、公寓等住宿商品。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>景点门票：</b>已接入平台的景区、乐园、演出等门票商品。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>闪购 / 即时零售：</b>美团闪购、淘宝闪购等即时零售商品。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>打车出行 / 加油：</b>打车券、加油券等出行类商品。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>快递寄件：</b>快递寄件券、寄件优惠券包等商品。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>旅行出行：</b>已接入平台的旅行、出行类商品或活动。</text></view>
+        </view>
+        <view class="tip" style="margin:10rpx 0 0"><icon name="info" color="blue" size="{{26}}" /><text>仅以上场景且商品页 / 活动页明确展示预计返利或返利说明的订单有返利；未在上述列表中的其他场景均不返利。</text></view>
+      </view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>不返利场景</b></view>
+        <view class="rule-list">
+          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>电影票：</b>电影票、影城通兑券、观影套餐等不返金豆。</text></view>
+          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>软件会员购买：</b>视频、音乐、网盘、办公软件等会员充值 / 会员卡券不返金豆。</text></view>
+          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>大牌在线点单：</b>团购场景下肯德基、星巴克、瑞幸等品牌在线点单 / 点餐不返金豆。</text></view>
+          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>通用优惠券订单：</b>外卖 / 团购使用通用优惠券（红包 / 神券 / 券包等）下单不返金豆。</text></view>
+          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>其他场景：</b>未在「有返利的场景」列出的其他场景均不返利；风控拦截、异常或退款订单不返利。</text></view>
+        </view>
+        <view class="tip orange" style="margin:10rpx 0 0"><icon name="info" color="brand" size="{{26}}" /><text>不返利订单整单不返金豆，也不计推客分享佣金、团长管理津贴、区域代理津贴；退款 / 售后将按各角色实际所得分别冲正。</text></view>
+      </view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>返还上限与团队关系</b></view>
+        <view class="rule-list">
+          <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx"><b>返还上限：</b>平台按订单类型控制单笔返还总额，确保平台留存必要的技术服务与运营成本；具体返利与津贴金额以商品页展示及订单最终结算为准。</text></view>
+          <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx"><b>团队关系：</b>入团需通过团长分享的小程序卡片确认，同一时间只属于一个团，加入团队不收取任何费用；团员与团长绑定长期有效，不因一段时间未下单自动解除；每个团长或个人账号只隶属于一个区域代理。</text></view>
         </view>
       </view>
-      <view class="foot-note"><icon name="info" color="gray" size="{{24}}" /><text>不同商品返现金额不同，页面仅展示预计返现金额与金豆，不展示内部结算口径；展示金额仅供示意，以订单最终结算为准。</text></view>
-      <view class="tip" style="margin-bottom:19rpx"><icon name="shield" color="blue" size="{{26}}" /><text>禁止绝对化收益承诺；页面展示的预估金额均以最终结算为准。退款 / 售后将按各角色实际所得分别冲正。</text></view>
+
+      <view class="card">
+        <view class="sec-head" style="margin-top:0"><b>返利来源与合规保障</b></view>
+        <view class="rule-list">
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>正规返利来源：</b>返利来自美团、淘宝、京东、拼多多等官方推广渠道的推广佣金，平台仅保留必要的技术与运营成本，其余按公示规则返还给用户与推客。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>平台合规经营：</b>算利聚合是独立第三方优惠导购与返利平台，不参与商品交易、支付、配送与售后；商品价格、优惠、库存与售后由对应平台 / 商家提供。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>费用公开透明：</b>推客 0 元开通，不收取入门费、保证金或培训费；平台不设多级分销、不按人头计酬；预计返利与金豆以订单最终结算为准。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>用户权益保障：</b>返利与订单进度由对应平台数据自动同步并核对，确保记录准确；如遇退款 / 售后，按各角色实际所得冲正；发现刷单、套现等违规行为将冻结违规收益并追究责任。</text></view>
+        </view>
+        <view class="tip" style="margin:10rpx 0 0"><icon name="shield" color="blue" size="{{26}}" /><text>温馨提示：本平台仅提供优惠信息展示与返利服务，具体商品交易、配送与售后请以对应平台页面为准；规则调整会在页面提前公示。</text></view>
+      </view>
+
+      <view class="foot-note"><icon name="info" color="gray" size="{{24}}" /><text>不同商品返利金额不同，页面展示的预计返利金额与金豆仅供参考，以订单最终结算为准。</text></view>
+      <view class="tip" style="margin-bottom:19rpx"><icon name="shield" color="blue" size="{{26}}" /><text>页面展示的返利与金豆均为预估值，以订单最终结算为准；退款 / 售后将按各角色实际所得分别冲正。</text></view>
       <button class="btn ghost" bindtap="goOpenPromoter">返回推客中心</button>
     </block>
 
@@ -492,7 +546,7 @@
         <button class="btn block" style="margin-top:24rpx" bindtap="goLeaderApplyOnline">在线申请团长</button>
         <button class="btn" style="margin-top:16rpx" bindtap="openContact">联系客服咨询</button>
         <block wx:if="{{leaderApply && leaderApply.rulesItems && leaderApply.rulesItems.length}}">
-          <view class="sec-head"><b>分佣规则说明</b></view>
+          <view class="sec-head"><b>返利与分成规则</b></view>
           <view class="card">
             <view class="rule-list">
               <view class="rule-item" wx:for="{{leaderApply.rulesItems}}" wx:key="index">
@@ -504,7 +558,7 @@
         </block>
         <view class="comp-bar">
           <icon name="shield" color="gray" size="{{24}}" />
-          <text>团长权限由平台审核并确认收款后开通，资格不得转让、售卖；具体费用、有效期与奖励政策以申请页说明及协议为准。</text>
+          <text>团长权限由平台审核并确认收款后开通，资格不得转让、售卖；具体费用、有效期与奖励政策以申请页说明及<text style="color:#FF6A1F;font-weight:700" data-name="团长入驻协议" catchtap="openDoc">《团长入驻协议》</text>为准。团长仅可查看本团脱敏汇总，不查看团员个人订单明细、手机号 / 实名与上游渠道信息，平台不承诺固定收益。</text>
         </view>
       </block>
     </block>
@@ -662,11 +716,11 @@
           <view class="tree-tx"><b>位置与授权</b><span>{{city}} · 点击管理授权</span></view>
           <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
         </view>
-        <view class="tree-row" bindtap="phoneAuthTip">
+        <button class="tree-row phone-auth-btn" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber" loading="{{phoneBinding}}">
           <view class="tree-ic" style="background:#FFF3EA"><icon name="phone" color="orange" size="{{32}}" /></view>
           <view class="tree-tx"><b>手机号授权</b><span>{{phoneText ? phoneText : '未授权，点击进行微信手机号授权'}}</span></view>
           <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
-        </view>
+        </button>
         <view class="tree-row" bindtap="goRealname">
           <view class="tree-ic" style="background:#EAF2FF"><icon name="idcard" color="blue2" size="{{32}}" /></view>
           <view class="tree-tx"><b>实名认证</b><span>{{realNameVerified ? '已实名 · 可开通推客与提现' : '未实名 · 用于开通推客、提现收款与个税申报'}}</span></view>
@@ -706,7 +760,17 @@
         </view>
         <view class="tree-row" data-name="平台合规说明" bindtap="openDoc">
           <view class="tree-ic" style="background:#FFF3EA"><icon name="shield" color="orange" size="{{32}}" /></view>
-          <view class="tree-tx"><b>平台合规说明</b><span>各联盟推广规范 · 分平台展示 · 返利透明公示</span></view>
+          <view class="tree-tx"><b>平台合规说明</b><span>正规返利来源 · 合规经营 · 用户权益保障</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" data-name="税务授权" bindtap="openDoc">
+          <view class="tree-ic" style="background:#FFF1E6"><icon name="doc" color="orange" size="{{32}}" /></view>
+          <view class="tree-tx"><b>税务授权</b><span>提现收益个税代扣代缴说明</span></view>
+          <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        </view>
+        <view class="tree-row" data-name="提现规则" bindtap="openDoc">
+          <view class="tree-ic" style="background:#EAF2FF"><icon name="doc" color="blue2" size="{{32}}" /></view>
+          <view class="tree-tx"><b>提现规则</b><span>提现条件、到账方式与税费说明</span></view>
           <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
         </view>
       </view>
@@ -828,6 +892,7 @@
       <view class="kv"><text class="kv-k">平台运营微信</text><text class="kv-v">suanli-service</text></view>
       <view class="kv"><text class="kv-k">在线客服</text><text class="kv-v">每天 09:00–21:00</text></view>
       <view class="kv"><text class="kv-k">入驻办理</text><text class="kv-v">客服核实条件后人工开通</text></view>
+      <view class="kv"><text class="kv-k">相关协议</text><text class="kv-v"><text style="color:#FF6A1F;font-weight:700" data-name="团长入驻协议" catchtap="openContactDoc">《团长入驻协议》</text> / <text style="color:#FF6A1F;font-weight:700" data-name="区域代理合作协议" catchtap="openContactDoc">《区域代理合作协议》</text></text></view>
     </view>
     <view class="sheet-actions">
       <button class="btn" bindtap="copyWechat">复制平台运营微信</button>

@@ -5,7 +5,7 @@
       <view class="loc" bindtap="pickCity">
         <icon name="mapPin" color="white" size="{{26}}" />
         <text class="loc-city">{{city}}</text>
-        <view class="loc-arrow"><icon name="chev" color="white" size="{{22}}" /></view>
+        <view class="loc-arrow"><icon name="chev" color="white" size="{{20}}" /></view>
         <view class="status-pill status-link" catchtap="goPromoter">
           <text>{{stateText}}</text>
           <icon name="chev" color="white" size="{{18}}" />
@@ -36,6 +36,11 @@
       <text>当前网络不可用{{offlineReason ? '（' + offlineReason + '）' : ''}}，已展示本地示例商品；联网后可下拉刷新真实优惠。</text>
     </view>
 
+    <view wx:if="{{locScopeHint}}" class="loc-scope-tip">
+      <icon name="info" color="brand" size="{{24}}" />
+      <text>{{locScopeHint}}</text>
+    </view>
+
     <view class="scene-grid">
       <view class="scene" wx:for="{{scenes}}" wx:key="key" data-key="{{item.key}}" bindtap="goScene">
         <view class="sc-ic" style="background:{{item.color}}">
@@ -58,7 +63,22 @@
       <view class="lp-track"><view class="lp-fill"></view></view>
       <text class="lp-text">{{loadingText || '正在加载当前城市优惠…'}}</text>
     </view>
-    <block wx:else>
+    <!-- 首屏骨架：先展示页面结构，bootstrap/首页数据一到立即替换为真实商品 -->
+    <view class="home-skeleton" wx:if="{{loading && !groups.length}}">
+      <view class="home-group" wx:for="{{[1,2]}}" wx:key="*this">
+        <view class="sk-line sk-title"></view>
+        <view class="home-grid">
+          <view class="hg-card sk-card" wx:for="{{[1,2,3,4]}}" wx:for-item="n" wx:key="*this">
+            <view class="sk-pic"></view>
+            <view class="sk-info">
+              <view class="sk-line"></view>
+              <view class="sk-line sk-short"></view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+    <block wx:if="{{groups.length || !loading}}">
       <!-- 直接展示商品分组：每次只展示一家平台内容，分组内按点击习惯优先排序 -->
       <view class="home-group" wx:for="{{groups}}" wx:for-item="grp" wx:key="key">
         <view class="home-group-head">
@@ -104,6 +124,10 @@
           </view>
         </view>
       </view>
+      <view class="load-progress home-load-more" wx:if="{{loadingMore}}">
+        <view class="lp-track"><view class="lp-fill"></view></view>
+        <text class="lp-text">{{loadingText || '正在加载更多优惠…'}}</text>
+      </view>
       <view wx:if="{{!groups.length}}" class="empty">
         <view class="empty-ic"><icon name="store" color="muted" size="{{44}}" /></view>
         <b class="empty-title">暂无商品</b>
@@ -123,6 +147,8 @@
         <view wx:else class="ps-avatar ps-avatar-ph">点击选择微信头像</view>
       </button>
       <input class="ps-nick" type="nickname" placeholder="点击这里获取微信昵称" value="{{profileNick}}" bindinput="onProfileNickInput" bindblur="onProfileNickInput" maxlength="20" />
+      <button wx:if="{{!profilePhoneBound}}" class="ps-phone-btn" open-type="getPhoneNumber" bindgetphonenumber="onProfileGetPhone">授权微信手机号（选填，便于订单找回与客服联系）</button>
+      <view wx:else class="ps-phone-ok">已授权手机号：{{profilePhoneMask}}</view>
       <view class="ps-actions">
         <button class="btn soft" bindtap="skipProfile">暂不设置</button>
         <button class="btn orange" loading="{{profileSaving}}" bindtap="saveProfile">保存并使用</button>
@@ -130,5 +156,4 @@
     </view>
   </view>
 
-  <tabbar active="home"></tabbar>
 </view>

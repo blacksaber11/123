@@ -90,6 +90,24 @@ async function previewActivityLink(ctx, actor, activityId, meta = {}) {
   return out;
 }
 
+/** 管理端控制活动是否在用户端活动广场展示（不改变活动上下架状态） */
+async function setActivityDisplay(ctx, actor, activityId, input = {}, meta = {}) {
+  const id = String(activityId || '').trim();
+  const enabled = !(input.enabled === false || input.enabled === 'false' || input.enabled === 0 || input.enabled === '0');
+  const saved = await ctx.store.transaction(async (tx) => {
+    const cur = await tx.get('activities', id);
+    if (!cur) throw notFound('活动不存在');
+    const next = await tx.update('activities', id, { displayEnabled: enabled, updatedAt: Date.now() }, { expectedVersion: cur._v });
+    await audit(tx, {
+      action: 'activity_display_update', module: 'catalog', actor, target: id,
+      detail: { from: cur.displayEnabled !== false, to: enabled }, ip: meta.ip, requestId: meta.requestId
+    });
+    return next;
+  });
+  try { if (ctx.cache && ctx.cache.invalidatePrefix) ctx.cache.invalidatePrefix('catalog:'); } catch (e) {}
+  return { ok: true, id, displayEnabled: saved.displayEnabled !== false };
+}
+
 async function setActivityStatus(ctx, actor, activityId, input = {}, meta = {}) {
   const id = String(activityId || '').trim();
   const status = input.status === 'online' ? 'online' : 'offline';
@@ -113,4 +131,4 @@ async function setActivityStatus(ctx, actor, activityId, input = {}, meta = {}) 
   return { ok: true, id, status: saved.status };
 }
 
-module.exports = { syncCpsActivities, maintainActivities, previewActivityLink, setActivityStatus };
+module.exports = { syncCpsActivities, maintainActivities, previewActivityLink, setActivityStatus, setActivityDisplay };

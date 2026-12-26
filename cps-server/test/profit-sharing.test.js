@@ -84,11 +84,12 @@ test('分账配置归一化：接收方去重与非法值拦截', () => {
   assert.equal(cfg.enabled, true);
 });
 
-test('分账接收方自动同步：推客开通自动添加，封禁自动移出', async () => {
+test('分账接收方绑定：提现时主动绑定微信账户，封禁自动移出', async () => {
   const docs = new Map();
   const users = new Map([
-    ['u_ok', { id: 'u_ok', opened: true, openid: 'oOpenidForReceiver001', riskStatus: 'normal' }],
-    ['u_blocked', { id: 'u_blocked', opened: true, openid: 'oOpenidForReceiver002', riskStatus: 'banned' }]
+    ['u_ok', { id: 'u_ok', opened: true, realNameVerified: true, openid: 'oOpenidForReceiver001', riskStatus: 'normal' }],
+    ['u_unreal', { id: 'u_unreal', opened: true, realNameVerified: false, openid: 'oOpenidForReceiver003', riskStatus: 'normal' }],
+    ['u_blocked', { id: 'u_blocked', opened: true, realNameVerified: true, openid: 'oOpenidForReceiver002', riskStatus: 'banned' }]
   ]);
   const store = {
     get: async (table, id) => {
@@ -113,26 +114,45 @@ test('分账接收方自动同步：推客开通自动添加，封禁自动移�
   wechatProfitSharing.addReceiver = async (cfg, receiver) => { calls.push(['add', receiver]); return { type: receiver.type, account: receiver.account }; };
   wechatProfitSharing.removeReceiver = async (cfg, receiver) => { calls.push(['remove', receiver]); return {}; };
   try {
-    const r1 = await profitSharing.syncPromoterReceiverOnOpen(ctx, 'u_ok');
+    // 未绑定前状态为未绑定
+    const before = await profitSharing.getReceiverStatus(ctx, users.get('u_ok'));
+    assert.equal(before.bound, false);
+    assert.equal(before.required, true);
+
+    // 提现时主动绑定：调用微信添加接收方并记录已绑定
+    const r1 = await profitSharing.bindReceiverForWithdraw(ctx, users.get('u_ok'));
     assert.equal(r1.ok, true);
-    assert.equal(r1.record.status, 'added');
+    assert.equal(r1.bound, true);
+    assert.equal(r1.receiver.status, 'added');
     assert.equal(calls[0][0], 'add');
     assert.equal(calls[0][1].type, 'PERSONAL_OPENID');
     assert.equal(calls[0][1].account, 'oOpenidForReceiver001');
-    assert.ok(!r1.record.openidMask.includes('oOpenidForReceiver001'), '记录中 openid 需脱敏');
+    assert.ok(!r1.receiver.openidMask.includes('oOpenidForReceiver001'), '记录中 openid 需脱敏');
+    assert.equal(docs.get('profit_sharing_receivers:u_ok').reason, 'withdraw_bind');
 
-    const rBlocked = await profitSharing.syncPromoterReceiverOnOpen(ctx, 'u_blocked');
-    assert.equal(rBlocked.skipped, true);
-    assert.equal(rBlocked.reason, 'user_restricted');
-    assert.equal(calls.length, 1, '封禁用户不应添加接收方');
+    // 重复绑定幂等：不再调用微信接口
+    const rAgain = await profitSharing.bindReceiverForWithdraw(ctx, users.get('u_ok'));
+    assert.equal(rAgain.already, true);
+    assert.equal(calls.length, 1);
+
+    // 未实名不可绑定
+    await assert.rejects(() => profitSharing.bindReceiverForWithdraw(ctx, users.get('u_unreal')), /实名/);
+    // 封禁用户不可绑定
+    await assert.rejects(() => profitSharing.bindReceiverForWithdraw(ctx, users.get('u_blocked')), /风控/);
+    assert.equal(calls.length, 1, '未实名/封禁用户不应调用微信绑定接口');
 
     const r2 = await profitSharing.removePromoterReceiverOnBan(ctx, 'u_ok');
     assert.equal(r2.ok, true);
     assert.equal(r2.record.status, 'removed');
     assert.equal(calls[1][0], 'remove');
     assert.equal(calls[1][1].account, 'oOpenidForReceiver001');
+    const afterRemove = await profitSharing.getReceiverStatus(ctx, users.get('u_ok'));
+    assert.equal(afterRemove.bound, false, '封禁移出后不再视为已绑定');
 
-    // 微信侧已存在同类接收方时视为添加成功
+    // 微信侧已存在同类接收方时视为添加成功；微信侧不存在接收方时移出也视为成功
+    wechatProfitSharing.addReceiver = async () => { const err = new Error('exists'); err.wechatCode = 'RECEIVER_EXIST'; throw err; };
+    const rRe = await profitSharing.bindReceiverForWithdraw(ctx, users.get('u_ok'));
+    assert.equal(rRe.bound, true);
     wechatProfitSharing.removeReceiver = async () => { const err = new Error('not exist'); err.wechatCode = 'RECEIVER_NOT_EXIST'; throw err; };
     const r3 = await profitSharing.removePromoterReceiverOnBan(ctx, 'u_ok');
     assert.equal(r3.ok, true, '微信侧已不存在接收方也应标记移出成功');

@@ -35,16 +35,23 @@
     "backgroundColorTop": "#FFF3E8",
     "backgroundColorBottom": "#F4F6F9"
   },
+  "tabBar": {
+    "custom": true,
+    "color": "#99A0AE",
+    "selectedColor": "#FF5A1F",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "list": [
+      { "pagePath": "pages/index/index", "text": "首页" },
+      { "pagePath": "pages/promoter/promoter", "text": "推客中心" },
+      { "pagePath": "pages/orders/orders", "text": "订单" },
+      { "pagePath": "pages/mine/mine", "text": "我的" }
+    ]
+  },
   "usingComponents": {
     "icon": "/components/icon/icon"
   },
   "lazyCodeLoading": "requiredComponents",
-  "permission": {
-    "scope.userLocation": {
-      "desc": "用于按你所在街道展示附近外卖、团购、酒店、门票等本地优惠"
-    }
-  },
-  "requiredPrivateInfos": ["getLocation"],
   "style": "v2",
   "sitemapLocation": "sitemap.json"
 }

@@ -7,6 +7,7 @@ const location = require('./location');
 const prefs = require('./prefs');
 const userProfile = require('./userProfile');
 const rebateRules = require('./rebateRules');
+const appConfig = require('../config');
 
 const NOTICE_DEFAULT = '平台仅提供优惠信息与导购服务，价格与售后以商家页面为准；预估返利以最终结算为准';
 
@@ -16,7 +17,7 @@ const SCENES = [
   { key: 'ec', name: '电商隐藏券', icon: 'bag', iconColor: 'blue2', image: '/assets/scene-icons/ec.png', desc: '隐藏优惠券 · 分平台浏览', color: '#EAF2FF', ink: '#3B7BFF' },
   { key: 'groupbuy', name: '本地生活', icon: 'store', iconColor: 'pink', image: '/assets/scene-icons/groupbuy.png', desc: '餐饮 / 休闲娱乐 / 连锁到店', color: '#FFF0F0', ink: '#F0506E' },
   { key: 'price-tool', name: '查返利', icon: 'search', iconColor: 'blue2', image: '/assets/scene-icons/price-tool.png', desc: '粘贴链接或文案 · 秒查有没有返金豆', color: '#EAF2FF', ink: '#3B7BFF' },
-  { key: 'instant', name: '闪购即时零售', icon: 'zap', iconColor: 'orange2', image: '/assets/scene-icons/instant.png', desc: '超市便利 · 买药 · 小时达', color: '#FFF3E8', ink: '#F97316' },
+  { key: 'instant', name: '闪购即时零售', icon: 'zap', iconColor: 'orange2', image: '/assets/scene-icons/instant.png', desc: '超市便利 · 生鲜日用 · 小时达', color: '#FFF3E8', ink: '#F97316' },
   { key: 'hotel', name: '酒店民宿', icon: 'hotel', iconColor: 'teal', image: '/assets/scene-icons/hotel.png', desc: '酒店 / 民宿 · 房型预订', color: '#E7F8F1', ink: '#12A673' },
   { key: 'movie', name: '电影票', icon: 'film', iconColor: 'pink', image: '/assets/scene-icons/movie.png', desc: '观影券 · 双人套餐', color: '#FEECEA', ink: '#F0506E' },
   { key: 'ticket', name: '景点门票', icon: 'ticket', iconColor: 'teal2', image: '/assets/scene-icons/ticket.png', desc: '城市景点 · 门票预约', color: '#E7F8F1', ink: '#0F9D7A' },
@@ -32,7 +33,7 @@ const SCENE_NOTES = {
   hotel: '入住 / 离店日期、房型与取消政策以确认页为准；先帮你选好酒店与房型。',
   ticket: '入园日期、实名信息与预约时段在下单确认时填写；先选好景点与票种。',
   travel: '机票 / 火车票需实时班次与日期选择，本页提供出行优惠入口，点击后选择班次与日期。',
-  instant: '配送地址、门店库存与送达时效在下单确认时填写；先选好商品 / 券。页面价格可能因门店/会员/活动与平台页面略有差异，以实付为准，金豆按实际付款金额计算。',
+  instant: '超市便利、水果生鲜、零食日用等附近好物优先展示，药品类作为补充；部分超市便利/生鲜为门店券，配送/自提与使用范围以商家页面为准。价格以实付为准，金豆按实际付款金额计算。',
   movie: '仅提供电影通兑券 / 观影套餐，不支持选影片、影院、场次或座位；购券后按页面指引兑换。',
   ec: '商品与隐藏券按类别展示，具体规格、库存与优惠以商品页为准。',
   ride: '打车 / 加油 / 充电优惠券包；目的地与油站金额在使用时填写。',
@@ -215,12 +216,19 @@ const state = {
   needsFull: false,
   deltaCount: 0,
   cacheChunks: 0,
+  syncFailed: false,
+  syncError: '',
+  // 当地目录快同步仍在后台分批落库：页面据此展示“继续加载更多当地商品”的柔和进度
+  citySyncing: false,
+  // 区域优先推荐状态：matchedLevel / fallbackLevel / hint（不伪造距离，供给不足如实回退全城）
+  regionTag: '',
+  locationScope: null,
   // 后台下发的首页入口顺序（空数组时使用 SCENES 默认顺序）
   sceneOrder: []
 };
 
 /* ===== 本地全量缓存（分片存储，单 key 不超过 1MB） + 增量更新 ===== */
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const CACHE_META_KEY = 'cps_catalog_meta_v1';
 const CACHE_CHUNK_PREFIX = 'cps_catalog_chunk_v1_';
 const CACHE_HOME_KEY = 'cps_catalog_home_v1';
@@ -249,15 +257,15 @@ function parseJson(v, fallback) {
 
 /** 缓存作用域：城市 + 1km 网格（两位小数，与服务端附近网格取整一致）+ 半径 */
 function scopeKeyOf(loc) {
-  const city = String((loc && loc.city) || '');
+  const city = normalizeCityName((loc && loc.city) || '');
   const lat = Number(loc && loc.lat);
   const lng = Number(loc && loc.lng);
   const hasCoords = loc && loc.lat !== undefined && loc.lat !== null && loc.lng !== undefined && loc.lng !== null && Number.isFinite(lat) && Number.isFinite(lng);
-  const radius = Number(loc && loc.radius) || 5;
+  const radius = Number(loc && loc.radius) || 3.5;
   return city + '|' + (hasCoords ? (Math.round(lat * 100) / 100) + ',' + (Math.round(lng * 100) / 100) + ',' + radius : 'city');
 }
 
-/* ===== 本地生活按定位城市过滤（兜底防止跨城推荐：有城市的商品必须与当前城市一致，无城市的全国通用券保留） ===== */
+/* ===== 本地生活按定位城市过滤（本地城市优先；服务端周边兜底商品与无城市的全国通用券保留） ===== */
 const CITY_SCOPED_SCENES = new Set(['waimai', 'groupbuy', 'instant', 'hotel', 'ticket']);
 function cityMatches(pCity, city) {
   const a = String(pCity || '').trim();
@@ -272,25 +280,106 @@ function filterCityProducts(list, loc) {
   return (list || []).filter(p => {
     if (!p || !CITY_SCOPED_SCENES.has(String(p.scene || ''))) return true;
     if (!p.city) return true;
+    if (p.recommendation) return true;
     return cityMatches(p.city, city);
   });
+}
+
+/* ===== 区域标签优先推荐：区县 / 街道 / 小区命中优先，供给不足时如实回退全城并给出提示（不伪造距离） ===== */
+const REGION_MIN_MATCH = 8;
+function regionTagOf(loc) {
+  const o = loc || {};
+  return [o.city, o.district, o.street, o.community, o.accuracy].map(v => String(v || '').trim()).join('|');
+}
+function productRegionMatchLevel(p, scope) {
+  if (!p || !scope || !CITY_SCOPED_SCENES.has(String(p.scene || ''))) return '';
+  const pCity = String(p.city || '').trim();
+  if (pCity && scope.city && !cityMatches(pCity, scope.city)) return '';
+  const pCommunity = String(p.community || '').trim();
+  const pStreet = String(p.street || '').trim();
+  const pDistrict = String(p.district || '').trim();
+  if (scope.community && pCommunity && pCommunity === scope.community) return 'community';
+  if (scope.street && pStreet && pStreet === scope.street) return 'street';
+  if (scope.district && pDistrict && pDistrict === scope.district) return 'district';
+  return '';
+}
+function computeRegionScope(products, loc) {
+  const useLoc = loc || location.cached() || location.current();
+  const scope = {
+    city: String(useLoc.city || '').trim(),
+    district: String(useLoc.district || '').trim(),
+    street: String(useLoc.street || '').trim(),
+    community: String(useLoc.community || '').trim()
+  };
+  if (!scope.city || (!scope.district && !scope.street && !scope.community)) {
+    return { active: false, matchedLevel: 'city', fallbackLevel: 'city', hint: '', scope };
+  }
+  const local = (products || []).filter(p => p && CITY_SCOPED_SCENES.has(String(p.scene || '')));
+  if (!local.length) return { active: false, matchedLevel: 'city', fallbackLevel: 'city', hint: '', scope };
+  const matched = local.filter(p => !!productRegionMatchLevel(p, scope));
+  if (matched.length >= REGION_MIN_MATCH) {
+    const matchedLevel = matched.some(p => scope.community && String(p.community || '') === scope.community) ? 'community'
+      : (matched.some(p => scope.street && String(p.street || '') === scope.street) ? 'street' : 'district');
+    const label = matchedLevel === 'community' ? (scope.community || scope.district)
+      : (matchedLevel === 'street' ? (scope.street || scope.district) : scope.district);
+    return {
+      active: true, matchedLevel, fallbackLevel: matchedLevel,
+      hint: `已优先展示${label}附近的商品`,
+      scope
+    };
+  }
+  const areaName = scope.district || scope.street || scope.community;
+  return {
+    active: false, matchedLevel: 'city', fallbackLevel: 'city',
+    hint: areaName ? `${areaName}附近可推荐商品较少，先为你展示${scope.city}全城推荐` : '',
+    scope
+  };
+}
+function applyLocationScope(loc) {
+  state.regionTag = regionTagOf(loc);
+  state.locationScope = computeRegionScope(state.products, loc);
+  return state.locationScope;
 }
 
 function readCacheMeta() {
   return parseJson(cacheGet(CACHE_META_KEY), null);
 }
 
+function clearCacheProducts(meta) {
+  const chunks = meta && Number(meta.chunks) > 0 ? Number(meta.chunks) : 0;
+  if (chunks) {
+    for (let i = 0; i < chunks; i++) cacheRemove(CACHE_CHUNK_PREFIX + i);
+  } else if (hasWxStorage() && typeof wx.getStorageInfoSync === 'function') {
+    try {
+      const info = wx.getStorageInfoSync();
+      (info && info.keys || []).forEach(key => {
+        if (String(key).indexOf(CACHE_CHUNK_PREFIX) === 0) cacheRemove(key);
+      });
+    } catch (e) { /* 忽略 */ }
+  }
+  cacheRemove(CACHE_META_KEY);
+}
+
 function readCacheProducts(meta) {
-  if (!meta || !meta.chunks) return null;
+  if (!meta || !Number.isInteger(Number(meta.chunks)) || Number(meta.chunks) <= 0) {
+    clearCacheProducts(meta);
+    return null;
+  }
   const out = [];
-  const chunks = Number(meta.chunks) || 0;
+  const chunks = Number(meta.chunks);
   for (let i = 0; i < chunks; i++) {
     const arr = parseJson(cacheGet(CACHE_CHUNK_PREFIX + i), null);
-    if (!Array.isArray(arr)) return null;
+    if (!Array.isArray(arr)) {
+      clearCacheProducts(meta);
+      return null;
+    }
     out.push.apply(out, arr);
   }
-  if (Number(meta.total) >= 0 && out.length !== Number(meta.total)) return null;
-  return out.filter(p => p && p.id);
+  if (Number(meta.total) < 0 || out.length !== Number(meta.total) || out.some(p => !p || !p.id)) {
+    clearCacheProducts(meta);
+    return null;
+  }
+  return out;
 }
 
 function writeCache(scopeKey, metaObj, products) {
@@ -298,7 +387,23 @@ function writeCache(scopeKey, metaObj, products) {
   const oldMeta = readCacheMeta();
   const oldChunks = (oldMeta && Number(oldMeta.chunks)) || 0;
   const chunks = [];
-  for (let i = 0; i < products.length; i += CHUNK_SIZE) chunks.push(products.slice(i, i + CHUNK_SIZE));
+  // 以序列化后的实际字节数分片，条数上限仅作为额外约束；避免长字段商品超出小程序单 key 限额。
+  const maxChunkBytes = 900 * 1024;
+  let chunk = [];
+  let chunkBytes = 2;
+  for (const product of products) {
+    const encoded = JSON.stringify(product);
+    const bytes = typeof Buffer !== 'undefined' ? Buffer.byteLength(encoded, 'utf8') : unescape(encodeURIComponent(encoded)).length;
+    const addedBytes = bytes + (chunk.length ? 1 : 0);
+    if (chunk.length && (chunk.length >= CHUNK_SIZE || chunkBytes + addedBytes > maxChunkBytes)) {
+      chunks.push(chunk);
+      chunk = [];
+      chunkBytes = 2;
+    }
+    chunk.push(product);
+    chunkBytes += bytes + (chunk.length > 1 ? 1 : 0);
+  }
+  if (chunk.length) chunks.push(chunk);
   try {
     for (let i = 0; i < chunks.length; i++) {
       const ok = cacheSet(CACHE_CHUNK_PREFIX + i, JSON.stringify(chunks[i]));
@@ -310,9 +415,38 @@ function writeCache(scopeKey, metaObj, products) {
     if (!cacheSet(CACHE_META_KEY, JSON.stringify(meta))) throw new Error('STORAGE_SET_FAILED');
     for (let i = chunks.length; i < oldChunks; i++) cacheRemove(CACHE_CHUNK_PREFIX + i);
   } catch (e) {
-    // 存储空间不足：放弃本地缓存，不影响本次正常展示
+    // 写失败时只清理本次前缀分片，并移除元数据，避免读到混合版本。
+    for (let i = 0; i < Math.max(oldChunks, chunks.length); i++) cacheRemove(CACHE_CHUNK_PREFIX + i);
     cacheRemove(CACHE_META_KEY);
   }
+}
+
+/* ===== 按城市保存首屏快照：换城市/再次切回该城市时，先用当地首批商品秒开，再后台增量补齐 ===== */
+const CITY_BOOT_PREFIX = 'cps_mp_city_boot_v1_';
+const CITY_BOOT_INDEX_KEY = 'cps_mp_city_boot_index_v1';
+const CITY_BOOT_MAX_CITIES = 4;
+function readCityBootCache(city) {
+  const key = normalizeCityName(city);
+  if (!key) return null;
+  const raw = parseJson(cacheGet(CITY_BOOT_PREFIX + key), null);
+  if (!raw || !Array.isArray(raw.items) || !raw.items.length) return null;
+  if (raw.savedAt && Date.now() - Number(raw.savedAt) > 24 * 60 * 60 * 1000) return null;
+  return raw.items;
+}
+function writeCityBootCache(city, items) {
+  const key = normalizeCityName(city);
+  if (!key || !Array.isArray(items) || !items.length) return;
+  try {
+    let idx = parseJson(cacheGet(CITY_BOOT_INDEX_KEY), []);
+    if (!Array.isArray(idx)) idx = [];
+    idx = idx.filter(x => x && x !== key);
+    idx.unshift(key);
+    for (const old of idx.slice(CITY_BOOT_MAX_CITIES)) cacheRemove(CITY_BOOT_PREFIX + old);
+    const payload = JSON.stringify({ city: key, savedAt: Date.now(), items: items.slice(0, 280) });
+    if (cacheSet(CITY_BOOT_PREFIX + key, payload)) {
+      cacheSet(CITY_BOOT_INDEX_KEY, JSON.stringify(idx.slice(0, CITY_BOOT_MAX_CITIES)));
+    }
+  } catch (e) { /* 快照写入失败不影响主流程 */ }
 }
 
 function readHomeCache(scopeKey) {
@@ -334,16 +468,71 @@ function writeHomeCache(scopeKey, home) {
   } catch (e) { /* 忽略 */ }
 }
 
-// 服务端动态运行配置（场景可展示平台、场景领券入口）：后续换活动/加平台只改服务端，小程序不需要重新发版
+// 服务端动态运行配置（场景可展示平台、页面平台选项、默认平台、场景领券入口）：
+// 后续加平台（拼多多/抖音团购/抖音电商等）、换活动/改入口只改中台，小程序不需要重新发版
 let runtimeConfig = null;
 let serverActivityEntries = null;
+const FALLBACK_PLATFORM_TABS = {
+  ec: [
+    { value: '京东', label: '京东', color: '#E1251B', enabled: true },
+    { value: '淘宝', label: '淘宝', color: '#FF6A00', enabled: true },
+    { value: '拼多多', label: '拼多多', color: '#E02E24', enabled: true }
+  ],
+  groupbuy: [
+    { value: '美团', label: '美团', color: '#FFD100', enabled: true }
+  ]
+};
+const FALLBACK_SHOW_TABS = { ec: true, groupbuy: true };
+const FALLBACK_DEFAULT_PLATFORM = { ec: '京东', groupbuy: '美团', waimai: '美团', instant: '美团', hotel: '美团', ticket: '美团' };
 function setRuntimeConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') return;
-  if (cfg.scenePlatforms && typeof cfg.scenePlatforms === 'object') {
-    runtimeConfig = Object.assign({}, runtimeConfig || {}, { scenePlatforms: cfg.scenePlatforms });
-  }
+  const next = {};
+  if (cfg.scenePlatforms && typeof cfg.scenePlatforms === 'object') next.scenePlatforms = cfg.scenePlatforms;
+  if (cfg.platformTabs && typeof cfg.platformTabs === 'object') next.platformTabs = cfg.platformTabs;
+  if (cfg.showPlatformTabs && typeof cfg.showPlatformTabs === 'object') next.showPlatformTabs = cfg.showPlatformTabs;
+  if (cfg.defaultPlatform && typeof cfg.defaultPlatform === 'object') next.defaultPlatform = cfg.defaultPlatform;
+  if (Array.isArray(cfg.allowedMiniAppIds)) next.allowedMiniAppIds = cfg.allowedMiniAppIds;
+  if (Object.keys(next).length) runtimeConfig = Object.assign({}, runtimeConfig || {}, next);
+  if (Array.isArray(cfg.allowedMiniAppIds)) appConfig.setDynamicTargetAppIds(cfg.allowedMiniAppIds);
 }
 function getRuntimeConfig() { return runtimeConfig; }
+function _normPlatformTab(t) {
+  if (!t) return null;
+  if (typeof t === 'string') return { value: t, label: t, color: '#374151', enabled: true };
+  const value = String(t.value != null ? t.value : (t.platform || t.name || '')).trim();
+  if (!value) return null;
+  return { value, label: String(t.label || value).trim() || value, color: t.color || '#374151', enabled: t.enabled !== false };
+}
+/** 取某场景页面要展示的平台选项（服务端中台配置优先，未下发时用内置兜底） */
+function getScenePlatformTabs(sceneKey) {
+  const rc = runtimeConfig || {};
+  let tabs = rc.platformTabs && Array.isArray(rc.platformTabs[sceneKey]) ? rc.platformTabs[sceneKey] : null;
+  if (!tabs) {
+    if (FALLBACK_PLATFORM_TABS[sceneKey]) tabs = FALLBACK_PLATFORM_TABS[sceneKey];
+    else if (rc.scenePlatforms && Array.isArray(rc.scenePlatforms[sceneKey])) {
+      tabs = rc.scenePlatforms[sceneKey].map(v => ({ value: v, label: (sceneKey === 'groupbuy' && v === '抖音') ? '抖音团购' : v, color: '#374151' }));
+    } else if (sceneKey === 'waimai' || sceneKey === 'instant') {
+      tabs = [{ value: '美团', label: '美团', color: '#FFD100' }, { value: '淘宝闪购', label: '淘宝闪购', color: '#FF6A00' }];
+    } else tabs = [];
+  }
+  return (tabs || []).map(_normPlatformTab).filter(t => t && t.enabled !== false);
+}
+function getShowPlatformTabs(sceneKey) {
+  const rc = runtimeConfig || {};
+  if (rc.showPlatformTabs && typeof rc.showPlatformTabs[sceneKey] === 'boolean') return rc.showPlatformTabs[sceneKey];
+  if (FALLBACK_SHOW_TABS[sceneKey]) return true;
+  return false;
+}
+function getDefaultPlatform(sceneKey) {
+  const rc = runtimeConfig || {};
+  return (rc.defaultPlatform && rc.defaultPlatform[sceneKey]) || FALLBACK_DEFAULT_PLATFORM[sceneKey] || '';
+}
+function platformLabelOf(sceneKey, value) {
+  const v = String(value || '');
+  if (!v) return '';
+  const hit = getScenePlatformTabs(sceneKey).find(t => t.value === v);
+  return hit ? hit.label : v;
+}
 function getServerActivityEntries() { return serverActivityEntries; }
 
 function applyHomeData(home, fromCache) {
@@ -385,8 +574,7 @@ function normalizeProduct(ap) {
   const coupon = Number(ap.coupon) || 0;
   const isWaimai = ap.scene === 'waimai';
   let platform = String(ap.platform || '平台');
-  // 合规拦截：多多进宝规范禁止返利渠道提供返现功能/描述与商品搜索，本平台整体为返利场景，故不展示拼多多商品
-  if (ap.channelKey === 'pdd' || /^拼多多/.test(platform)) return null;
+  // 拼多多 / 抖音电商等是否展示由中台下发的 scenePlatforms 白名单控制（不再写死屏蔽，后续接入无需重发小程序）
   // 暂未形成真实归因闭环的平台暂时隐藏，不展示其商品
   if (isHiddenPlatformText(platform) || isHiddenPlatformText(ap.brand) || isHiddenPlatformText(ap.title)) return null;
   let channelKey = ap.channelKey || '';
@@ -424,8 +612,6 @@ function normalizeProduct(ap) {
   // 统一美团系 / 抖音系子业务平台名（美团团购、美团门票、美团闪购等 -> 美团），仍按单一平台展示
   if (/^美团/.test(platform)) platform = '美团';
   else if (/^抖音/.test(platform)) platform = '抖音';
-  // 选品合并后再次执行合规拦截（避免 platformOptions 里混入拼多多）
-  if (channelKey === 'pdd' || /^拼多多/.test(platform)) return null;
   if (isHiddenPlatformText(platform)) return null;
   // 合规拦截：用户端不展示聚合渠道的内部平台统称（平台名称必须明确、与白名单一致）
   if (/合作平台|聚推客|上游|原平台/.test(platform)) return null;
@@ -441,8 +627,8 @@ function normalizeProduct(ap) {
     });
     if (!ok) return null;
   } else {
-    // 旧版兜底白名单：电商为京东/淘宝/抖音，外卖仅美团/京东/淘宝闪购，本地生活仅美团/抖音，酒店/门票仅美团，闪购仅美团/淘宝闪购
-    if (ap.scene === 'ec' && !/^(京东|淘宝|抖音)$/.test(platform)) return null;
+    // 旧版兜底白名单：电商为京东/淘宝/拼多多/抖音/唯品会，外卖仅美团/京东/淘宝闪购，本地生活仅美团/抖音，酒店/门票仅美团，闪购仅美团/淘宝闪购
+    if (ap.scene === 'ec' && !/^(京东|淘宝|拼多多|抖音|唯品会)$/.test(platform)) return null;
     if (ap.scene === 'hotel' && platform !== '美团') return null;
     if (ap.scene === 'ticket' && platform !== '美团') return null;
     if (ap.scene === 'waimai' && !/^(美团|京东|淘宝闪购)$/.test(platform)) return null;
@@ -461,6 +647,9 @@ function normalizeProduct(ap) {
     else if (isTaobaoPlatform(platform, channelKey)) linkCapability = 'copy_code';
     else linkCapability = 'generic';
   }
+  const estBeansForView = hideCommission ? 0 : beansNum(ap.estimateBeans);
+  const finalPriceNum = Math.max(0, price - estBeansForView / 100);
+  const finalPriceStr = (ap.finalPrice != null && ap.finalPrice !== '') ? String(ap.finalPrice) : finalPriceNum.toFixed(2);
   return {
     id: String(ap.id), scene: String(ap.scene || ''), platform, channelKey,
     brand: ap.brand || ap.title || '', title: ap.title || '未命名商品', spec: ap.spec || '',
@@ -488,7 +677,14 @@ function normalizeProduct(ap) {
     // 服务端兜底推荐标记（同场景 / 同类 / 附近城市），用于空态与搜索无结果时展示推荐来源
     recommendation: ap.recommendation && typeof ap.recommendation === 'object' ? ap.recommendation : null,
     storeName: ap.storeName || '', storeAddr: ap.storeAddr || '', city: ap.city || '', pkgSpec: ap.pkgSpec || '',
-    distanceKm: Number.isFinite(Number(ap.distanceKm)) ? Number(ap.distanceKm) : null,
+    district: ap.district || '', street: ap.street || '', community: ap.community || '',
+    // 修复：distanceKm=null 时 Number(null)=0，会把全城无距离商品误判成“0 公里附近”，导致推荐不按附近排序
+    distanceKm: (() => {
+      const raw = ap.distanceKm;
+      if (raw === null || raw === undefined || raw === '') return null;
+      const d = Number(raw);
+      return Number.isFinite(d) && d >= 0 ? d : null;
+    })(),
     distanceText: ap.distanceText || '',
     deliveryDuration: Number(ap.deliveryDuration) || 0,
     deliveryFeeCents: Number(ap.deliveryFeeCents) || 0,
@@ -505,8 +701,11 @@ function normalizeProduct(ap) {
     estimate: hideCommission ? null : (ap.estimate || null),
     // 金豆预估（服务端按用户身份计算）：自购返现对所有登录用户生效；分享可赚仅已开通推客可得（未开通给预览值）
     // 员工账号（hideCommission）不展示任何收益/返利/金豆预估
-    estimateBeans: hideCommission ? 0 : beansNum(ap.estimateBeans),
+    estimateBeans: estBeansForView,
     estimateAmount: hideCommission ? '' : (ap.estimateAmount || beansYuan(ap.estimateBeans)),
+    // 预计到手价与价格说明：到手价=售价-预计返现金豆，实际以商家页面为准
+    finalPrice: finalPriceStr,
+    priceNote: ap.priceNote || '预计到手价=售价-预计返现金豆，实际价格与优惠以商家页面为准',
     shareEstimateBeans: hideCommission ? 0 : beansNum(ap.shareEstimateBeans),
     shareEstimateAmount: hideCommission ? '' : (ap.shareEstimateAmount || beansYuan(ap.shareEstimateBeans)),
     sharePreviewBeans: hideCommission ? 0 : beansNum(ap.sharePreviewBeans),
@@ -627,7 +826,7 @@ function inferActivityPlatform(a) {
   const hasValidRaw = raw && !/合作平台|聚推客|上游|原平台/.test(raw);
   const title = String(a.title || '');
   const rules = [
-    [/京东/, '京东'], [/淘宝|天猫/, '淘宝'], [/美团/, '美团'], [/同程/, '同程'], [/飞猪/, '飞猪'], [/去哪儿/, '去哪儿'],
+    [/京东/, '京东'], [/淘宝|天猫/, '淘宝'], [/拼多多/, '拼多多'], [/抖音/, '抖音'], [/美团/, '美团'], [/同程/, '同程'], [/飞猪/, '飞猪'], [/去哪儿/, '去哪儿'],
     [/滴滴/, '滴滴出行'], [/花小猪/, '花小猪'], [/高德/, '高德打车'], [/饿了么/, '饿了么'],
     [/汉堡王/, '汉堡王'], [/肯德基/, '肯德基'], [/必胜客/, '必胜客'], [/华莱士/, '华莱士'], [/库迪/, '库迪咖啡'],
     [/奈雪/, '奈雪的茶'], [/瑞幸/, '瑞幸咖啡'], [/星巴克/, '星巴克'], [/喜茶/, '喜茶'], [/百果园/, '百果园'],
@@ -650,10 +849,10 @@ function activityAllowedForScene(scene, platform, text) {
   const s = String(scene || '');
   const p = String(platform || '');
   const t = String(text || '');
-  if (/拼多多|饿了么/.test(p + t)) return false;
+  if (/饿了么/.test(p + t)) return false;
   if (p === '精选活动') return false;
   if (s === 'waimai') return /美团/.test(p) || (/京东|淘宝/.test(p + t) && /外卖/.test(t));
-  if (s === 'ec') return /^(京东|淘宝|抖音)$/.test(p) && !/外卖|酒店|旅行|租车|签证|旅游/.test(t);
+  if (s === 'ec') return /^(京东|淘宝|拼多多|抖音)$/.test(p) && !/外卖|酒店|旅行|租车|签证|旅游/.test(t);
   if (s === 'hotel') return /美团/.test(p) && !/飞猪|同程|滴滴|携程/.test(t);
   if (s === 'ticket') return /美团/.test(p) && !/飞猪|同程|携程/.test(t);
   if (s === 'instant') return /美团|淘宝/.test(p) && !/飞猪|酒店/.test(t);
@@ -677,7 +876,7 @@ function normalizeActivity(a, isLocal) {
   const rules = String(a.rules || a.faceValue || '');
   // 优先信任服务端计算的高返/平台识别结果（旧缓存或本地兜底数据才走本地规则）
   const hv = typeof a.highValue === 'boolean' ? a.highValue : isHighValueActivity(a);
-  if (/拼多多/.test(title)) return null;
+  // 拼多多 / 抖音等新平台活动是否展示由服务端 visible 与平台配置决定，客户端不再按标题写死屏蔽
   if (/饿了么/.test(title) && !hv) return null;
   const rawPlat = String(a.displayPlatform || a.platform || '').trim();
   const trustedPlat = rawPlat && !/合作平台|聚推客|上游|原平台/.test(rawPlat);
@@ -898,6 +1097,56 @@ function brandDealForCity(brand, city) {
 // 并发加载去重：首屏 refresh 与定位完成后的强制刷新同时触发时，后者等待前者结束后再执行，
 // 避免返回“加载中”的空状态导致页面误显示暂无商品。
 let loadTask = null;
+let loadGeneration = 0;
+// 首次定位到新网格时，服务端附近商品可能仍在同步：短暂自动重试增量刷新，让附近商品同步完成后自动排到前面
+let nearbyRetryTimer = null;
+let nearbyRetryCount = 0;
+let nearbyRetryScope = '';
+function scheduleNearbyRetry(scopeKey) {
+  if (nearbyRetryScope !== scopeKey) { nearbyRetryScope = scopeKey; nearbyRetryCount = 0; }
+  if (nearbyRetryTimer || nearbyRetryCount >= 5) return;
+  nearbyRetryCount += 1;
+  nearbyRetryTimer = setTimeout(() => {
+    nearbyRetryTimer = null;
+    const curLoc = location.cached() || location.current();
+    if (scopeKeyOf(curLoc) !== scopeKey) return;
+    // 绕过本地缓存新鲜期，静默走一次增量同步；完成后 notifyUpdate 让页面自动重排
+    state.updatedAt = 0;
+    load(false).catch(() => {});
+  }, 7000);
+}
+
+// 换城市 / 首次定位时，当地目录快同步正在边落库边返回：客户端自动做后台增量刷新，
+// 把新落库的当地商品一批批合并进内存，用户先看着已有的慢慢挑，系统继续把更多当地商品补齐
+let cityRetryTimer = null;
+let cityRetryCount = 0;
+let cityRetryScope = '';
+function resetCityRetry(scopeKey) {
+  if (!scopeKey || cityRetryScope === scopeKey) {
+    cityRetryCount = 0;
+    if (cityRetryTimer) { clearTimeout(cityRetryTimer); cityRetryTimer = null; }
+  }
+}
+function scheduleCityRetry(scopeKey) {
+  if (cityRetryScope !== scopeKey) { cityRetryScope = scopeKey; cityRetryCount = 0; }
+  if (cityRetryTimer || cityRetryCount >= 8) return;
+  cityRetryCount += 1;
+  const delays = [2500, 3500, 5000, 7000, 9000, 12000, 15000, 15000];
+  const delay = delays[Math.min(cityRetryCount - 1, delays.length - 1)];
+  cityRetryTimer = setTimeout(() => {
+    cityRetryTimer = null;
+    const curLoc = location.cached() || location.current();
+    if (scopeKeyOf(curLoc) !== scopeKey) return;
+    state.updatedAt = 0;
+    load(false).catch(() => {});
+  }, delay);
+}
+
+function isCurrentLoad(scopeKey, generation) {
+  if (generation !== loadGeneration) return false;
+  const currentLoc = location.cached() || location.current();
+  return scopeKeyOf(currentLoc) === scopeKey;
+}
 
 // 目录更新通知：本地缓存 / 首页兜底 / 后台增量同步完成时通知页面重绘（首屏先渲染，数据补齐后再刷新）
 const updateListeners = new Set();
@@ -906,8 +1155,13 @@ function onUpdate(fn) {
   updateListeners.add(fn);
   return () => { updateListeners.delete(fn); };
 }
+let notifyTimer = null;
 function notifyUpdate() {
-  updateListeners.forEach(fn => { try { fn(state); } catch (e) { /* 单个页面回调异常不影响其它页面 */ } });
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    updateListeners.forEach(fn => { try { fn(state); } catch (e) { /* 单个页面回调异常不影响其它页面 */ } });
+  }, 0);
 }
 
 /** 资料更新后同步内存中的当前用户（头像 / 昵称 / 推客状态） */
@@ -917,10 +1171,19 @@ function setUser(u) {
   state.opened = !!u.opened;
 }
 
+// 本地目录缓存新鲜期：期间直接复用内存/本地缓存，不再每次切页都请求服务端；用户下拉刷新可强制更新
+const CATALOG_FRESH_MS = 3 * 60 * 1000;
 function load(force) {
   const quickLoc = location.cached() || location.current();
   const quickScope = scopeKeyOf(quickLoc);
-  if (state.loaded && !force && Date.now() - state.updatedAt < 15000 && state.cacheScope === quickScope && state.userTag === userCacheTag() && !state.needsFull) return Promise.resolve(state);
+  if (state.loaded && !force && Date.now() - state.updatedAt < CATALOG_FRESH_MS && state.cacheScope === quickScope && !state.needsFull) {
+    // 仅区县 / 街道维度变化时无需重新同步目录，本地重算区域优先范围即可
+    if (state.regionTag !== regionTagOf(quickLoc)) {
+      applyLocationScope(quickLoc);
+      notifyUpdate();
+    }
+    return Promise.resolve(state);
+  }
   if (loadTask) {
     if (!force) return loadTask;
     return loadTask.catch(() => {}).then(() => load(true));
@@ -930,25 +1193,36 @@ function load(force) {
 }
 
 async function doLoad(force) {
+  const generation = ++loadGeneration;
   state.loading = true;
+  state.syncFailed = false;
+  state.syncError = '';
   try {
-    // 定位先用缓存 / 当前默认城市，避免首次进入卡在定位授权与 GPS 等待；无缓存时后台静默定位
-    let loc = location.cached();
-    if (!loc) {
-      loc = location.current();
-      try { location.locate(false).catch(() => {}); } catch (e) { /* 忽略 */ }
+    // 不强制请求定位权限：等待启动时的 IP 城市识别完成，避免先用默认/旧城市加载错商品
+    let loc = location.cached() || location.current();
+    if ((location.isIpRefreshing && location.isIpRefreshing()) || !(loc && loc.city)) {
+      try {
+        const got = await location.ensureCity();
+        if (got && got.city) loc = got;
+      } catch (e) { /* 忽略 */ }
+      loc = (loc && loc.city) ? loc : (location.cached() || location.current());
     }
-    loc = loc || location.current();
+    state.regionTag = regionTagOf(loc);
     state.loadingText = `正在加载${(loc && loc.city) || '当前城市'}优惠…`;
     const scopeKey = scopeKeyOf(loc);
     const meta = readCacheMeta();
     const sameScope = !!(meta && meta.scopeKey === scopeKey && Number(meta.cacheVersion) === CACHE_VERSION);
     if (state.cacheScope && state.cacheScope !== scopeKey) {
-      // 切换城市/定位后先清空旧城市商品，避免短暂展示错城市数据；立即通知页面展示加载进度
-      state.products = [];
-      state.activities = [];
+      const prevCity = String(state.cacheScope).split('|')[0];
+      const nextCity = String(scopeKey).split('|')[0];
+      if (prevCity !== nextCity) {
+        // 切换城市时清空旧城市商品，避免短暂展示错城市数据；立即通知页面展示加载进度
+        state.products = [];
+        state.activities = [];
+        notifyUpdate();
+      }
+      // 仅同城补充/细化定位坐标时保留当前商品先展示，待附近商品同步完成后原地替换并按距离重排
       state.needsFull = false;
-      notifyUpdate();
     }
     state.cacheScope = scopeKey;
 
@@ -957,6 +1231,7 @@ async function doLoad(force) {
       const cachedProducts = readCacheProducts(meta);
       if (cachedProducts && cachedProducts.length) {
         state.products = filterCityProducts(cachedProducts, loc);
+        applyLocationScope(loc);
         state.syncedAt = Number(meta.syncedAt) || 0;
         state.userTag = (meta && meta.userTag) || '';
         state.fromCache = true;
@@ -966,6 +1241,22 @@ async function doLoad(force) {
         if (homeCached) applyHomeData(homeCached, true);
         // 有缓存先通知页面秒开，网络增量在后台继续
         notifyUpdate();
+      }
+    } else if (!state.products.length) {
+      // 没有该城市完整缓存时，尝试用上次访问该城市保存的首屏快照秒开当地商品（不同城市互不复用）
+      const cityBootItems = readCityBootCache(loc.city);
+      if (cityBootItems && cityBootItems.length) {
+        const bootCached = filterCityProducts(cityBootItems.map(p => normalizeProduct(p)).filter(Boolean), loc);
+        if (bootCached.length) {
+          state.products = bootCached;
+          applyLocationScope(loc);
+          state.cacheScope = scopeKey;
+          state.loaded = true;
+          state.updatedAt = Date.now();
+          state.cacheMode = 'city-boot-cache';
+          state.fromCache = true;
+          notifyUpdate();
+        }
       }
     }
 
@@ -983,21 +1274,36 @@ async function doLoad(force) {
     let homeErr = null;
     let syncErr = null;
     const homeReq = API.home(loc).catch((e) => { homeErr = e; return null; });
-    // 目录同步等待登录短暂完成（最多 400ms）以拿到登录身份金豆预估，同时与首页请求并行发出，缩短首屏等待
-    if (!loginSettled) {
-      await Promise.race([loginP, new Promise((resolve) => setTimeout(resolve, 400))]);
-    }
-    const uTag = userCacheTag();
+    // 无本地缓存（首次打开 / 切换新城市）时，先请求极轻量的 bootstrap 首屏目录：
+    // 快速返回少量商品先展示，随后再静默拉取完整城市目录；有缓存时直接秒开+后台增量
+    const needBootstrap = state.products.length === 0;
+    const bootReq = needBootstrap
+      ? API.syncCatalog(loc, { since: 0, v: Number(meta && meta.catalogVersion) || 8, light: 1, bootstrap: 1 }).catch(() => null)
+      : null;
+    // 目录同步最多等待登录 220ms（拿到登录身份金豆预估），首屏展示不等登录、也不等完整目录
+    const loginGate = loginSettled ? Promise.resolve() : Promise.race([
+      loginP, new Promise((resolve) => setTimeout(resolve, 220))
+    ]);
+    let uTag = userCacheTag();
     // 3) 网络：目录同步（light=1 只拉列表所需字段并限额采样，首屏下载量从十几 MB 降到几百 KB）
-    const canDelta = sameScope && meta && meta.userTag === uTag && Number(meta.syncedAt) > 0 && !state.needsFull && state.products.length > 0;
+    // 本地已有同城缓存时优先走增量同步（不因登录身份标签变化而重新全量下载整城商品）
+    const canDelta = sameScope && meta && Number(meta.syncedAt) > 0 && !state.needsFull && state.products.length > 0;
     const since = canDelta ? Number(meta.syncedAt) : 0;
     // v 传服务端目录协议版本（首次无缓存用 8，之后沿用服务端返回的 catalogVersion），
     // 不能用本地缓存 CACHE_VERSION，否则服务端永远判定版本不一致而每次全量下发 2.7MB
     const syncVersion = Number(meta && meta.catalogVersion) || 8;
-    const syncReq = API.syncCatalog(loc, { since, v: syncVersion, light: 1 }).catch((e) => { syncErr = e; return null; });
-    // 首屏不等待大目录：首页接口先返回就先渲染（无缓存时用首页商品兜底），目录同步完成后再次通知刷新
-    const home = await homeReq;
-    if (home) {
+    const syncReq = loginGate
+      .then(() => {
+        uTag = userCacheTag();
+        return API.syncCatalog(loc, { since, v: syncVersion, light: 1 });
+      })
+      .catch((e) => { syncErr = e; return null; });
+    let homeApplied = false;
+    let bootApplied = false;
+    const applyHomeOnce = (home) => {
+      if (homeApplied || !isCurrentLoad(scopeKey, generation)) return;
+      homeApplied = true;
+      if (!home) return;
       applyHomeData(home, false);
       writeHomeCache(scopeKey, home);
       state.user = API.user || state.user || home.user || null;
@@ -1010,15 +1316,63 @@ async function doLoad(force) {
         state.fromCache = false;
         state.loaded = true;
         state.updatedAt = Date.now();
-        notifyUpdate();
       }
+      notifyUpdate();
+    };
+    const applyBootOnce = (boot) => {
+      if (bootApplied || !isCurrentLoad(scopeKey, generation)) return;
+      bootApplied = true;
+      if (!boot || !Array.isArray(boot.items) || !boot.items.length) return;
+      // 保存该城市首屏快照，下次切换/重新进入该城市时先秒开当地商品再后台更新
+      writeCityBootCache(loc.city, boot.items);
+      const bootItems = filterCityProducts(boot.items.map(p => normalizeProduct(p)).filter(Boolean), loc);
+      if (!bootItems.length) return;
+      const seen = new Set();
+      const merged = [];
+      for (const p of [...bootItems, ...state.products]) {
+        if (!p || seen.has(p.id)) continue;
+        seen.add(p.id);
+        merged.push(p);
+      }
+      state.products = merged;
+      state.cacheScope = scopeKey;
+      state.loaded = true;
+      state.updatedAt = state.updatedAt || Date.now();
+      state.cacheMode = state.cacheMode || 'bootstrap';
+      state.fromCache = true;
+      notifyUpdate();
+    };
+    // 首屏谁先返回就先渲染：首页接口或 bootstrap 小目录任一到达即刻展示，不再互相等待
+    const firstRes = await Promise.race([
+      homeReq.then((v) => ({ type: 'home', v })),
+      bootReq ? bootReq.then((v) => ({ type: 'boot', v })) : new Promise(() => {})
+    ]);
+    if (!isCurrentLoad(scopeKey, generation)) return state;
+    let home = null;
+    if (firstRes.type === 'home') {
+      home = firstRes.v;
+      applyHomeOnce(home);
+      if (bootReq) applyBootOnce(await bootReq);
+    } else {
+      applyBootOnce(firstRes.v);
+      home = await homeReq;
+      applyHomeOnce(home);
     }
     const syncRes = await syncReq;
+    if (!isCurrentLoad(scopeKey, generation)) return state;
     if (!home && !syncRes) throw new Error((syncErr && syncErr.message) || (homeErr && homeErr.message) || '网络异常');
+    if (!syncRes && home) {
+      state.syncFailed = true;
+      state.syncError = (syncErr && syncErr.message) || '目录同步失败';
+    }
 
     if (syncRes) {
+      state.syncFailed = false;
+      state.syncError = '';
       if (syncRes.clientConfig) setRuntimeConfig(syncRes.clientConfig);
       const incoming = filterCityProducts((syncRes.items || []).map(p => normalizeProduct(p)).filter(Boolean), loc);
+      state.regionTag = regionTagOf(loc);
+      const cityStillSyncing = !!syncRes.citySyncing;
       const isDelta = syncRes.mode === 'delta' && state.products.length > 0;
       let products;
       if (isDelta) {
@@ -1027,9 +1381,9 @@ async function doLoad(force) {
         incoming.forEach(p => byId.set(p.id, p));
         (syncRes.removedIds || []).forEach(id => byId.delete(String(id)));
         products = Array.from(byId.values());
-        // 服务端总数与本地合并后不一致（存在下架删除等）→ 下次强制全量校准
+        // 服务端总数与本地合并后不一致（存在下架删除等）→ 下次强制全量校准；城市目录仍在分批落库时先不触发全量
         const serverTotal = Number(syncRes.total);
-        state.needsFull = Number.isFinite(serverTotal) && serverTotal !== products.length;
+        state.needsFull = cityStillSyncing ? false : (Number.isFinite(serverTotal) && serverTotal !== products.length);
         state.deltaCount = incoming.length;
       } else {
         products = incoming;
@@ -1037,6 +1391,7 @@ async function doLoad(force) {
         state.deltaCount = incoming.length;
       }
       state.products = products;
+      applyLocationScope(loc);
       state.cacheScope = scopeKey;
       state.userTag = uTag;
       state.syncedAt = Number(syncRes.serverTime) || Date.now();
@@ -1050,6 +1405,21 @@ async function doLoad(force) {
         city: (syncRes.city || loc.city || ''),
         nearby: syncRes.nearby || null
       }, products);
+      const near = syncRes.nearby || null;
+      if (near && near.ready === false) {
+        // 附近网格还未落库：稍后自动增量刷新补上附近商品
+        scheduleNearbyRetry(scopeKey);
+      } else if (!near || near.ready === true) {
+        nearbyRetryCount = 0;
+        if (nearbyRetryTimer) { clearTimeout(nearbyRetryTimer); nearbyRetryTimer = null; }
+      }
+      // 当地目录快同步还在进行（或首批当地商品偏少）时，后台自动增量补齐，用户无需操作
+      const hasLocalCount = syncRes.localCityCount !== null && syncRes.localCityCount !== undefined;
+      const localNeedMore = hasLocalCount && Number(syncRes.localCityCount) < 60;
+      const needCityRetry = cityStillSyncing || localNeedMore;
+      state.citySyncing = needCityRetry;
+      if (needCityRetry) scheduleCityRetry(scopeKey);
+      else resetCityRetry(scopeKey);
     } else if (home && Array.isArray(home.products) && home.products.length && state.products.length === 0) {
       // 目录同步失败时的兜底：先用首页接口返回的商品渲染，下次加载自动全量补齐
       state.products = filterCityProducts(home.products.map(p => normalizeProduct(p)).filter(Boolean), loc);
@@ -1061,6 +1431,7 @@ async function doLoad(force) {
       state.loaded = true;
     }
 
+    applyLocationScope(loc);
     state.notice = state.notice || NOTICE_DEFAULT;
     state.offline = false;
     state.offlineReason = '';
@@ -1069,11 +1440,13 @@ async function doLoad(force) {
     notifyUpdate();
   } catch (e) {
     // 网络异常：有本地缓存时继续使用缓存，不误报离线
+    state.citySyncing = false;
     state.offlineReason = (e && e.message) || '网络异常';
     state.offline = state.products.length === 0;
     if (!state.products.length) {
       state.products = normalizedLocal().filter(localUsable);
       state.activities = LOCAL_ACTIVITIES.map(a => normalizeActivity(a, true)).filter(Boolean);
+      state.locationScope = null;
     }
     state.notice = state.notice || NOTICE_DEFAULT;
     state.loaded = true;
@@ -1148,8 +1521,17 @@ function getActivity(id) { return state.activities.find(a => a.id === String(id)
 function localProducts() { return state.products; }
 
 function byScene(sceneKey) {
-  const list = state.products.filter(p => p.scene === sceneKey);
-  return CITY_SCOPED_SCENES.has(String(sceneKey || '')) ? filterCityProducts(list) : list;
+  let list = state.products.filter(p => p.scene === sceneKey);
+  if (CITY_SCOPED_SCENES.has(String(sceneKey || ''))) {
+    list = filterCityProducts(list);
+    // 区县 / 街道 / 小区标签命中足够供给时优先展示附近，否则保持全城结果并在 state.locationScope 中标记回退
+    const sc = state.locationScope;
+    if (sc && sc.active && sc.scope) {
+      const matched = list.filter(p => !!productRegionMatchLevel(p, sc.scope));
+      if (matched.length) list = matched;
+    }
+  }
+  return list;
 }
 
 function textOf(p) {
@@ -1367,7 +1749,8 @@ function fuzzyTextScore(text, q) {
   if (text.startsWith(q)) return 330;
   const idx = text.indexOf(q);
   if (idx >= 0) return 300 - Math.min(60, idx * 2);
-  if (q.length < 2 || q.length > 6) return 0;
+  // 纠错容错收紧：2 字词不再做错字匹配；3 字以上要求足够相似度，减少不相干模糊结果
+  if (q.length < 3 || q.length > 6) return 0;
   const maxDist = q.length <= 4 ? 1 : 2;
   let best = 0;
   if (text.length >= q.length) {
@@ -1382,8 +1765,8 @@ function fuzzyTextScore(text, q) {
     const d = editDistance(text, q);
     if (d <= maxDist) best = 1 - d / Math.max(q.length, text.length);
   }
-  if (best <= 0) return 0;
-  return Math.round(120 + best * 150);
+  if (best < (q.length <= 4 ? 0.7 : 0.65)) return 0;
+  return Math.round((110 + best * 130) * 0.9);
 }
 function fuzzyScoreText(text, q) {
   return fuzzyTextScore(normFuzzyText(text), normFuzzyText(q));
@@ -1451,8 +1834,15 @@ function evaluateProduct(p, parsed) {
   const allMatched = matched === infos.length;
   let score = sum;
   if (!allMatched) {
-    score = Math.round(sum * 0.5 * (matched / infos.length));
+    // 模糊/部分命中收紧：多词查询至少命中一半以上，只有两词且强命中品牌/门店/标题时才允许单词残差
+    const strongSingle = matched === 1 && infos.length === 2 && tier >= 5;
+    const minNeed = Math.ceil(infos.length * 0.5);
+    if (matched < minNeed || (!strongSingle && matched < Math.ceil(infos.length * 0.6))) {
+      return { score: 0, matched, allMatched: false, fuzzy: true, tier: 0 };
+    }
+    score = Math.round(sum * 0.42 * (matched / infos.length));
     tier = Math.min(tier, 2);
+    if (score < 120) return { score: 0, matched, allMatched: false, fuzzy: true, tier: 0 };
   } else if (infos.length > 1) {
     score += 260;
   }
@@ -1481,26 +1871,35 @@ function searchProducts(kw, sceneKey) {
   let list = filterCityProducts(sceneKey ? byScene(sceneKey) : state.products.slice()).filter(isFairPrice);
   if (k) {
     // 淘宝联盟规范：不得向用户提供基于淘宝 / 天猫商品的关键词搜索服务
-    const scored = [];
-    list.forEach(p => {
+    const parsed = parseSearchQuery(k);
+    const pushScored = (scored, p, seen, fallbackScore) => {
+      if (!p || seen.has(p.id)) return;
       if (isTaobaoPlatform(p.platform, p.channelKey)) return;
-      const s = productSearchScore(p, k);
-      if (s > 0) scored.push({ p, s });
-    });
-    // 合并服务端全量库搜索结果（服务端已做精确 + 近似匹配），避免首屏目录限额导致“搜不到店/套餐”
+      if (sceneKey && p.scene !== sceneKey) return;
+      if (!isFairPrice(p)) return;
+      const rel = evaluateProduct(p, parsed);
+      const s = rel.score || fallbackScore || 0;
+      if (s <= 0) return;
+      const boost = typeof prefs.searchBoost === 'function' ? prefs.searchBoost(p, k) : 0;
+      seen.add(p.id);
+      scored.push({ p, s, tier: rel.tier || 0, boost, adj: s + boost * 0.6 });
+    };
+    const scored = [];
+    const seen = new Set();
+    list.forEach(p => pushScored(scored, p, seen));
+    // 合并服务端全量库搜索结果（服务端已做精确 + 近似匹配 + 个性化排序），避免首屏目录限额导致“搜不到店/套餐”
     if (remoteSearch.items.length && remoteSearch.kw === k) {
-      const seen = new Set(scored.map(x => x.p.id));
-      remoteSearch.items.forEach(p => {
-        if (!p || seen.has(p.id)) return;
-        if (isTaobaoPlatform(p.platform, p.channelKey)) return;
-        if (sceneKey && p.scene !== sceneKey) return;
-        if (!isFairPrice(p)) return;
-        const s = productSearchScore(p, k) || 820;
-        seen.add(p.id);
-        scored.push({ p, s });
-      });
+      remoteSearch.items.forEach(p => pushScored(scored, p, seen, 820));
     }
-    scored.sort((a, b) => (b.s - a.s) || (beansScore(b.p) - beansScore(a.p)));
+    // 搜索排序：先按相关度分档（精确/强命中 > 标题包含/同义词 > 模糊容错），
+    // 档内用“相关度 + 个性化画像加分”（下单意向/价格带/时段/附近/活动/返利）排序，让用户越用越准
+    const bucketOf = x => (x.tier >= 5 ? 2 : (x.tier >= 3 ? 1 : 0));
+    scored.sort((a, b) => (bucketOf(b) - bucketOf(a))
+      || (b.adj - a.adj)
+      || (b.s - a.s)
+      || (b.boost - a.boost)
+      || (beansScore(b.p) - beansScore(a.p))
+      || (prefs.score(b.p) - prefs.score(a.p)));
     list = scored.map(x => x.p);
   }
   return list;
@@ -1591,39 +1990,40 @@ function ecOffers(opts) {
     const pb = promoOf(b);
     return ((Number(pb.tier) || 0) - (Number(pa.tier) || 0)) || ((Number(pb.score) || 0) - (Number(pa.score) || 0));
   };
-  if (opts.sort === '券后价') {
+  // 中等偏低价格带优先，同价格带内佣金（预计返现金豆）高的优先
+  const priceTierOf = o => mediumLowPriceTier(getProduct(o.pid) || o);
+  const cmpPriceComm = (a, b) => (priceTierOf(a) - priceTierOf(b))
+    || (commOf(b) - commOf(a))
+    || (salesOf(b) - salesOf(a))
+    || cmpPromo(a, b);
+  if (opts.sort === '券后价' || opts.sort === '价格升序') {
     offers.sort((a, b) => (a.price - b.price) || cmpPromo(a, b) || (commOf(b) - commOf(a)));
+  } else if (opts.sort === '价格降序') {
+    offers.sort((a, b) => (b.price - a.price) || cmpPromo(a, b) || (commOf(b) - commOf(a)));
   } else if (opts.sort === '好评') {
     offers.sort((a, b) => ((b.goodRate || 0) - (a.goodRate || 0)) || ((b.comments || 0) - (a.comments || 0)) || cmpPromo(a, b) || (commOf(b) - commOf(a)));
   } else if (opts.sort === '销量') {
     offers.sort((a, b) => (salesOf(b) - salesOf(a)) || cmpPromo(a, b) || (commOf(b) - commOf(a)));
   } else if (kw) {
-    // 搜索结果：活动商品优先，再落在用户价格接受区间，同区间里佣金（预计返现金豆）最高的排前面，其次销量
-    offers.sort((a, b) => cmpPromo(a, b) || (priceAcceptance(b) - priceAcceptance(a)) || (commOf(b) - commOf(a)) || (salesOf(b) - salesOf(a)));
+    // 搜索结果：中等偏低价格带优先，同带内佣金高者优先，其次活动/销量
+    offers.sort((a, b) => cmpPriceComm(a, b) || cmpPromo(a, b));
     return offers;
   } else {
-    // 默认浏览：活动商品优先 → 心理接受区间 → 区间内销量高 + 佣金（预计返现金豆）高双维度综合
-    const scoreOf = o => Math.log10(salesOf(o) + 1) * 1.15 + Math.log10(commOf(o) + 1);
+    // 默认浏览：中等偏低价格带 → 佣金（预计返现金豆）高 → 销量 → 活动/偏好，不把高价高佣商品排前面
     const browsing = !kw && !cat;
     if (browsing) {
       const profile = userProfile.get();
       offers = offers.filter(o => !userProfile.isExcluded(o, profile));
       const warm = userProfile.behaviorActive(0, prefs.summary());
       if (!warm) {
-        // 冷启动：活动优先，再按本地性别/年龄段优先便宜的数据线、零食、日化用品
-        offers.sort((a, b) => cmpPromo(a, b)
-          || (userProfile.personaScore(b, profile) - userProfile.personaScore(a, profile))
-          || (priceAcceptance(b) - priceAcceptance(a))
-          || (scoreOf(b) - scoreOf(a)) || (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
+        offers.sort((a, b) => cmpPriceComm(a, b)
+          || (userProfile.personaScore(b, profile) - userProfile.personaScore(a, profile)));
       } else {
-        // 已有本地浏览行为：活动优先，再优先与用户点击偏好相近的商品
-        offers.sort((a, b) => cmpPromo(a, b)
-          || (prefs.score(b) - prefs.score(a))
-          || (priceAcceptance(b) - priceAcceptance(a))
-          || (scoreOf(b) - scoreOf(a)) || (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
+        offers.sort((a, b) => cmpPriceComm(a, b)
+          || (prefs.score(b) - prefs.score(a)));
       }
     } else {
-      offers.sort((a, b) => cmpPromo(a, b) || (priceAcceptance(b) - priceAcceptance(a)) || (scoreOf(b) - scoreOf(a)) || (salesOf(b) - salesOf(a)) || (commOf(b) - commOf(a)));
+      offers.sort((a, b) => cmpPriceComm(a, b));
     }
     return diversifyByStore(offers, x => x.brand || x.shop || x.pid);
   }
@@ -1666,7 +2066,10 @@ function ecCategories(platform) {
 }
 
 function ecPlatforms() {
-  return platformsFromProducts(byScene('ec'));
+  // 平台选项由中台动态配置下发（默认 京东 / 淘宝 / 拼多多 / 抖音电商）；即使某平台暂无商品也保留选项展示接入态
+  const tabs = getScenePlatformTabs('ec').map(t => t.value);
+  if (tabs.length) return tabs;
+  return platformsFromProducts(byScene('ec').filter(p => p && /^(京东|淘宝|拼多多|抖音|唯品会)$/.test(String(p.platform || ''))));
 }
 
 function comparesFor(p) {
@@ -1877,13 +2280,19 @@ function dedupeOffers(list) {
  * 避免同一景区/酒店因多条同步记录连续出现占满首屏（不同门店的同名套餐仍保留）。
  */
 function dedupeOffersExact(list) {
-  const seen = new Set();
+  const indexByKey = new Map();
   const out = [];
+  const hasDist = (p) => !!(p && p.distanceKm !== null && p.distanceKm !== undefined && Number.isFinite(Number(p.distanceKm)));
   (list || []).forEach(p => {
     if (!p) return;
     const key = [p.platform, p.hotelName || p.storeName || p.shopName || '', String(p.title || '').trim(), Number(p.price || 0)].join('|');
-    if (seen.has(key)) return;
-    seen.add(key);
+    if (indexByKey.has(key)) {
+      // 同款重复时优先保留带真实距离的附近商品，避免城市商品顶掉附近商品导致附近排序失效
+      const idx = indexByKey.get(key);
+      if (!hasDist(out[idx]) && hasDist(p)) out[idx] = p;
+      return;
+    }
+    indexByKey.set(key, out.length);
     out.push(p);
   });
   return out;
@@ -1943,7 +2352,7 @@ const PSY_BANDS = {
   groupbuy_food: [12, 69],      // 正餐/快餐/小吃：12~69 元
   groupbuy_fun: [19.9, 129],    // 休闲玩乐（KTV/密室/台球/按摩等）：20~129 元
   groupbuy_default: [15, 99],
-  hotel: [60, 260],             // 青旅/经济连锁/平价民宿：60~260 元，先中低价，高星/度假酒店后置
+  hotel: [50, 180],             // 公寓式酒店/青旅/经济连锁/平价民宿：50~180 元（中低带），200+ 中高、300+ 高价后置
   ticket: [20, 150],            // 学生/年轻客群门票：20~150 元，高价套票后置
   default: [15, 79]
 };
@@ -1975,16 +2384,19 @@ function youthPriceTier(p) {
 }
 
 /**
- * 距离分层（用户打开定位后）：
- * 0 = 3 公里以内（优先展示）；1 = 3~10 公里；2 = 10 公里以上；3 = 无距离信息（排最后）。
- * 外卖、团购、闪购、酒店、门票等本地生活场景统一按此规则。
+ * 距离分层（用户定位后）：先看 3 公里内，看完再逐步扩展更大范围：
+ * 0 = 3 公里以内（首要推荐）；1 = 3~6 公里；2 = 6~10 公里；3 = 10 公里以上；4 = 无距离（同城目录其余商品，最后）。
+ * 3 公里内不再按 1 公里硬切层，避免“0.9 公里的高价酒店压过 1.1 公里的中低价好店”。
  */
 function distanceTierFor(p) {
-  const d = Number(p && p.distanceKm);
-  if (!Number.isFinite(d) || p.distanceKm == null) return 3;
+  const raw = p ? p.distanceKm : null;
+  if (raw === null || raw === undefined || raw === '') return 4;
+  const d = Number(raw);
+  if (!Number.isFinite(d)) return 4;
   if (d <= LOCAL_NEAR_KM) return 0;
-  if (d <= 10) return 1;
-  return 2;
+  if (d <= 6) return 1;
+  if (d <= 10) return 2;
+  return 3;
 }
 
 /**
@@ -2061,12 +2473,34 @@ function priceAcceptance(p) {
   return 0;
 }
 
-/* ===== 本地生活统一排序（团购 / 外卖闪购门店 / 酒店 / 景点等所有本地列表复用） =====
+/**
+ * “性价比”价格分层（推荐列表默认展示顺序，兼顾实惠与品质感，避免平台显得廉价）：
+ * 0 = 中低：落在场景目标价带内（优先推荐，体面又不贵）；
+ * 1 = 低：低于目标价带（亲民实惠，排在适中带之后，避免一屏全是超低价）；
+ * 2 = 中：略高于目标价带上限（≤1.25 倍）；
+ * 3 = 中高：1.25~1.6 倍上限；
+ * 4 = 高：超过 1.6 倍上限（高价商品靠后，用户看完实惠好店后再展示）。
+ */
+function mediumLowPriceTier(p) {
+  const v = Number(p && p.price);
+  if (!Number.isFinite(v) || v <= 0) return 4;
+  const band = priceBandFor(p);
+  const low = Number(band[0]) || 0;
+  const high = Number(band[1]) || 0;
+  if (!high) return 4;
+  if (v >= low && v <= high) return 0;
+  if (v < low) return 1;
+  if (v <= high * 1.25) return 2;
+  if (v <= high * 1.6) return 3;
+  return 4;
+}
+
+/* ===== 本地生活统一排序（团购 / 外卖 / 闪购 / 酒店 / 景点等所有本地列表复用） =====
  * 规则：
- * 1) 距离优先：3km 内 → 3~10km → 10km 外 → 无距离；
- * 2) 价格档优先：60~120 元（美食 / 游玩等主力消费带）优先，不再“越便宜越好”，也不按价格从低到高排；
- * 3) 用户习惯优先：reco.history 点击记录 + prefs 本机口味偏好；
- * 4) 同距离 / 同价格档内使用可注入 seed 的稳定打散，页面内顺序稳定不乱闪，但不再是严格由远及近；
+ * 1) 本地城市商品优先于周边兜底商品；
+ * 2) 当地销量高优先：按商品 sold 从高到低；
+ * 3) 销量相同时按用户习惯：reco.history 点击记录 + prefs 本机口味偏好；
+ * 4) 再按活动/价格档/距离/评分排序，同层用可注入 seed 的稳定打散，页面内顺序稳定不乱闪；
  * 5) 电商列表（scene=ec）不套用本地排序。
  */
 const LOCAL_SORT_SCENES = ['waimai', 'instant', 'groupbuy', 'hotel', 'ticket', 'ride'];
@@ -2135,22 +2569,81 @@ function habitScoreOf(p, hist) {
   });
   return score + prefs.score(p);
 }
+/** 本地场景“中等偏低价格优先”分层（保留旧导出名兼容） */
 function localPriceTier(p) {
-  const v = Number(p && p.price);
-  if (!Number.isFinite(v) || v <= 0) return 1;
-  return (v >= LOCAL_PREFER_PRICE_MIN && v <= LOCAL_PREFER_PRICE_MAX) ? 0 : 1;
+  return mediumLowPriceTier(p);
+}
+
+/** 酒店同店多房型聚合：同一家酒店只展示一个“体面不贵”的代表房型，避免同店多个套餐霸屏、高价房型排前 */
+function isHourlyHotelPkg(p) {
+  const text = [p && p.title, p && p.roomName, p && p.roomSpec, p && p.spec, p && p.pkgSpec].filter(Boolean).join(' ');
+  return /钟点房|小时房|午休|休息|2小时|3小时|4小时|5小时/.test(text);
+}
+function pickHotelRepresentative(pkgs) {
+  const rows = (pkgs || []).map((p, i) => ({
+    p, i,
+    hourly: isHourlyHotelPkg(p) ? 1 : 0,
+    pt: mediumLowPriceTier(p),
+    price: Number(p && p.price) || 0
+  }));
+  rows.sort((a, b) => (a.hourly - b.hourly) || (a.pt - b.pt) || (a.price - b.price) || (a.i - b.i));
+  return rows.length ? rows[0].p : null;
+}
+function groupHotelStores(list) {
+  const map = new Map();
+  const order = [];
+  (list || []).forEach((p) => {
+    if (!p) return;
+    const k = String(p.storeId || p.storeName || p.hotelName || p.brand || p.id || '');
+    if (!map.has(k)) { map.set(k, []); order.push(k); }
+    map.get(k).push(p);
+  });
+  return order.map((k) => {
+    const pkgs = map.get(k) || [];
+    const rep = pickHotelRepresentative(pkgs);
+    if (!rep) return null;
+    return Object.assign({}, rep, { _pkgCount: pkgs.length });
+  }).filter(Boolean);
+}
+/** 销量分档（避免单个超高销量商品长期霸榜，同档内再比价格带/评分） */
+function soldTierOf(p) {
+  const n = soldNumber(p && p.sold);
+  if (n >= 5000) return 0;
+  if (n >= 1000) return 1;
+  if (n >= 300) return 2;
+  if (n >= 100) return 3;
+  if (n >= 30) return 4;
+  if (n >= 10) return 5;
+  if (n > 0) return 6;
+  return 7;
 }
 function buildLocalSortRow(p, i, seed, hist) {
   const habit = habitScoreOf(p, hist);
   const key = (p && (p.id || p.sid || p.storeId || p.title || p.name)) + '|' + (p && (p.scene || '')) + '|' + (p && (p.platform || ''));
   const pr = (p && p.promo && typeof p.promo === 'object') ? p.promo : null;
+  const rawDist = p && p.distanceKm;
+  const distNum = (rawDist === null || rawDist === undefined || rawDist === '') ? NaN : Number(rawDist);
+  const hasDist = Number.isFinite(distNum) && distNum >= 0;
+  // 闪购以超市便利 / 生鲜日用为主：药品单独靠后，避免闪购列表被药品占满
+  const instMed = (p && p.scene === 'instant' && instantCategoryOf(p) === '买药') ? 1 : 0;
   return {
     p, i,
+    sc: (p && p.scene) || '',
+    // 本地城市商品优先于周边兜底商品
+    fb: p && p.recommendation ? 1 : 0,
+    med: instMed,
+    // 定位后先 3 公里内，再 3~6km、6~10km，最后同城无距离商品
     dt: distanceTierFor(p),
-    // 活动优先：同距离档内把有券/补贴/活动标签的商品排前
+    dist: hasDist ? distNum : 1e9,
+    // 性价比价格带：中低 → 低 → 中 → 中高 → 高
+    pt: mediumLowPriceTier(p),
+    // 销量分档（景点门票首排序，其它场景作为同价带内排序）
+    st: soldTierOf(p),
+    // 佣金（预计返现金豆）高的优先（仅同层排序，不压过距离/价格带/评分）
+    comm: beansScore(p),
+    // 活动优先：同价格带/同评分档内把有券/补贴/活动标签的商品排前
     pm: pr ? (Number(pr.tier) || 0) : 0,
     pmS: pr ? (Number(pr.score) || 0) : 0,
-    pt: localPriceTier(p),
     hb: habit >= 40 ? 0 : (habit >= 12 ? 1 : 2),
     habit,
     jitter: stableShuffle(seed, key),
@@ -2160,16 +2653,38 @@ function buildLocalSortRow(p, i, seed, hist) {
   };
 }
 function cmpLocalRow(a, b) {
+  const base = (a.fb - b.fb) || (a.med - b.med);
+  if (base !== 0) return base;
+  // 景点门票：本市内优先推荐销量高的（销量分档 → 中低价带 → 评分 → 距离 → 活动/佣金）
+  if (a.sc === 'ticket' && b.sc === 'ticket') {
+    return (a.st - b.st)
+      || (a.pt - b.pt)
+      || (b.rt - a.rt)
+      || (a.dt - b.dt)
+      || (b.pm - a.pm)
+      || (b.pmS - a.pmS)
+      || (b.comm - a.comm)
+      || (a.dist - b.dist)
+      || (b.it - a.it)
+      || (a.hb - b.hb)
+      || (b.habit - a.habit)
+      || (a.jitter - b.jitter)
+      || (a.i - b.i);
+  }
+  // 外卖/团购/闪购/酒店：附近3公里优先 → 同距离层内 中低→低→中→中高→高 → 评分/销量/活动/佣金
   return (a.dt - b.dt)
+    || (a.pt - b.pt)
+    || (b.rt - a.rt)
+    || (a.st - b.st)
     || (b.pm - a.pm)
     || (b.pmS - a.pmS)
-    || (a.pt - b.pt)
-    || (a.hb - b.hb)
-    || (a.jitter - b.jitter)
-    || (b.habit - a.habit)
-    || (b.it - a.it)
-    || (b.rt - a.rt)
+    || (b.comm - a.comm)
+    || (a.dist - b.dist)
     || (b.sold - a.sold)
+    || (b.it - a.it)
+    || (a.hb - b.hb)
+    || (b.habit - a.habit)
+    || (a.jitter - b.jitter)
     || (a.i - b.i);
 }
 /**
@@ -2194,9 +2709,10 @@ function sortLocalStores(stores, opts) {
     const first = (s && s.pkgs && s.pkgs[0]) || {};
     const pkgList = (s && (s.allPkgs || s.pkgs)) || [];
     let repPrice = Number(s.minPrice) || Number(first.price) || 0;
+    const preferBand = priceBandFor(Object.assign({}, first, { scene: o.scene || first.scene || 'waimai', title: first.title || s.name || '' }));
     for (let k = 0; k < pkgList.length; k++) {
       const v = Number(pkgList[k] && pkgList[k].price);
-      if (v >= LOCAL_PREFER_PRICE_MIN && v <= LOCAL_PREFER_PRICE_MAX) { repPrice = v; break; }
+      if (v >= preferBand[0] && v <= preferBand[1]) { repPrice = v; break; }
     }
     const proxy = {
       id: s.sid || s.storeId || s.name || ('store_' + i),
@@ -2222,9 +2738,9 @@ function sortLocalStores(stores, opts) {
 
 /**
  * 综合排序：
- * 1) 本地生活（外卖/团购/闪购/酒店/门票）：统一走 sortLocalList（3km 内优先 → 60~120 元优先 → 用户习惯 → 稳定打散）；
+ * 1) 本地生活（外卖/团购/闪购/酒店/门票）：统一走 sortLocalList（本地城市优先 → 当地销量高优先 → 用户习惯 → 活动/价格/距离）；
  * 2) 非本地场景（电商等）：中低合适价格带优先 → 用户偏好 → 兴趣/返利/销量，不套用本地排序；
- * 3) 返利（金豆）只做同层级的加分，不再压过距离、价格档与个人偏好。
+ * 3) 返利（金豆）只做同层级的加分，不再压过销量、价格档与个人偏好。
  */
 function rankByValue(list, opts) {
   const arr = list || [];
@@ -2248,7 +2764,7 @@ function rankByValue(list, opts) {
       p, i, local, scene, lr: null,
       pm: pr ? (Number(pr.tier) || 0) : 0,
       pmS: pr ? (Number(pr.score) || 0) : 0,
-      pt: youthPriceTier(p), dt: 1,
+      pt: youthPriceTier(p), dt: 9,
       pref: prefs.score(p), price,
       it: 0, rt: parseRating(p), sold: soldNumber(p && p.sold), b, rate
     };
@@ -2285,6 +2801,19 @@ function rankByBeans(list) {
     .map(x => x.p);
 }
 
+/** 首屏优先展示不同门店/景点各一个代表，其余同店商品保持原顺序排在后面（用于景点市区销量排序，不改变销量优先顺序） */
+function frontloadDistinctStores(list, keyOf) {
+  const getKey = keyOf || (p => p.storeId || p.storeName || p.hotelName || p.brand || p.id);
+  const seen = new Set();
+  const first = [];
+  const rest = [];
+  (list || []).forEach((p) => {
+    if (!p) return;
+    const k = String(getKey(p) || '');
+    if (!seen.has(k)) { seen.add(k); first.push(p); } else { rest.push(p); }
+  });
+  return first.concat(rest);
+}
 function diversifyFlat(list, keyOf) {
   const getKey = keyOf || (p => p.storeId || p.storeName || p.brand || p.id);
   const groups = new Map();
@@ -2320,7 +2849,7 @@ function diversifyByStore(list, keyOf) {
   const arr = list || [];
   const hasLocal = arr.some(p => p && NEAR_SCENES.indexOf(p.scene) >= 0);
   if (!hasLocal) return diversifyFlat(arr, keyOf);
-  const buckets = [[], [], [], []];
+  const buckets = [[], [], [], [], []];
   arr.forEach(p => {
     const local = p && NEAR_SCENES.indexOf(p.scene) >= 0;
     const dt = local ? distanceTierFor(p) : 1;
@@ -2442,6 +2971,32 @@ function wmCategories(list) {
   const seen = {};
   (list || []).forEach(p => { seen[wmCategoryOf(p)] = true; });
   return ['全部'].concat(WM_CATS.slice(1).filter(c => seen[c]));
+}
+
+/* ===== 闪购即时零售分类：以超市便利、生鲜、零食日用为主，药品单独归类并靠后 ===== */
+const INSTANT_CATS = ['全部', '超市便利', '水果生鲜', '零食酒水', '日用百货', '买药', '其他'];
+const INSTANT_DRUG_RE = /药店|买药|药房|医药|药品|感冒|维生素|胶囊|创可贴|退烧|止咳|消炎|眼药水|肠胃药|止痛|膏药|碘伏|体温计|血压计|计生|避孕|医疗器械/;
+const INSTANT_FRESH_RE = /水果|果切|草莓|苹果|香蕉|葡萄|橙子|西瓜|生鲜|买菜|蔬菜|鸡蛋|蛋类|海鲜|水产|熟食|烘焙|面包|蛋糕/;
+const INSTANT_SNACK_RE = /零食|饮料|酒水|啤酒|白酒|红酒|矿泉水|纯净水|苏打水|牛奶|酸奶|乳品|饼干|薯片|坚果|糖果|巧克力|膨化|雪糕|冰淇淋|瓜子|果干|肉干|方便面|自热|咖啡|茶叶|饮品/;
+const INSTANT_DAILY_RE = /纸巾|抽纸|纸品|洗漱|洗护|洗发|沐浴|牙膏|牙刷|洗衣|清洁|日用|百货|家居|厨具|收纳|母婴|纸尿裤|奶粉|宠物|鲜花|绿植|电池|数据线|耳机|手机|口罩|雨伞|蚊香|杀虫|卫生巾/;
+const INSTANT_STORE_RE = /超市|便利|闪购|购物|百货|生鲜超市|便利店|日百|永辉|盒马|大润发|沃尔玛|华润万家|罗森|全家|7-11|美宜佳|便利蜂/;
+
+function instantCategoryOf(p) {
+  if (!p) return '其他';
+  const cat = String(p.category || '').trim();
+  const txt = [p.title, p.brand, p.storeName, p.spec, p.pkgSpec, cat, (p.tags || []).join(' ')].filter(Boolean).join(' ');
+  if (cat === '医药' || cat === '药品' || INSTANT_DRUG_RE.test(txt)) return '买药';
+  if (INSTANT_FRESH_RE.test(txt)) return '水果生鲜';
+  if (INSTANT_SNACK_RE.test(txt)) return '零食酒水';
+  if (INSTANT_DAILY_RE.test(txt)) return '日用百货';
+  if (INSTANT_STORE_RE.test(txt)) return '超市便利';
+  return '其他';
+}
+
+function instantCategories(list) {
+  const seen = {};
+  (list || []).forEach(p => { seen[instantCategoryOf(p)] = true; });
+  return ['全部'].concat(INSTANT_CATS.slice(1).filter(c => seen[c]));
 }
 
 /** 用户端文案中性化：去掉「直达 / 原平台 / 归因」等内部中转感措辞 */
@@ -2577,16 +3132,16 @@ function wmStores(list, opts) {
 
 module.exports = {
   SCENES, SCENE_NOTES, NOTICE_DEFAULT, PLATFORM_ENTRIES, normalizeProduct,
-  getServerActivityEntries, getRuntimeConfig,
+  getServerActivityEntries, getRuntimeConfig, setRuntimeConfig, getScenePlatformTabs, getShowPlatformTabs, getDefaultPlatform, platformLabelOf,
   searchRemote, clearRemoteSearch, canRemoteSearch,
   load, getState, onUpdate, setUser, scene, orderedScenes, getProduct, getActivity, byScene, searchProducts, recommended,
   ecOffers, ecPlatforms, comparesFor, selectedPlatform, actionInfo, isTaobaoPlatform,
   platformEntry, activityHasLink, travelEntries,
   groupbuyTag, groupbuyCls, merchantCategory, categoriesFor,
   waimaiPlatformKey, waimaiShortName, isWaimaiIntegrated, sameWaimaiPackage,
-  WM_CATS, wmCategoryOf, wmCategories, wmStores, storeIdOf, humanizeText,
-  commissionScore, beansScore, beansNum, beansYuan, rankByBeans, rankByValue, sortByDistance, priceAcceptance, priceBandFor, PSY_BANDS, youthPriceTier, interestScore, distanceTierFor, diversifyByStore, pickHigherCommission, platformsFromProducts, platformsForScene, merchantCategory,
-  sortLocalList, sortLocalStores, setLocalSortSeed, effectiveLocalSeed, habitScoreOf, localPriceTier, LOCAL_NEAR_KM,
+  WM_CATS, wmCategoryOf, wmCategories, INSTANT_CATS, instantCategoryOf, instantCategories, wmStores, storeIdOf, humanizeText,
+  commissionScore, beansScore, beansNum, beansYuan, rankByBeans, rankByValue, sortByDistance, priceAcceptance, priceBandFor, PSY_BANDS, youthPriceTier, mediumLowPriceTier, interestScore, distanceTierFor, diversifyByStore, pickHigherCommission, platformsFromProducts, platformsForScene, merchantCategory,
+  sortLocalList, sortLocalStores, groupHotelStores, pickHotelRepresentative, isHourlyHotelPkg, frontloadDistinctStores, setLocalSortSeed, effectiveLocalSeed, habitScoreOf, localPriceTier, LOCAL_NEAR_KM,
   homeCategories, inHomeCategory, homeFeed, homeBrands, homePlatforms, HOME_PLATFORMS, bigBrandOf, brandTier, BRAND_TIER, LOCAL_LIFE_SCENES,
   isNationwideOffer, isFairPrice, dedupeOffers, dedupeOffersExact, soldNumber, ecCategories,
   beanBadgeText, shareBadgeText, searchScore,

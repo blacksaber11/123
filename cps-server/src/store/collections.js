@@ -20,7 +20,8 @@ const COLLECTIONS = [
   'channel_campaigns', 'channel_changes', 'channel_watch_states', 'claims', 'city_catalogs', 'nearby_catalogs',
   'tier_plans', 'tier_plan_versions', 'tier_payment_info', 'tier_applications', 'region_agents',
   'employees', 'employee_reports', 'employee_change_requests', 'uploads',
-  'role_fee_orders', 'user_role_history', 'region_agent_events', 'employee_change_logs'
+  'role_fee_orders', 'user_role_history', 'region_agent_events', 'employee_change_logs',
+  'profit_sharing_receivers', 'location_places'
 ];
 
 /**
@@ -74,7 +75,8 @@ const INDEX_DEFS = {
   region_agents: { userId: { fields: ['userId'] }, cityCode: { fields: ['cityCode'] } },
   employees: { phoneHash: { fields: ['phoneHash'] }, ownerId: { fields: ['ownerId'] }, employeeUserId: { fields: ['employeeUserId'] } },
   employee_reports: { phoneHash: { fields: ['phoneHash'] }, ownerId: { fields: ['ownerId'] }, partnerAccountId: { fields: ['partnerAccountId'] } },
-  employee_change_requests: { employeeId: { fields: ['employeeId'] }, partnerAccountId: { fields: ['partnerAccountId'] } }
+  employee_change_requests: { employeeId: { fields: ['employeeId'] }, partnerAccountId: { fields: ['partnerAccountId'] } },
+  location_places: { city: { fields: ['city'] } }
 };
 
 const SET = new Set(COLLECTIONS);

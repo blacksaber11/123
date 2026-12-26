@@ -1,7 +1,7 @@
 /* 管理端真实数据接入：真实 /api/admin/* 页面 + CSRF 签名 + 双人复核 */
 (function () {
   'use strict';
-  const LIVE_PAGES = ['dash-home', 'rp-overview', 'rp-realtime', 'ch-list', 'ch-assign', 'pr-activities', 'pr-goods', 'us-list', 'us-promoters', 'or-list', 'or-recovery', 'wd-review', 'rk-tickets', 'sy-audit', 'fi-config'];
+  const LIVE_PAGES = ['dash-home', 'rp-overview', 'rp-realtime', 'ch-list', 'ch-assign', 'ch-pool', 'ch-rotation', 'pr-activities', 'pr-goods', 'pr-platforms', 'us-list', 'us-promoters', 'or-list', 'or-recovery', 'wd-review', 'rk-tickets', 'sy-audit', 'fi-config'];
   window.ADMIN_F = { goodsChannel: 'all', goodsScene: 'all', goodsKw: '', goodsPage: 1, ordersChannel: 'all', ordersStatus: 'all', ordersKw: '', userKw: '', userRisk: 'all', userOpened: '', promoterLevel: 'all', promoterKw: '', campaignChannel: 'all', campaignStatus: 'all', actScene: 'all', actStatus: 'all', actSource: 'all', actKw: '', recStatus: 'pending', recQueue: '', recKw: '' };
   try { if (typeof CUSTOM_TAB_PAGES !== 'undefined') LIVE_PAGES.forEach(p => { if (!CUSTOM_TAB_PAGES.includes(p)) CUSTOM_TAB_PAGES.push(p); }); } catch (e) {}
 
@@ -44,6 +44,12 @@
         return this.data;
       });
     },
+    'ch-pool': function () {
+      return settle(AdminAPI.channelPool()).then(r => { if (r.ok && r.v) this.data.channelPool = r.v; return this.data; });
+    },
+    'ch-rotation': function () {
+      return settle(AdminAPI.channelRotation(chRotationQuery())).then(r => { if (r.ok && r.v) this.data.channelRotation = r.v; return this.data; });
+    },
     'pr-activities': function () {
       return settle(AdminAPI.activities()).then(r => { if (r.ok) this.data.activities = Array.isArray(r.v) ? r.v : (r.v.items || []); return this.data; });
     },
@@ -65,14 +71,23 @@
         if (prods.ok) {
           d.products = (prods.v.items || []);
           d.productsTotal = Number(prods.v.total != null ? prods.v.total : d.products.length);
+          d.productsTotalApprox = prods.v.totalApprox === true || prods.v.total == null;
           if (prods.v.stats) d.productStats = prods.v.stats;
           window.ADMIN_F.goodsPage = Number(prods.v.page) || 1;
         }
         return d;
       });
     },
+    'pr-platforms': function () {
+      window.ADMIN_CLIENT_CFG_DRAFT = null;
+      return settle(AdminAPI.clientConfig()).then(r => {
+        if (r.ok && r.v) { this.data.clientConfig = r.v; this.data.clientConfigError = ''; }
+        else this.data.clientConfigError = (r.e && r.e.message) || '加载失败';
+        return this.data;
+      });
+    },
     'us-list': function () {
-      return settle(AdminAPI.users({ pageSize: 100 })).then(r => {
+      return settle(AdminAPI.users({ pageSize: 500 })).then(r => {
         if (r.ok) { this.data.users = r.v.items || []; this.data.usersTotal = r.v.total || this.data.users.length; }
         return this.data;
       });
@@ -115,7 +130,7 @@
   };
 
   const Live = {
-    data: { loaded: false, dashboard: null, channels: [], syncTasks: [], products: [], productsTotal: 0, productStats: null, orders: [], withdrawals: [], channelTests: [], tickets: [], auditLogs: [], alerts: [], reportOverview: null, reportChannels: [], reportChannelProfit: null, reportPromoters: [], users: [], usersTotal: 0, promoters: [], promotersTotal: 0, leaders: [], leaderApplies: [], invites: [], commissionConfig: null, promoterLevels: null, configVersions: [], campaigns: [], watchConfig: null, watchStatus: null, watchChanges: [], activities: [], featureChannels: null, orderRecovery: null },
+    data: { loaded: false, dashboard: null, channels: [], syncTasks: [], products: [], productsTotal: 0, productsTotalApprox: false, productStats: null, orders: [], withdrawals: [], channelTests: [], tickets: [], auditLogs: [], alerts: [], reportOverview: null, reportChannels: [], reportChannelProfit: null, reportPromoters: [], users: [], usersTotal: 0, promoters: [], promotersTotal: 0, leaders: [], leaderApplies: [], invites: [], commissionConfig: null, promoterLevels: null, configVersions: [], campaigns: [], watchConfig: null, watchStatus: null, watchChanges: [], activities: [], featureChannels: null, orderRecovery: null, clientConfig: null, clientConfigError: '', channelPool: null, channelRotation: null },
     loading: false,
     _promise: null,
     _pageLoaded: {},
@@ -162,7 +177,7 @@
       this._extrasPromise = Promise.all([
         settle(AdminAPI.channels()), settle(AdminAPI.reportsOverview(7)), settle(AdminAPI.reportsChannels()), settle(AdminAPI.reportsPromoters()),
         settle(AdminAPI.orders({ pageSize: 50 })), settle(AdminAPI.withdrawals({ pageSize: 50 })), settle(AdminAPI.tickets({ pageSize: 50 })),
-        settle(AdminAPI.alerts({ limit: 50 })), settle(AdminAPI.users({ pageSize: 50 })), settle(AdminAPI.promoters({ pageSize: 50 })),
+        settle(AdminAPI.alerts({ limit: 50 })), settle(AdminAPI.users({ pageSize: 500 })), settle(AdminAPI.promoters({ pageSize: 100 })),
         settle(AdminAPI.leaders()), settle(AdminAPI.invites()), settle(AdminAPI.auditLogs({ pageSize: 50 }))
       ]).then(([chs, rov, rch, rpr, ords, wds, tks, alerts, us, prs, lds, invs, audits]) => {
         const d = this.data;
@@ -205,6 +220,7 @@
       return AdminAPI.products(q).then(v => {
         this.data.products = (v && v.items) || [];
         this.data.productsTotal = Number((v && v.total) || 0);
+        this.data.productsTotalApprox = !!(v && (v.totalApprox === true || v.total == null));
         if (v && v.stats) this.data.productStats = v.stats;
         F.goodsPage = Number((v && v.page) || p);
         return v;
@@ -279,6 +295,39 @@
     F.channelProfitStart = s;
     F.channelProfitEnd = e;
     loadChannelProfit();
+  };
+  /* 渠道轮换与收益：时间段选择与加载（与渠道利润表分开保存筛选条件） */
+  function chRotationQuery() {
+    const F = window.ADMIN_F || {};
+    if ((F.rotationPreset || '30d') === 'custom' && F.rotationStart != null && F.rotationEnd != null && F.rotationEnd > F.rotationStart) {
+      return { start: F.rotationStart, end: F.rotationEnd };
+    }
+    return chProfitPresetRange(F.rotationPreset || '30d');
+  }
+  function loadChannelRotation() {
+    if (!window.AdminAPI) return Promise.resolve();
+    return AdminAPI.channelRotation(chRotationQuery()).then(v => {
+      Live.data.channelRotation = v;
+      if (typeof renderPage === 'function') renderPage();
+    }).catch(e => toast('渠道轮换数据加载失败：' + ((e && e.message) || e)));
+  }
+  window.adminChannelRotationPreset = function (val) {
+    const F = window.ADMIN_F;
+    F.rotationPreset = val || '30d';
+    if (F.rotationPreset !== 'custom') { delete F.rotationStart; delete F.rotationEnd; }
+    loadChannelRotation();
+  };
+  window.adminChannelRotationApply = function () {
+    const F = window.ADMIN_F;
+    const sEl = document.getElementById('chRotStart');
+    const eEl = document.getElementById('chRotEnd');
+    const s = sEl && sEl.value ? new Date(sEl.value + 'T00:00:00').getTime() : NaN;
+    const e = eEl && eEl.value ? new Date(eEl.value + 'T23:59:59.999').getTime() : NaN;
+    if (!Number.isFinite(s) || !Number.isFinite(e) || s >= e) { toast('请选择正确的起止日期'); return; }
+    F.rotationPreset = 'custom';
+    F.rotationStart = s;
+    F.rotationEnd = e;
+    loadChannelRotation();
   };
   function syncRunBadge(status) {
     const map = { success: ['成功', 'ok'], error: ['失败', 'off'], skipped: ['已跳过', 'warn'] };
@@ -1125,6 +1174,7 @@
     const pageSize = 100;
     const page = Math.max(1, Number(F.goodsPage) || 1);
     const totalFiltered = Number(Live.data.productsTotal || 0);
+    const approxPrefix = Live.data.productsTotalApprox ? '约 ' : '';
     const pages = Math.max(1, Math.ceil(totalFiltered / pageSize));
     const list = all;
     const grouped = {};
@@ -1137,7 +1187,7 @@
     }).join('');
     const pager = `<div style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap">
       <button class="btn sm" ${page <= 1 ? 'disabled' : ''} onclick="adminGoodsPage(${page - 1})">上一页</button>
-      <span class="small muted">第 ${page} / ${pages} 页 · 当前筛选共 ${totalFiltered} 个商品 · 每页 ${pageSize} 条</span>
+      <span class="small muted">第 ${page} / ${pages} 页 · 当前筛选共 ${approxPrefix}${totalFiltered} 个商品 · 每页 ${pageSize} 条</span>
       <button class="btn sm" ${page >= pages ? 'disabled' : ''} onclick="adminGoodsPage(${page + 1})">下一页</button>
     </div>`;
     return H.head('商品管理', '按渠道分类管理商品 · 服务端分页（全库统计 + 按渠道 / 场景 / 关键词筛选）', [
@@ -1148,7 +1198,7 @@
         ['商品总数', totalAll, `覆盖 ${channelKeys.length} 个渠道（全库统计）`],
         ['启用中', Number(byStatus.active || 0), 'status=active'],
         ['已下架', Number(byStatus.offline || 0), 'status=offline'],
-        ['当前筛选结果', totalFiltered, `${groupKeys.length} 个渠道 · 本页 ${list.length} 条`]
+        ['当前筛选结果', `${approxPrefix}${totalFiltered}`, `${groupKeys.length} 个渠道 · 本页 ${list.length} 条`]
       ]) +
       H.card('筛选', `
         <div class="small muted" style="margin-bottom:2px">按渠道</div>
@@ -1602,16 +1652,60 @@
   };
 
   /* ===== 订单管理 ===== */
+  const ORDER_SORT_OPTIONS = [
+    ['createdAt_desc', '下单时间：最新优先'], ['createdAt_asc', '下单时间：最早优先'],
+    ['payAmount_desc', '实付金额：从高到低'], ['payAmount_asc', '实付金额：从低到高'],
+    ['netC_desc', '净佣金 C：从高到低'], ['netC_asc', '净佣金 C：从低到高'],
+    ['cGross_desc', '毛佣金：从高到低'], ['cGross_asc', '毛佣金：从低到高'],
+    ['chainTotal_desc', '分润合计：从高到低'], ['chainTotal_asc', '分润合计：从低到高'],
+    ['totalCommission_desc', '发放佣金合计：从高到低'], ['totalCommission_asc', '发放佣金合计：从低到高'],
+    ['buyerSelf_desc', '自购返利：从高到低'], ['share_desc', '推客佣金：从高到低'],
+    ['leader_desc', '团长佣金：从高到低'], ['regional_desc', '区域经理佣金：从高到低'],
+    ['platformRetention_desc', '平台留存：从高到低'], ['status_asc', '状态']
+  ];
+  function orderSortVal(o, field) {
+    if (field === 'createdAt') return Number(o.createdAt) || 0;
+    if (field === 'status') return String(o.status || '');
+    if (field === 'payAmount') return Number(o.payAmountCents != null ? o.payAmountCents : (Number(o.payAmount) || 0) * 100) || 0;
+    if (field === 'netC') return Number(o.netCCents != null ? o.netCCents : (Number(o.netC) || 0) * 100) || 0;
+    if (field === 'cGross') return Number(o.cGrossCents) || 0;
+    if (field === 'chainTotal') return Number(o.chainTotalCents) || 0;
+    if (field === 'platformRetention') return Number(o.platformRetentionCents) || 0;
+    if (field === 'totalCommission') return Number(o.totalCommissionCents != null ? o.totalCommissionCents : ((Number(o.buyerSelfCents) || 0) + (Number(o.shareCents) || 0) + (Number(o.leaderCents) || 0) + (Number(o.regionalCents) || 0))) || 0;
+    if (field === 'buyerSelf') return Number(o.buyerSelfCents) || 0;
+    if (field === 'share') return Number(o.shareCents) || 0;
+    if (field === 'leader') return Number(o.leaderCents) || 0;
+    if (field === 'regional') return Number(o.regionalCents) || 0;
+    return 0;
+  }
+  function sortOrders(list) {
+    const raw = String((window.ADMIN_F && window.ADMIN_F.ordersSort) || 'createdAt_desc');
+    const i = raw.lastIndexOf('_');
+    const field = i > 0 ? raw.slice(0, i) : 'createdAt';
+    const dir = i > 0 ? raw.slice(i + 1) : 'desc';
+    return list.slice().sort((a, b) => {
+      const va = orderSortVal(a, field), vb = orderSortVal(b, field);
+      let c = 0;
+      if (typeof va === 'number' && typeof vb === 'number') c = va - vb;
+      else c = String(va).localeCompare(String(vb), 'zh-CN');
+      if (c !== 0) return dir === 'asc' ? c : -c;
+      return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+    });
+  }
   RENDER['or-list'] = () => {
     if (!Live.isReady('or-list')) return loadingHtml('订单管理');
     const all = Live.data.orders || [];
     const F = window.ADMIN_F;
     const kw = String(F.ordersKw || '').trim().toLowerCase();
-    const items = all.filter(o => {
+    const itemsRaw = all.filter(o => {
       if (F.ordersChannel !== 'all' && (o.channelKey || 'unknown') !== F.ordersChannel) return false;
-      if (kw && !((o.orderNo || '') + (o.id || '') + (o.productTitle || '') + (o.buyerId || '') + (o.sharerId || '') + (o.upstreamOrderId || '')).toLowerCase().includes(kw)) return false;
+      if (F.ordersStatus && F.ordersStatus !== 'all' && o.status !== F.ordersStatus) return false;
+      if (kw && !((o.orderNo || '') + (o.id || '') + (o.productTitle || '') + (o.buyerId || '') + (o.sharerId || '') + (o.upstreamOrderId || '') + (o.platform || '')).toLowerCase().includes(kw)) return false;
       return true;
     });
+    const items = sortOrders(itemsRaw);
+    const sortVal = F.ordersSort || 'createdAt_desc';
+    const sortOpts = ORDER_SORT_OPTIONS.map(([v, t]) => `<option value="${v}" ${sortVal === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
     const gmv = items.reduce((s, o) => s + (Number(o.payAmount) || 0), 0);
     const netC = items.reduce((s, o) => s + (Number(o.netC) || 0), 0);
     const pendingReview = items.filter(o => o.status === 'pending_review').length;
@@ -1635,20 +1729,24 @@
         `<span class="strong">${esc(channelName(c.key))}</span><div class="small muted">${esc(c.key)}</div>`,
         String(c.orders), yuan(c.gmv), yuan(c.netC)
       ]))), { plain: true, sub: `共 ${chSummaries.length} 个渠道有订单` }) +
-      H.card('筛选', `
+      H.card('筛选与排序', `
         ${filterChips([['all', `全部渠道 (${all.length})`]].concat(chSummaries.map(c => [c.key, `${channelName(c.key)} (${c.orders})`])), F.ordersChannel, 'adminOrdersChannel')}
-        <div style="display:flex;gap:8px;margin-top:8px">
-          <input class="input" id="ordersKw" style="flex:1" placeholder="搜索订单号 / 商品 / 买家 / 分享人 / 上游单号" value="${escAttr(F.ordersKw)}" onkeydown="if(event.key==='Enter')adminOrdersSearch()">
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <input class="input" id="ordersKw" style="flex:1;min-width:220px" placeholder="搜索订单号 / 商品 / 买家 / 分享人 / 上游单号 / 平台" value="${escAttr(F.ordersKw || '')}" onkeydown="if(event.key==='Enter')adminOrdersSearch()">
+          <select class="select" style="width:170px" onchange="adminOrdersStatus(this.value)">
+            ${[['all', '全部状态'], ['paid', '已付款'], ['pending_review', '待审核'], ['credited', '已入账'], ['suspended', '异常挂起'], ['refunded', '已退款'], ['reversed', '已冲正']].map(([v, t]) => `<option value="${v}" ${(F.ordersStatus || 'all') === v ? 'selected' : ''}>${t}</option>`).join('')}
+          </select>
+          <select class="select" style="width:230px" onchange="adminOrdersSort(this.value)">${sortOpts}</select>
           <button class="btn" onclick="adminOrdersSearch()">搜索</button>
           <button class="btn ghost" onclick="adminOrdersReset()">重置</button>
         </div>
       `, { plain: true }) +
-      H.card('订单列表', H.table(['订单号', '渠道 / 商品', '买家 / 分享人', '实付', '净佣金 C', '状态', '渠道到账', '渠道 / 上游单号', '操作'], items.map(o => H.tr([
+      H.card('订单列表', H.table(['订单号', '渠道 / 商品', '买家 / 分享人', '实付', '净佣金 C / 佣金构成', '状态', '渠道到账', '渠道 / 上游单号', '操作'], items.map(o => H.tr([
         `<span class="strong">${esc(o.orderNo || o.id)}</span><div class="small muted">${esc(o.id)}</div>`,
-        `<span class="small"><b>${esc(channelName(o.channelKey))}</b><br>${esc(o.productTitle || '')}</span>`,
+        `<span class="small"><b>${esc(channelName(o.channelKey))}</b><br>${esc(o.productTitle || '')}${o.platform ? `<br><span class="muted">${esc(o.platform)}</span>` : ''}</span>`,
         `<span class="small">${esc(o.buyerId || o.userId || '—')}${o.sharerId ? '<br>分享：' + esc(o.sharerId) : ''}</span>`,
         yuan(o.payAmount),
-        yuan(o.netC),
+        `<span class="strong">${yuan(o.netC)}</span><div class="small muted">返利 ¥${((Number(o.buyerSelfCents) || 0) / 100).toFixed(2)} · 推客 ¥${((Number(o.shareCents) || 0) / 100).toFixed(2)}<br>团长 ¥${((Number(o.leaderCents) || 0) / 100).toFixed(2)} · 区域 ¥${((Number(o.regionalCents) || 0) / 100).toFixed(2)}</div>`,
         badgeOf(o.status) + `<div class="small muted">${esc(o.statusLabel || '')}${o.status === 'pending_review' && !o.channelReceivedAt ? ' · 待渠道到账' : ''}</div>`,
         o.channelReceivedAt
           ? `${H.badge('已到账', 'ok')}<div class="small muted">${dt(o.channelReceivedAt)} · ${yuan(Number(o.channelReceivedCents || 0) / 100)}</div>`
@@ -1661,22 +1759,32 @@
       H.note('金豆发放必须满足：售后期结束 + 平台确认渠道结算款已到账。渠道回调 order_settle 或聚推客订单状态变为已结算时会自动记录到账；其他情况需人工核对后点“确认到账”。订单状态由服务端状态机维护，人工入账与退款写入审计日志。');
   };
   window.adminOrdersChannel = function (v) { window.ADMIN_F.ordersChannel = v; renderPage(); };
+  window.adminOrdersStatus = function (v) { window.ADMIN_F.ordersStatus = v; renderPage(); };
+  window.adminOrdersSort = function (v) { window.ADMIN_F.ordersSort = v; renderPage(); };
   window.adminOrdersSearch = function () { const el = document.getElementById('ordersKw'); window.ADMIN_F.ordersKw = el ? el.value.trim() : ''; renderPage(); };
-  window.adminOrdersReset = function () { Object.assign(window.ADMIN_F, { ordersChannel: 'all', ordersKw: '' }); renderPage(); };
+  window.adminOrdersReset = function () { Object.assign(window.ADMIN_F, { ordersChannel: 'all', ordersStatus: 'all', ordersSort: 'createdAt_desc', ordersKw: '' }); renderPage(); };
   window.adminOpenOrderDetail = async function (id) {
     try {
       const d = await AdminAPI.order(id);
       const snap = d.immutableSnapshot || d.commissionSnapshot || null;
       const roles = (snap && snap.roles) || [];
       const pct = bps => `${(Number(bps || 0) / 100).toFixed(2)}%`;
-      const roleName = { buyer_self: '自购返现', share: '分享佣金', leader_award: '团长管理奖', reversal: '冲正' };
+      const roleName = { buyer_self: '自购返利', share: '推客（分享）佣金', leader_award: '团长佣金', regional_award: '区域经理佣金', employee_order: '员工订单贡献', employee_expand: '员工推广贡献', reversal: '冲正' };
+      const people = {};
+      ['buyer', 'sharer', 'inviter', 'leader', 'regionalAgent', 'employee'].forEach(k => { if (d[k] && d[k].id) people[d[k].id] = d[k]; });
+      const who = (u) => u ? `<span class="strong">${esc(u.nickname || u.id)}</span><div class="small muted">${esc(u.phone || '')} · ${esc(u.roleLabel || u.role || '')}${u.level ? ' · Lv' + esc(u.level) : ''}${u.city ? ' · ' + esc(u.city) : ''}</div><div class="small muted">${esc(u.id)}</div>` : '<span class="muted">—</span>';
+      const userLabel = id => { const u = people[id]; return u ? `${esc(u.nickname || id)}<div class="small muted">${esc(id)}</div>` : esc(id || '—'); };
       const rolesHtml = roles.length ? H.table(['角色 / 用户', '返佣比例', '返佣金额', '折算金豆', '等级 / 类型'], roles.map(r => H.tr([
-        `<span class="strong">${esc(roleName[r.type] || r.type)}</span><div class="small muted">${esc(r.userId || '')}</div>`,
+        `<span class="strong">${esc(roleName[r.type] || r.type)}</span><div class="small muted">${userLabel(r.userId)}</div>`,
         `${pct(r.rateBps)}<div class="small muted">${esc(r.rateType || '')}</div>`,
         yuan(Number(r.amountCents || 0) / 100),
         `${Number(r.beans || 0)} 豆`,
         `Lv${esc(String(r.level || 1))}`
       ]))) : '<div class="small muted">尚无分润快照（确认收货后生成：净佣金 C × 返佣比例 = 返佣金额 = 金豆）</div>';
+      const cb = d.commissionBreakdown || {};
+      const breakdownHtml = `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px">
+        ${[['自购返利', d.buyerSelfCents, d.buyerSelfYuan], ['推客佣金（上级分享）', d.shareCents, d.shareYuan], ['团长佣金', d.leaderCents, d.leaderYuan], ['区域经理佣金', d.regionalCents, d.regionalYuan], ['发放佣金合计', d.totalCommissionCents, d.totalCommissionYuan], ['平台留存', d.platformRetentionCents, yuan(Number(d.platformRetentionCents || 0) / 100)]].map(([label, cents, yuanText]) => `<div class="dkpi" style="padding:9px 11px"><div class="dkpi-top" style="font-size:10.5px">${esc(label)}</div><div class="dkpi-val" style="font-size:16px;margin-top:3px">${esc(yuanText || yuan(Number(cents || 0) / 100))}</div></div>`).join('')}
+      </div>`;
       const flows = d.flows || [];
       const flowsHtml = flows.length ? H.table(['流水号', '用户 / 类型', '金额', '金豆', '状态', '时间'], flows.map(f => H.tr([
         `<span class="small">${esc(f.id)}</span>`,
@@ -1686,20 +1794,29 @@
         esc(f.status || ''),
         `<span class="small">${dt(f.createdAt)}</span>`
       ]))) : '';
-      openDrawer('订单详情 · ' + (d.orderNo || id), H.kv([
-        ['订单号', esc(d.orderNo || d.id)], ['状态', badgeOf(d.status) + ' ' + esc(d.statusLabel || '')],
-        ['商品', esc(d.productTitle || '')], ['平台', esc(d.platform || '')],
-        ['买家', esc(d.buyerId || d.userId || '—')], ['分享人', esc(d.sharerId || '—')],
-        ['实付', yuan(d.payAmount)], ['渠道 / 上游单号', esc(d.channelKey || '') + ' / ' + esc(d.upstreamOrderId || '—')],
-        ['毛佣金 C_gross', `${yuan(Number(d.cGrossCents || 0) / 100)} <span class="small muted">(${esc(String(d.cGrossCents || 0))} 分)</span>`],
-        ['扣费费率 / 其他扣款', `${pct(d.feeRateBps)} / ${yuan(Number(d.otherDeductCents || 0) / 100)}`],
-        ['净佣金 C（分润基数）', `${yuan(Number(d.netCCents || 0) / 100)} <span class="small muted">(${esc(String(d.netCCents || 0))} 分)</span>`],
-        ['分润链合计 / 平台留存', `${yuan(Number(d.chainTotalCents || 0) / 100)} / ${yuan(Number(d.platformRetentionCents || 0) / 100)}`],
-        ['已发金豆', `${Number(d.creditedBeans || 0)} 豆（100 豆 = ¥1.00）`],
-        ['渠道到账', d.channelReceivedAt ? `${esc(dt(d.channelReceivedAt))} · ${yuan(Number(d.channelReceivedCents || 0) / 100)} · ${esc(d.channelSettleRef || '')}` : '未到账（暂不发放金豆）'],
-        ['佣金修订时间', d.commissionRevisedAt ? dt(d.commissionRevisedAt) : '未修订（按下单时商品佣金）'],
-        ['创建时间', dt(d.createdAt)]
-      ]) +
+      const chainHtml = H.table(['角色', '用户信息', '手机 / 身份'], [
+        H.tr([`<span class="strong">下单用户</span>`, who(d.buyer || { id: d.buyerId || d.userId }), `<span class="small">${esc((d.buyer && d.buyer.phone) || '—')}</span>`]),
+        H.tr([`<span class="strong">上级（分享人）</span>`, who(d.sharer), `<span class="small">${d.sharer ? esc(d.sharer.phone || '—') : '无（自购 / 自然下单）'}</span>`]),
+        H.tr([`<span class="strong">邀请上级</span>`, who(d.inviter), `<span class="small">${d.inviter ? esc(d.inviter.phone || '—') : '无'}</span>`]),
+        H.tr([`<span class="strong">团长</span>`, who(d.leader), `<span class="small">${d.leader ? esc(d.leader.phone || '—') : '无'}</span>`]),
+        H.tr([`<span class="strong">区域经理</span>`, who(d.regionalAgent), `<span class="small">${d.regionalAgent ? esc(d.regionalAgent.phone || '—') : '无'}</span>`]),
+        ...(d.employee ? [H.tr([`<span class="strong">员工</span>`, who(d.employee), `<span class="small">${esc(d.employee.phone || '—')}</span>`])] : [])
+      ]);
+      openDrawer('订单详情 · ' + (d.orderNo || id),
+        H.kv([
+          ['订单号', esc(d.orderNo || d.id)], ['状态', badgeOf(d.status) + ' ' + esc(d.statusLabel || '')],
+          ['商品', esc(d.productTitle || '')], ['平台', esc(d.platform || '')],
+          ['实付', yuan(d.payAmount)], ['渠道 / 上游单号', esc(d.channelKey || '') + ' / ' + esc(d.upstreamOrderId || '—')],
+          ['毛佣金 C_gross', `${yuan(Number(d.cGrossCents || 0) / 100)} <span class="small muted">(${esc(String(d.cGrossCents || 0))} 分)</span>`],
+          ['扣费费率 / 其他扣款', `${pct(d.feeRateBps)} / ${yuan(Number(d.otherDeductCents || 0) / 100)}`],
+          ['净佣金 C（分润基数）', `${yuan(Number(d.netCCents || 0) / 100)} <span class="small muted">(${esc(String(d.netCCents || 0))} 分)</span>`],
+          ['分润链合计 / 平台留存', `${yuan(Number(d.chainTotalCents || 0) / 100)} / ${yuan(Number(d.platformRetentionCents || 0) / 100)}`],
+          ['已发金豆', `${Number(d.creditedBeans || 0)} 豆（100 豆 = ¥1.00）`],
+          ['渠道到账', d.channelReceivedAt ? `${esc(dt(d.channelReceivedAt))} · ${yuan(Number(d.channelReceivedCents || 0) / 100)} · ${esc(d.channelSettleRef || '')}` : '未到账（暂不发放金豆）'],
+          ['佣金修订时间', d.commissionRevisedAt ? dt(d.commissionRevisedAt) : '未修订（按下单时商品佣金）'],
+          ['创建时间', dt(d.createdAt)]
+        ]) +
+        H.card('下单与分润链路（谁下的单 · 上级是谁 · 各角色佣金）', breakdownHtml + chainHtml, { plain: true }) +
         H.card('返佣明细（净佣金 C × 返佣比例 = 返佣金额 = 金豆）', rolesHtml, { plain: true }) +
         (flowsHtml ? H.card('分润流水 profit_flows', flowsHtml, { plain: true }) : '') +
         (snap ? H.card('分润快照（commission_snapshots）', `<pre class="small" style="white-space:pre-wrap;word-break:break-all">${esc(JSON.stringify(snap, null, 2))}</pre>`, { plain: true }) : ''), `<button class="btn ghost" onclick="closeDrawer()">关闭</button>`);
@@ -2008,6 +2125,360 @@
       await Live.refresh();
     } catch (e) { alert('回滚失败：' + ((e && e.message) || e)); }
   };
+  /* ===== 用户端频道与平台（真实 /api/admin/client-config，动态下发小程序，新增平台无需发版） ===== */
+  function clientCfgDefaults() {
+    return (Live.data.clientConfig && Live.data.clientConfig.defaults) || null;
+  }
+  function clientCfgCurrent() {
+    if (window.ADMIN_CLIENT_CFG_DRAFT) return window.ADMIN_CLIENT_CFG_DRAFT;
+    const v = Live.data.clientConfig && Live.data.clientConfig.config;
+    return v || { platformTabs: {}, showPlatformTabs: {}, defaultPlatform: {}, scenePlatforms: {} };
+  }
+  function clientCfgSceneKeys() {
+    const out = [];
+    const push = k => { if (k && out.indexOf(k) < 0) out.push(k); };
+    const meta = (Live.data.clientConfig && Live.data.clientConfig.scenes) || [];
+    meta.forEach(s => push(s.key));
+    const cfg = clientCfgCurrent();
+    Object.keys(cfg.platformTabs || {}).forEach(push);
+    Object.keys(cfg.scenePlatforms || {}).forEach(push);
+    return out;
+  }
+  window.adminCfgScrape = function () {
+    const cfg = JSON.parse(JSON.stringify(clientCfgCurrent()));
+    cfg.platformTabs = cfg.platformTabs || {};
+    cfg.showPlatformTabs = cfg.showPlatformTabs || {};
+    cfg.defaultPlatform = cfg.defaultPlatform || {};
+    cfg.scenePlatforms = cfg.scenePlatforms || {};
+    clientCfgSceneKeys().forEach(key => {
+      const oldTabs = cfg.platformTabs[key] || [];
+      const rows = [];
+      for (let i = 0; i < oldTabs.length; i++) {
+        const valEl = document.getElementById(`cfg_tab_val_${key}_${i}`);
+        if (!valEl) continue;
+        const orig = oldTabs[i] || {};
+        const labelEl = document.getElementById(`cfg_tab_label_${key}_${i}`);
+        const colorEl = document.getElementById(`cfg_tab_color_${key}_${i}`);
+        const onEl = document.getElementById(`cfg_tab_on_${key}_${i}`);
+        const value = String(valEl.value || '').trim();
+        rows.push({
+          value,
+          label: String((labelEl && labelEl.value) || '').trim() || value,
+          color: String((colorEl && colorEl.value) || '').trim() || orig.color || '#374151',
+          enabled: onEl ? !!onEl.checked : orig.enabled !== false
+        });
+      }
+      cfg.platformTabs[key] = rows;
+      const showEl = document.getElementById(`cfg_show_${key}`);
+      if (showEl) cfg.showPlatformTabs[key] = !!showEl.checked;
+      const defEl = document.getElementById(`cfg_def_${key}`);
+      if (defEl) cfg.defaultPlatform[key] = String(defEl.value || '').trim();
+    });
+    const idsEl = document.getElementById('cfg_allowed_appids');
+    if (idsEl) cfg.allowedMiniAppIds = String(idsEl.value || '').split(/[\s,;，；]+/).map(s => s.trim()).filter(Boolean);
+    window.ADMIN_CLIENT_CFG_DRAFT = cfg;
+    return cfg;
+  };
+  window.adminAddClientTab = function (key) {
+    const cfg = window.adminCfgScrape();
+    cfg.platformTabs[key] = cfg.platformTabs[key] || [];
+    cfg.platformTabs[key].push({ value: '', label: '', color: '#374151', enabled: true });
+    if (typeof renderPage === 'function') renderPage();
+  };
+  window.adminRemoveClientTab = function (key, idx) {
+    const cfg = window.adminCfgScrape();
+    if (cfg.platformTabs[key]) cfg.platformTabs[key].splice(idx, 1);
+    if (typeof renderPage === 'function') renderPage();
+  };
+  window.adminResetClientCfg = function () {
+    const defs = clientCfgDefaults();
+    if (!defs) { toast('默认配置尚未加载'); return; }
+    if (!window.confirm('恢复为系统默认的平台选项（点击保存后才会下发到用户端），确定继续？')) return;
+    window.ADMIN_CLIENT_CFG_DRAFT = JSON.parse(JSON.stringify(defs));
+    if (typeof renderPage === 'function') renderPage();
+  };
+  window.adminReloadClientCfg = function () {
+    window.ADMIN_CLIENT_CFG_DRAFT = null;
+    Live.ensurePage('pr-platforms', true).then(() => { if (typeof renderPage === 'function') renderPage(); });
+  };
+  window.adminSaveClientCfg = async function () {
+    const cfg = window.adminCfgScrape();
+    const errors = [];
+    Object.keys(cfg.platformTabs || {}).forEach(key => {
+      const rows = (cfg.platformTabs[key] || []).filter(r => r && (r.value || r.label));
+      const seen = {};
+      rows.forEach((r, i) => {
+        if (!r.value) { errors.push(`${key} 第 ${i + 1} 行缺少平台标识 value`); return; }
+        if (seen[r.value]) errors.push(`${key} 平台标识重复：${r.value}`);
+        seen[r.value] = true;
+      });
+      cfg.platformTabs[key] = rows;
+    });
+    (cfg.allowedMiniAppIds || []).forEach(id => {
+      if (!/^wx[0-9a-fA-F]{16}$/.test(id)) errors.push('直跳小程序 AppID 格式不正确：' + id);
+    });
+    if (errors.length) { alert('保存失败：\n' + errors.join('\n')); return; }
+    try {
+      const res = await AdminAPI.saveClientConfig({ config: cfg });
+      window.ADMIN_CLIENT_CFG_DRAFT = null;
+      if (res && res.config) {
+        if (!Live.data.clientConfig) Live.data.clientConfig = { config: res.config };
+        else Live.data.clientConfig.config = res.config;
+      }
+      toast('用户端平台配置已保存，用户端刷新/重新进入后生效');
+      if (typeof renderPage === 'function') renderPage();
+    } catch (e) { alert('保存失败：' + ((e && e.message) || e)); }
+  };
+  RENDER['pr-platforms'] = () => {
+    if (!Live.isReady('pr-platforms')) return loadingHtml('用户端频道与平台');
+    const cfg = clientCfgCurrent();
+    const meta = (Live.data.clientConfig && Live.data.clientConfig.scenes) || [];
+    const metaMap = {};
+    meta.forEach(m => { metaMap[m.key] = m; });
+    const keys = clientCfgSceneKeys();
+    const updatedAt = cfg.updatedAt ? dt(cfg.updatedAt) : '';
+    const sceneCards = keys.map(key => {
+      const name = (metaMap[key] && metaMap[key].name) || key;
+      const tabs = (cfg.platformTabs && cfg.platformTabs[key]) || [];
+      const show = !!(cfg.showPlatformTabs && cfg.showPlatformTabs[key]);
+      const defVal = (cfg.defaultPlatform && cfg.defaultPlatform[key]) || '';
+      const rowsHtml = tabs.map((t, i) => H.tr([
+        `<label class="small"><input type="checkbox" id="cfg_tab_on_${escAttr(key)}_${i}" ${t.enabled !== false ? 'checked' : ''}> 启用</label>`,
+        `<input class="input" id="cfg_tab_val_${escAttr(key)}_${i}" value="${escAttr(t.value || '')}" placeholder="如 拼多多 / 抖音" style="width:130px">`,
+        `<input class="input" id="cfg_tab_label_${escAttr(key)}_${i}" value="${escAttr(t.label || '')}" placeholder="如 抖音电商 / 抖音团购" style="width:160px">`,
+        `<input class="input" id="cfg_tab_color_${escAttr(key)}_${i}" value="${escAttr(t.color || '#374151')}" placeholder="#E1251B" style="width:110px">`,
+        `<button class="btn sm ghost" onclick="adminRemoveClientTab('${escAttr(key)}', ${i})">删除</button>`
+      ])).join('');
+      const body = `
+        <div class="form-grid">
+          <div class="field"><label>平台选项条</label><label class="small"><input type="checkbox" id="cfg_show_${escAttr(key)}" ${show ? 'checked' : ''}> 在用户端该频道顶部展示平台选项</label><span class="hint">关闭后不显示平台切换条，按默认平台（若配置）或该场景全部平台展示</span></div>
+          ${H.field('默认平台 value', `<input class="input" id="cfg_def_${escAttr(key)}" value="${escAttr(defVal)}" placeholder="留空则取第一个启用选项">`, '需与某个启用选项的 value 一致，例如 京东 / 美团 / 抖音')}
+        </div>
+        ${rowsHtml ? H.table(['启用', '平台标识 value（与商品 platform 对齐）', '显示名称 label', '主题色', '操作'], rowsHtml) : '<div class="small muted">当前未配置平台选项，点击下方按钮添加；保存后该场景白名单为空，用户端不展示商品。</div>'}
+        <div class="mt8" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button class="btn sm" onclick="adminAddClientTab('${escAttr(key)}')">+ 添加平台选项</button>
+          <span class="small muted">启用的选项 = 用户端可见平台与商品白名单（禁用或删除后，该平台商品不再下发到用户端）</span>
+        </div>`;
+      return `<div style="margin-top:12px">${H.card(`${esc(name)} <span class="small muted">${esc(key)}</span>`, body, { plain: true })}</div>`;
+    }).join('');
+    const appIdsCard = H.card('额外允许直跳的用户端小程序 AppID（选填）', `
+      <div class="field"><label>小程序 AppID 列表（每行或逗号分隔，格式 wx + 16 位十六进制）</label>
+      <textarea class="input" id="cfg_allowed_appids" rows="4" style="width:100%;font-family:ui-monospace,Menlo,monospace" placeholder="wx0000000000000000">${esc((cfg.allowedMiniAppIds || []).join('\n'))}</textarea>
+      <span class="hint">后续接入拼多多 / 抖音团购 / 抖音电商等新平台时，把需要直跳的目标小程序 AppID 填在这里，用户端会按服务端下发的白名单放行，无需重新发版</span></div>`, { plain: true });
+    const bottomBtn = `<div class="mt8" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn primary" onclick="adminSaveClientCfg()">保存并下发用户端</button><span class="small muted">保存后用户端重新进入/刷新首页或目录同步即可生效，无需重新上传小程序</span></div>`;
+    return H.head('用户端频道与平台', '中台统一配置小程序各频道的平台选项、默认平台与平台白名单；后续新增平台、商品或活动只需中台设置，无需重新上传用户端小程序', [
+      `<button class="btn" onclick="adminReloadClientCfg()">刷新</button>`,
+      `<button class="btn" onclick="adminResetClientCfg()">恢复默认</button>`,
+      `<button class="btn primary" onclick="adminSaveClientCfg()">保存并下发用户端</button>`
+    ]) +
+      (Live.data.clientConfigError ? H.notice('加载配置失败：' + esc(Live.data.clientConfigError), 'orange') : '') +
+      H.notice('真实接口：GET/PUT /api/admin/client-config，配置保存在 system_params.client_config，并通过 /api/home 与 /api/catalog/sync 的 clientConfig 下发到小程序。新增拼多多、抖音电商、抖音团购等：①在渠道管理连接渠道并同步商品；②在本页启用/添加对应平台选项；③保存。用户端重新进入或刷新即可看到新平台与商品，活动与商品由服务端目录动态驱动。', 'blue') +
+      H.note(`平台标识 value 必须与商品 platform 对齐：抖音电商 / 抖音团购统一填「抖音」，通过显示名称 label 区分（如 抖音电商 / 抖音团购）；拼多多填「拼多多」。配置更新时间：${esc(updatedAt || '尚未保存过，当前为系统默认配置')}`) +
+      appIdsCard +
+      sceneCards +
+      bottomBtn;
+  };
+
+  /* ===== 渠道池比较（真实 /api/admin/channel-pool，按场景+平台定时比较并推荐最优渠道） ===== */
+  window.adminPoolScrape = function () {
+    const st = Live.data.channelPool || {};
+    const cfg = JSON.parse(JSON.stringify(st.config || {}));
+    cfg.pools = cfg.pools || {};
+    const defs = st.defs || [];
+    const globalEl = document.getElementById('pool_global_enabled');
+    if (globalEl) cfg.enabled = !!globalEl.checked;
+    defs.forEach(d => {
+      const enEl = document.getElementById(`pool_en_${d.key}`);
+      const ivEl = document.getElementById(`pool_iv_${d.key}`);
+      const chEl = document.getElementById(`pool_ch_${d.key}`);
+      cfg.pools[d.key] = {
+        enabled: enEl ? !!enEl.checked : d.enabled !== false,
+        intervalMinutes: Number(ivEl && ivEl.value) || d.intervalMinutes,
+        channels: chEl ? String(chEl.value || '').split(/[\s,，+;；]+/).map(s => s.trim().toLowerCase()).filter(Boolean) : (d.channels || []).map(c => c.key)
+      };
+    });
+    return cfg;
+  };
+  window.adminSaveChannelPool = async function () {
+    const cfg = window.adminPoolScrape();
+    try {
+      const res = await AdminAPI.saveChannelPool({ config: cfg });
+      if (res && res.config && Live.data.channelPool) Live.data.channelPool.config = res.config;
+      toast('渠道池设置已保存');
+      await AdminLive.refresh();
+    } catch (e) { alert('保存失败：' + ((e && e.message) || e)); }
+  };
+  window.adminRunChannelPool = async function (force) {
+    try {
+      toast(force ? '正在重新比较全部渠道池，请稍候…' : '正在运行到期渠道池比较…');
+      const res = await AdminAPI.runChannelPoolCompare({ force: !!force });
+      toast('比较完成：本轮 ' + (res.compared || 0) + ' 组，待接入/无数据 ' + (res.pending || 0) + ' 组');
+      await AdminLive.refresh();
+    } catch (e) { alert('比较失败：' + ((e && e.message) || e)); }
+  };
+  RENDER['ch-pool'] = () => {
+    if (!Live.isReady('ch-pool')) return loadingHtml('渠道池比较');
+    const st = Live.data.channelPool || { config: {}, defs: [], report: {} };
+    const cfg = st.config || {};
+    const reportPools = (st.report && st.report.pools) || {};
+    const defs = st.defs || [];
+    const rows = defs.map(d => {
+      const rep = reportPools[d.key] || {};
+      const poolChannels = (d.channels || []).map(c => `${c.connected ? '●' : '○'}${esc(c.name)}${c.connected ? '' : '（' + esc(c.status || 'pending') + '）'}`).join(' / ');
+      const rank = (rep.channels || []).map((c, i) => `${i === 0 ? '★' : String(i + 1)} ${esc(c.name)} ${c.score}分${c.validCount ? `（${c.validCount}品` : '（无数据'}${c.overlapGroups ? `，同款胜${c.winGroups}/${c.overlapGroups}` : ''}）`).join('<br>');
+      const winnerHtml = rep.winner
+        ? `${H.badge('推荐 ' + (rep.winnerName || rep.winner), 'ok')}<div class="small muted">综合 ${rep.winnerScore} 分</div>`
+        : (rep.status === 'pending' ? H.badge('待接入', 'warn') : (rep.status ? H.badge('暂无供给', 'off') : '<span class="small muted">未比较</span>'));
+      return H.tr([
+        `<label><input type="checkbox" id="pool_en_${escAttr(d.key)}" ${d.enabled ? 'checked' : ''}> 启用</label><div class="small muted">${esc(d.key)}</div>`,
+        `<span class="strong">${esc(d.name)}</span><div class="small muted">${esc(d.scene)}${d.platform ? ' · ' + esc(d.platform) : ''}</div>`,
+        `<input class="input" id="pool_ch_${escAttr(d.key)}" value="${escAttr((d.channels || []).map(c => c.key).join(','))}" style="width:190px"><div class="small muted">${poolChannels}</div>`,
+        `<input class="input" id="pool_iv_${escAttr(d.key)}" value="${d.intervalMinutes}" style="width:64px"> 分钟`,
+        winnerHtml,
+        `<div class="small">${rank || '<span class="muted">暂无比较数据</span>'}</div>`,
+        `<span class="small muted">${rep.comparedAt ? dt(rep.comparedAt) : '—'}</span>`
+      ]);
+    }).join('');
+    const historyRows = ((st.report && st.report.history) || []).slice().reverse().map(h => H.tr([
+      dt(h.at), `${h.compared} 组`,
+      (h.winners || []).slice(0, 8).map(w => `${esc(w.key)}：${w.winner ? esc(w.winner) : '-'}${w.status === 'pending' ? '(待接入)' : ''}`).join(' · ')
+    ])).join('');
+    const lastGenerated = st.report && st.report.generatedAt ? dt(st.report.generatedAt) : '';
+    return H.head('渠道池比较', '按「功能场景 + 平台」定时抽样比较渠道池内各渠道的价格竞争力、净佣金、商品覆盖、同款胜率与稳定性，自动给出最优渠道推荐；未接入渠道自动跳过，新渠道连接后下一周期自动纳入', [
+      `<button class="btn" onclick="AdminLive.refresh()">刷新</button>`,
+      `<button class="btn" onclick="adminSaveChannelPool()">保存设置</button>`,
+      `<button class="btn" onclick="adminRunChannelPool(false)">运行到期比较</button>`,
+      `<button class="btn primary" onclick="adminRunChannelPool(true)">全部重新比较</button>`
+    ]) +
+      H.notice('商品详情/搜索/推荐仍逐商品按「用户到手价低 → 券高 → 直连优先 → 同层净佣金高 → 更新鲜」自动选源；本页负责按周期做渠道级体检与主渠道推荐，两者口径一致。后台任务每 10 分钟检查一次，只执行已到期的池。默认周期：外卖/闪购 1 小时，团购/酒店（含飞猪/同程/携程 OTA 候选池）/门票 2 小时，电商 4 小时（唯品会 6 小时），电影/出行/寄件/软件/旅行 6 小时。评分权重：到手价 40%、净佣金 30%、覆盖 15%、同款胜率 10%、稳定性 5%；主渠道防抖：新渠道需便宜≥1% 或净佣金高≥5%（或综合分高≥12 分）才切换；切换后 6 小时冷却，冷却期内除便宜≥2% / 佣金高≥10% / 综合分高≥20 的显著优势外不重复切换。', 'blue') +
+      H.card('渠道池与周期设置', `
+        <div class="field"><label><input type="checkbox" id="pool_global_enabled" ${cfg.enabled !== false ? 'checked' : ''}> 启用渠道池定时比较</label>
+        <span class="hint">定时任务按每个池自己的间隔到期比较，结果保存在中台并可在此查看；候选渠道可增删（逗号分隔渠道 key，仅已连接且状态正常的渠道参与比较）。</span></div>
+        ${H.table(['启用', '渠道池', '候选渠道（可调整）', '比较间隔', '推荐最优渠道', '渠道排名 / 得分', '最近比较'], rows)}`, { plain: true, sub: lastGenerated ? '最近一轮比较：' + lastGenerated : '尚未运行比较' }) +
+      H.card('比较记录（最近 10 轮）', historyRows ? H.table(['时间', '比较池数', '结果摘要'], historyRows) : '<div class="small muted">暂无比较记录，点击右上角「全部重新比较」立即生成。</div>', { plain: true });
+  };
+
+  /* ===== 渠道轮换与收益（各功能当前渠道 / 更换时间 / 轮换记录 / 分渠道订单 GMV 佣金） ===== */
+  RENDER['ch-rotation'] = () => {
+    if (!Live.isReady('ch-rotation')) return loadingHtml('渠道轮换与收益');
+    const cr = Live.data.channelRotation || { pools: [], rotations: [], rotationCount: 0, profit: { rows: [], totals: {} }, featureState: { features: [], channels: [] } };
+    const pf = cr.profit || { rows: [], totals: {}, note: '' };
+    const rowsProfit = pf.rows || [];
+    const totals = pf.totals || {};
+    const pools = cr.pools || [];
+    const rotations = cr.rotations || [];
+    const features = (cr.featureState && cr.featureState.features) || [];
+    const chList = (cr.featureState && cr.featureState.channels) || [];
+    const chName = (k) => {
+      if (!k) return '—';
+      if (k === 'auto') return '自动（系统默认）';
+      const c = chList.find(x => x.key === k);
+      return (c && c.name) || k;
+    };
+    const F = window.ADMIN_F || {};
+    const curPreset = F.rotationPreset || '30d';
+    const presetOpts = [['today', '今日'], ['7d', '近7天'], ['30d', '近30天'], ['month', '本月'], ['all', '全部'], ['custom', '自定义']]
+      .map(([k, l]) => `<option value="${k}" ${curPreset === k ? 'selected' : ''}>${l}</option>`).join('');
+    const startVal = curPreset === 'all' ? '' : chProfitDateInput(pf.start);
+    const endVal = curPreset === 'all' ? '' : chProfitDateInput(pf.end);
+    const statusLabel = { compared: ['多渠道比较', 'ok'], single: ['单渠道供给', 'info'], pending: ['待接入', 'warn'], empty: ['暂无供给', 'off'], error: ['比较失败', 'danger'], never: ['未比较', 'off'] };
+    const kindLabel = { initial: ['首次确定', 'ok'], switch: ['更换渠道', 'warn'], cleared: ['清空 / 回落', 'off'] };
+    const triggerLabel = { auto: '自动比较', manual: '人工调整', baseline: '初始化' };
+    const poolRows = pools.map(p => {
+      const st = statusLabel[p.status] || [p.status || '未比较', 'off'];
+      const lc = p.lastChange;
+      let lastHtml = '<span class="small muted">—</span>';
+      if (lc) {
+        if (lc.kind === 'cleared') lastHtml = `${dt(lc.at)}<div class="small">${esc(lc.fromName || lc.fromChannel || '—')} → <span class="muted">暂无渠道</span></div>`;
+        else if (lc.kind === 'initial') lastHtml = `${dt(lc.at)}<div class="small">首次确定为 <span class="strong">${esc(lc.toName || lc.toChannel)}</span></div>`;
+        else lastHtml = `${dt(lc.at)}<div class="small">${esc(lc.fromName || lc.fromChannel || '—')} → <span class="strong">${esc(lc.toName || lc.toChannel)}</span></div>`;
+        if (lc.trigger === 'baseline') lastHtml += '<div class="small muted">初始化基线</div>';
+      } else if (p.comparedAt && p.winner) {
+        lastHtml = `${dt(p.comparedAt)}<div class="small muted">首次比较确定</div>`;
+      }
+      const rankHtml = (p.ranking || []).length
+        ? (p.ranking || []).map((c, i) => `${i === 0 ? '★' : String(i + 1)} ${esc(c.name)} ${c.score}分${c.validCount ? `（${c.validCount}品）` : '（无数据）'}`).join('<br>')
+        : ((p.candidates || []).map(c => `${c.connected ? '●' : '○'}${esc(c.name)}${c.connected ? '' : '（' + esc(c.status || 'pending') + '）'}`).join(' / ') || '<span class="muted">暂无候选</span>');
+      const winnerHtml = p.winner
+        ? `${H.badge('当前 ' + (p.winnerName || p.winner), 'ok')}<div class="small muted">综合 ${p.winnerScore} 分${p.comparedAt ? ' · ' + dt(p.comparedAt) : ''}</div>`
+        : `${H.badge(st[0], st[1])}`;
+      return H.tr([
+        `<span class="strong">${esc(p.name)}</span><div class="small muted">${esc(p.key)}${p.scene ? ' · ' + esc(p.scene) : ''}${p.platform ? ' · ' + esc(p.platform) : ''}</div>`,
+        winnerHtml,
+        lastHtml,
+        `<div class="small">${rankHtml}</div>`,
+        `<span class="small muted">${p.comparedAt ? dt(p.comparedAt) : '—'}</span>`
+      ]);
+    });
+    const rotRows = rotations.length ? rotations.map(e => {
+      const kl = kindLabel[e.kind] || [e.kind || '变更', 'info'];
+      const fromTxt = e.fromChannel ? esc(e.fromName || e.fromChannel) : '<span class="muted">—</span>';
+      const toTxt = e.toChannel ? `<span class="strong">${esc(e.toName || e.toChannel)}</span>` : '<span class="muted">暂无</span>';
+      const scoreTxt = e.scores && (e.scores.from != null || e.scores.to != null)
+        ? `<div class="small muted">得分 ${e.scores.from != null ? e.scores.from : '—'} → ${e.scores.to != null ? e.scores.to : '—'}</div>` : '';
+      return H.tr([
+        dt(e.at),
+        e.targetType === 'feature' ? H.badge('功能分配', 'info') : H.badge('渠道池', 'ok'),
+        `<span class="strong">${esc(e.targetName || e.targetKey)}</span><div class="small muted">${esc(e.targetKey)}${e.scene ? ' · ' + esc(e.scene) : ''}${e.platform ? ' · ' + esc(e.platform) : ''}</div>`,
+        `${fromTxt} → ${toTxt}${scoreTxt}`,
+        H.badge(kl[0], kl[1]),
+        `<span class="small">${esc(triggerLabel[e.trigger] || e.trigger)}</span><div class="small muted">${esc(e.actorName || '')}</div>`,
+        `<span class="small">${esc(e.reason || '')}</span>`
+      ]);
+    }) : [];
+    const profitRows = rowsProfit.length ? rowsProfit.map(r => H.tr([
+      `<span class="strong">${esc(r.channelFullName || r.channelName || r.channelKey)}</span><div class="small muted">${esc(r.channelKey)}</div>`,
+      `<span class="strong">${r.validOrders || 0}</span> / ${r.orders || 0}${r.refundedOrders ? `<div class="small muted">退款 ${r.refundedOrders}</div>` : ''}`,
+      yuan(r.gmvYuan),
+      yuan(r.cGrossYuan),
+      `<span class="strong">${yuan(r.netCYuan)}</span>`,
+      yuan(r.platformProfitYuan)
+    ])) : [H.tr(['<span class="small muted">所选时间段暂无订单数据</span>', '', '', '', '', ''])];
+    const totalRow = rowsProfit.length ? `<tr style="font-weight:700;background:#f8fafc">${[
+      '全部渠道合计',
+      `${totals.validOrders || 0} / ${totals.orders || 0}`,
+      yuan(totals.gmvYuan),
+      yuan(totals.cGrossYuan),
+      yuan(totals.netCYuan),
+      yuan(totals.platformProfitYuan)
+    ].map(c => `<td>${c}</td>`).join('')}</tr>` : '';
+    const featureRows = features.map(f => H.tr([
+      `<span class="strong">${esc(f.name)}</span><div class="small muted">${esc(f.key)}</div>`,
+      `<span class="small">${esc(chName(f.channelKey || f.defaultChannel || 'auto'))}</span>`,
+      f.fallback !== false ? H.badge('自动回落', 'ok') : H.badge('不回落', 'warn'),
+      f.updatedAt ? `<span class="small muted">${dt(f.updatedAt)}</span>` : '<span class="small muted">默认</span>'
+    ]));
+    const winnerCount = pools.filter(p => p.winner).length;
+    return H.head('渠道轮换与收益', '按功能（场景 + 平台）展示当前主渠道、最近更换时间与轮换变更记录；同时汇总各渠道产生的订单数、GMV 与佣金收益', [
+      `<button class="btn" onclick="AdminLive.refresh()">刷新</button>`,
+      `<button class="btn primary" onclick="adminRunChannelPool(true)">立即比较并更新渠道</button>`
+    ]) +
+      H.notice('主渠道由「渠道池比较」定时产出：首次接入、得分更优或候选渠道均不可用时自动写入轮换记录；在「功能渠道分配」人工切换优先渠道也会记录到这里。订单 / GMV / 佣金按所选时间范围统计，佣金含毛佣金与净佣金C（渠道总收益）。', 'blue') +
+      H.kpis([
+        ['当前有主渠道的功能', winnerCount + ' / ' + pools.length, '来自最近一轮渠道池比较'],
+        ['累计轮换记录', cr.rotationCount || rotations.length, '含首次确定 / 更换 / 清空 / 人工调整'],
+        ['区间有效订单', totals.validOrders || 0, '退款 / 冲正不计入'],
+        ['区间 GMV', yuan(totals.gmvYuan), '有效订单实付金额'],
+        ['区间净佣金C', yuan(totals.netCYuan), '毛佣金 ' + yuan(totals.cGrossYuan)]
+      ]) +
+      H.card('各功能当前主渠道与更换时间', pools.length ? H.table(['功能（场景 + 平台）', '当前主渠道', '上次更换时间 / 变更', '候选渠道与最新排名', '最近比较'], poolRows) : '<div class="small muted">暂无渠道池配置</div>', { plain: true, sub: cr.poolReportGeneratedAt ? '最近一轮渠道池比较：' + dt(cr.poolReportGeneratedAt) : '尚未运行渠道池比较；点击右上角「立即比较并更新渠道」生成' }) +
+      H.card('渠道轮换变更记录', rotRows.length ? H.table(['时间', '类型', '功能 / 渠道池', '渠道变更', '变更类型', '来源 / 操作人', '说明'], rotRows) : '<div class="small muted">暂无轮换记录，渠道池比较完成后会自动记录。</div>', { plain: true, sub: '最近 ' + Math.min(200, rotations.length) + ' 条 · 共 ' + (cr.rotationCount || rotations.length) + ' 条' }) +
+      H.card('分渠道订单 / GMV / 佣金', `<div class="filters" style="margin-bottom:10px">
+          <select class="select" data-no-table-filter="1" style="width:120px" onchange="adminChannelRotationPreset(this.value)">${presetOpts}</select>
+          <input class="input" data-no-table-filter="1" type="date" id="chRotStart" style="width:150px" value="${escAttr(startVal)}">
+          <span class="small muted">至</span>
+          <input class="input" data-no-table-filter="1" type="date" id="chRotEnd" style="width:150px" value="${escAttr(endVal)}">
+          <button class="btn primary" onclick="adminChannelRotationApply()">查询</button>
+          <button class="btn ghost" onclick="adminChannelRotationPreset('30d')">重置</button>
+          <span class="spacer"></span>
+          <span class="small muted">${esc(pf.startText || '')} ~ ${esc(pf.endText || '')}</span>
+        </div>` +
+        H.table(['渠道', '有效订单 / 总订单', 'GMV', '毛佣金', '净佣金C（渠道收益）', '平台净收益'], rowsProfit.length ? [...profitRows, totalRow] : profitRows) +
+        (pf.note ? `<div class="small muted" style="padding:8px 12px 0">${esc(pf.note)}</div>` : ''),
+        { plain: true, sub: '按所选时间段统计 · 共 ' + rowsProfit.length + ' 个渠道' }) +
+      H.card('功能级人工优先渠道（只读）', featureRows.length ? H.table(['功能', '当前人工优先渠道', '回落策略', '最近修改'], featureRows) : '<div class="small muted">暂无人工优先渠道配置</div>', { plain: true, right: `<button class="btn sm" onclick="go('ch-assign')">去功能渠道分配调整</button>`, sub: '自动 = 系统默认（直连优先、缺失走聚合）；人工切换会记入上方轮换记录' });
+  };
+
   /* ===== 已取消双人复核：保留空实现兼容旧按钮调用 ===== */
   window.adminGrantPreset = function () { toast('当前操作无需复核，直接保存即可'); };
   window.adminOpenReviewGrant = function () { toast('当前操作无需复核，直接操作即可'); };

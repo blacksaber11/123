@@ -5,6 +5,8 @@ const { calcWithholdingCents } = require('../domain/tax');
 const { audit, getWithdrawRules, verifyDualReview } = require('./config');
 const { ensureAccounts, insertCashFlow } = require('./finance');
 const { notify } = require('./promoters');
+const profitSharing = require('./profitSharing');
+const wechatProfitSharing = require('../integrations/wechatProfitSharing');
 
 function yearOf(ts) { return new Date(ts + 8 * 3600000).getUTCFullYear(); }
 function monthOf(ts) { return new Date(ts + 8 * 3600000).getUTCMonth() + 1; }
@@ -57,6 +59,13 @@ async function createWithdraw(ctx, user, input, meta = {}, opts = {}) {
       if (fresh.role === 'employee' || fresh.isEmployee) throw forbidden('员工账号不支持提现，贡献佣金由所属组织统一结算');
       if (!fresh.realNameVerified) throw badRequest('请先完成实名认证');
       if (fresh.riskStatus === 'frozen' || fresh.riskStatus === 'banned') throw forbidden('账号存在风控限制，暂不可提现');
+      // 提现前必须已绑定微信账户成为分账接收方（微信支付分账参数已配置时强制校验）
+      if (wechatProfitSharing.isConfigured(ctx.config)) {
+        const receiverRec = await tx.get(profitSharing.RECEIVER_TABLE, fresh.id);
+        if (!receiverRec || receiverRec.status !== 'added') {
+          throw badRequest('请先绑定微信账户后再发起提现');
+        }
+      }
       const existingIdem = await tx.get('idempotency_keys', idemId);
       if (existingIdem) {
         if (existingIdem.status === 'done') return existingIdem.response;

@@ -86,7 +86,12 @@ async function addReceiver(ctxOrConfig, receiver, opts = {}) {
   const c = getShareConfig(ctxOrConfig);
   const miss = missingFields({ wechatPay: c });
   if (miss.length) throw new Error(`微信支付分账配置不完整：${miss.join('、')}`);
-  const payload = normalizeReceiver(c, receiver);
+  const raw = receiver || {};
+  const payload = normalizeReceiver(c, raw);
+  // 微信支付 v3 添加分账接收方：appid 与 relation_type 为必填
+  if (!payload.appid) payload.appid = String(raw.appid || c.appId || '').trim();
+  if (!payload.appid) throw new Error('缺少商户 AppID（WECHAT_PAY_APP_ID）');
+  if (!payload.relation_type) payload.relation_type = String(raw.relationType || raw.relation_type || 'DISTRIBUTOR').trim() || 'DISTRIBUTOR';
   return wt.requestV3(c, { method: 'POST', apiPath: '/v3/profitsharing/receivers/add', body: payload, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs || DEFAULT_TIMEOUT_MS });
 }
 
@@ -128,11 +133,13 @@ async function createShareOrder(ctxOrConfig, input = {}, opts = {}) {
   if (!/^[A-Za-z0-9_-]{6,32}$/.test(outOrderNo)) throw new Error('商户分账单号 outOrderNo 需为 6-32 位字母数字');
   if (!transactionId) throw new Error('缺少微信支付交易单号 transactionId');
   const body = {
+    appid: String(input.appid || c.appId || '').trim(),
     transaction_id: transactionId,
     out_order_no: outOrderNo,
     receivers: normalizeShareReceivers(input.receivers),
     unfreeze_unsplit: input.unfreezeUnsplit !== false
   };
+  if (!body.appid) delete body.appid;
   return wt.requestV3(c, { method: 'POST', apiPath: '/v3/profitsharing/orders', body, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs || DEFAULT_TIMEOUT_MS });
 }
 

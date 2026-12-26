@@ -25,8 +25,8 @@
       </view>
     </view>
   </view>
-  <view class="er-more {{loadingMore ? 'lm-loading' : ''}}">
+  <view class="er-more {{loadingMore ? 'lm-loading' : ''}}" bindtap="loadMore">
     <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
-    <text wx:else>上拉加载更多好物</text>
+    <text wx:else>上拉或点击加载更多好物</text>
   </view>
 </view>

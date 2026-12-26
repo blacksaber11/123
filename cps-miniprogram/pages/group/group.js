@@ -1,8 +1,10 @@
 const catalog = require('../../utils/catalog');
 const reco = require('../../utils/reco');
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 const location = require('../../utils/location');
 const pageCache = require('../../utils/pageCache');
+const directJump = require('../../utils/directJump');
 
 // 分组列表分页渲染：每次只 setData 一页（20 条），滚动到底部追加下一页
 const PAGE_SIZE = 20;
@@ -70,6 +72,7 @@ Page({
     recoSeed: 0
   },
   onLoad(query) {
+    share.init(this, query);
     const cat = (query && query.cat) || 'brand';
     const info = catalog.homeCategories().find(c => c.key === cat) || { key: cat, name: '精选优惠' };
     this._cat = cat;
@@ -81,9 +84,11 @@ Page({
     const title = this._brand ? this._brand : info.name;
     if (wx.setNavigationBarTitle) wx.setNavigationBarTitle({ title });
     this.setData({ cat, name: title, brand: this._brand, recoSeed: Math.floor(Math.random() * 997) + 1 });
-    // 先用上次列表快照秒开，再后台刷新最新数据，避免进入大牌/分组页先看到空白
+    // 先用上次列表快照秒开，再后台刷新最新数据；但正在按 IP 识别城市时不展示旧城市/旧快照
+    const app0 = getApp();
+    const ipPending = !!(app0 && app0.globalData && app0.globalData.ipPending);
     const cached = pageCache.get(this._snapKey());
-    if (cached) {
+    if (cached && !ipPending) {
       this._hasView = true;
       this.setData(Object.assign({}, cached, {
         cat, name: title, brand: this._brand,
@@ -154,8 +159,9 @@ Page({
     if (this._brand) raw = raw.filter(p => catalog.bigBrandOf(p) === this._brand);
     // 品牌详情：优先展示品牌官方点餐活动（如肯德基品牌 CPS），但需同时满足活动链接可用 + 当前城市可售
     const brandDeal = this._brand ? catalog.brandDealForCity(this._brand, this._currentCity()) : null;
-    // 本地生活统一排序（3km 内 → 60~120 元档 → 用户习惯 → 同档稳定打散）；品牌合集内按品牌/门店维度打散
-    const ranked = this._brand ? reco.rank(raw, hist, { seed }) : catalog.diversifyByStore(reco.rank(raw, hist, { seed }));
+    if (brandDeal && brandDeal.id) directJump.prefetchActivity(brandDeal.id).catch(() => null);
+    // 本地生活统一排序：本地城市优先 → 当地销量高优先 → 用户习惯（不再按门店打散）
+    const ranked = reco.rank(raw, hist, { seed });
     const all = ranked.map((p, i) => Object.assign(cardView(p, !!this._brand), { rid: 'g_' + i }));
     this._all = all;
     // 保留用户已加载的页数，避免后台同步刷新时列表突然收缩
@@ -178,7 +184,7 @@ Page({
     const hist = reco.history();
     const seed = this.data.recoSeed || 1;
     const gbPool = catalog.rankByValue(catalog.byScene('groupbuy').filter(p => p && p.recommendable !== false && catalog.isFairPrice(p)), { seed });
-    const gbRanked = catalog.diversifyByStore(reco.rank(gbPool, hist, { seed }));
+    const gbRanked = reco.rank(gbPool, hist, { seed });
     const initial = gbRanked.slice(0, PAGE_SIZE).map((p, i) => Object.assign(cardView(p, false), { rid: 'r_' + i }));
     this._recoAll = initial;
     this._recoFeed = {
@@ -259,8 +265,10 @@ Page({
   openBrandDeal(e) {
     const id = e.currentTarget.dataset.id || (this.data.brandDeal && this.data.brandDeal.id);
     if (!id) return;
-    // 先进入活动详情，由用户确认后再生成专属入口并前往对应小程序
-    wx.navigateTo({ url: '/pages/activity/activity?id=' + encodeURIComponent(id) });
+    // 入口已预取时直接跳转目标小程序；否则进入活动页（点击立即领券下单直达）
+    if (directJump.openActivity(id, { act: this.data.brandDeal })) return;
+    directJump.prefetchActivity(id).catch(() => null);
+    wx.navigateTo({ url: '/pages/activity/activity?id=' + encodeURIComponent(id) + '&go=1' });
   },
   triggerBounce() {
     if (this._bounceTimer) clearTimeout(this._bounceTimer);
@@ -339,5 +347,7 @@ Page({
     const id = e.currentTarget.dataset.id;
     if (!id) return;
     wx.navigateTo({ url: '/pages/product/product?id=' + encodeURIComponent(id) });
-  }
+  },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 品牌优惠' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 品牌优惠' }); }
 });

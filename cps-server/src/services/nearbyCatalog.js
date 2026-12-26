@@ -20,9 +20,9 @@ const DEFAULT_RADIUS_KM = 5;
 const MAX_RADIUS_KM = 20;
 const DISTANCE_BUFFER_KM = 1.2;
 // 附近目录版本：升级后已有网格会按扩充后的关键词重新拉取
-const NEARBY_VERSION = 4;
+const NEARBY_VERSION = 12;
 const SEARCH_PAGE_SIZE = 40;
-const SEARCH_MAX_PAGES = 2;
+const SEARCH_MAX_PAGES = 1;
 
 const uniqKeywords = (list) => Array.from(new Set(list.map(k => String(k || '').trim()).filter(Boolean)));
 
@@ -128,39 +128,109 @@ function resolveCityByCoords(lat, lng) {
   return { ...city, distanceKm: Math.round(bestD * 10) / 10 };
 }
 
+// 新网格拉取只抓核心高频品类（每个关键词 1 页 40 条已足够形成附近供给），避免百余个关键词集中请求拖慢首次定位与压垮服务
+const NEARBY_CORE_KEYWORDS = uniqKeywords([
+  '美食', '火锅', '烧烤', '奶茶', '咖啡', '快餐', '小吃', '休闲娱乐',
+  '按摩足疗', '超市', '水果', '甜品'
+]);
+const NEARBY_WAIMAI_CORE_KEYWORDS = uniqKeywords([
+  '奶茶', '快餐', '炸鸡', '汉堡', '披萨', '麻辣烫', '烧烤', '小龙虾',
+  '咖啡', '甜品', '粥', '水果', '超市', '便利店', '生鲜', '零食'
+]);
+// 闪购附近（美团到店零售门店搜索）：超市便利 / 生鲜 / 零食日用为主，药品只作为补充
+const NEARBY_INSTANT_KEYWORDS = uniqKeywords([
+  '纸巾', '超市', '便利店', '日用百货', '牛奶', '酒水', '水果', '零食', '生鲜'
+]);
+// 酒店附近关键词：公寓/酒店公寓/民宿是美团上 50~100 元低价住宿的主要供给，必须一起搜，
+// 否则附近只剩 129 元以上的连锁酒店，用户会觉得贵且选择少（不能加 bizLine，否则返回全城且没有距离）
+const NEARBY_HOTEL_KEYWORDS = [
+  // 按覆盖量排序：酒店/民宿/公寓/宾馆优先，保证首次定位 6 秒内先落库主力住宿供给
+  ['酒店', 50, 4],
+  ['民宿', 40, 2],
+  ['公寓', 44, 2],
+  ['宾馆', 36, 2],
+  ['客栈', 30, 1],
+  ['青旅', 24, 1],
+  ['酒店公寓', 40, 1],
+  ['公寓酒店', 40, 1],
+  ['电竞酒店', 30, 1],
+  ['钟点房', 30, 1],
+  ['商务酒店', 24, 1],
+  ['主题酒店', 20, 1],
+  ['度假酒店', 20, 1],
+  ['青年旅舍', 24, 1]
+];
+const LODGING_RE = /酒店|民宿|公寓|宾馆|旅馆|客栈|旅舍|青旅|日租|短租|住宿|钟点房|别墅|轰趴/;
+// 排除“皮肤管理/租车/宠物/密室/摄影/餐饮”等名字带“公寓/酒店”但并非住宿的结果
+const NON_LODGING_RE = /企业宣传片|广告片|纪录片|短剧|摄影|写真|婚庆|装修|搬家|租车|电动车|皮肤管理|美容|美发|美甲|美睫|催乳|产后|宠物|密室|剧本杀|养生|按摩|足疗|健身|教育|培训|餐饮|美食|饭店|餐厅|小吃|奶茶|咖啡|火锅|烧烤|面馆|快餐|湘菜|川菜|小炒|烘焙|蛋糕|水果|超市|便利店|药房|药店|眼镜|银行/;
+function isAllowedHotelItem(item) {
+  const p = item && item.common ? item.common : item;
+  if (!p) return false;
+  const text = `${p.title || ''} ${p.storeName || ''} ${p.shopName || ''}`.trim();
+  if (!text) return false;
+  if (!LODGING_RE.test(text)) return false;
+  return !NON_LODGING_RE.test(text);
+}
+
 function buildFeeds(radiusKm, businessAreaId) {
   const maxKm = Math.round((radiusKm + DISTANCE_BUFFER_KM) * 100) / 100;
-  const maxDistanceByScene = { waimai: maxKm, groupbuy: maxKm, instant: 100000, hotel: maxKm, ticket: maxKm };
+  // 酒店：多存到 12 公里，用户选 5km/10km 时仍能按真实距离看到范围内的便宜公寓酒店（默认仍严格 3km）
+  const hotelMaxKm = Math.max(maxKm, 12);
+  const maxDistanceByScene = { waimai: maxKm, groupbuy: maxKm, instant: 100000, hotel: hotelMaxKm, ticket: maxKm };
   const feeds = [
     {
       name: '外卖附近',
       platform: 1,
       multipleSupplyList: [{ platform: 1, bizLineParamList: [{ bizLine: 1 }] }],
       pageSize: 50,
-      maxPages: 16,
+      maxPages: 3,
       allowedScenes: ['waimai']
     },
-    // 闪购医药（到家平台 bizLine=5，榜单主题 3）：全国药店 / 自营大药房发货，不受附近配送半径限制
+    // 酒店附近：美团到店搜索「酒店 / 民宿 / 公寓 / 宾馆 / 客栈 / 青旅 / 钟点房」等，sortField=6 离我最近 + 经纬度，
+    // 不能带 bizLine（带 bizLine 会返回全城且无距离），结果统一按住宿关键词过滤（全国所有城市通用）；
+    // 放在最前面优先同步，避免首屏等附近酒店时先落库的是其他品类
+    ...NEARBY_HOTEL_KEYWORDS.map(([kw, size, pages]) => ({
+      name: `酒店附近-${kw}`,
+      scene: 'hotel',
+      platform: 2,
+      searchText: kw,
+      sortField: 6,
+      pageSize: size,
+      maxPages: pages,
+      allowedScenes: ['hotel']
+    })),
+    // 闪购超市（美团到店零售门店：大润发/永辉/十足便利/屈臣氏等超市便利/生鲜/零食/日用券）：按离用户最近返回
+    ...NEARBY_INSTANT_KEYWORDS.map(kw => ({
+      name: `闪购超市附近-${kw}`,
+      platform: 2,
+      searchText: kw,
+      sortField: 6,
+      pageSize: SEARCH_PAGE_SIZE,
+      maxPages: SEARCH_MAX_PAGES,
+      allowedScenes: ['instant']
+    })),
+    // 闪购医药（到家平台 bizLine=5，榜单主题 3）：全国药店 / 自营大药房发货，不受附近配送半径限制；药品只作为闪购补充
     {
       name: '闪购医药-热销',
       platform: 1,
       bizLine: 5,
       listTopiId: '3',
       pageSize: 50,
-      maxPages: 4,
+      maxPages: 1,
       allowedScenes: ['instant']
     },
-    // 酒店附近：美团到店搜索「酒店 / 民宿」，带经纬度请求返回门店距离（米），用于酒店按距离推荐
-    ...[['酒店', 44], ['民宿', 12]].map(([kw, size]) => ({
-      name: `酒店附近-${kw}`,
+    // 景点门票附近：美团到店搜索按离我最近返回，保证确认定位后门票功能也先推荐附近景点
+    ...[['景点', 30], ['乐园', 16]].map(([kw, size]) => ({
+      name: `门票附近-${kw}`,
+      scene: 'ticket',
       platform: 2,
       searchText: kw,
       sortField: 6,
       pageSize: size,
-      maxPages: 2,
-      allowedScenes: ['hotel']
+      maxPages: 1,
+      allowedScenes: ['ticket']
     })),
-    ...NEARBY_KEYWORDS.map(kw => ({
+    ...NEARBY_CORE_KEYWORDS.map(kw => ({
       name: `附近搜索-${kw}`,
       platform: 2,
       searchText: kw,
@@ -169,7 +239,7 @@ function buildFeeds(radiusKm, businessAreaId) {
       maxPages: SEARCH_MAX_PAGES,
       allowedScenes: ['groupbuy', 'waimai']
     })),
-    ...NEARBY_WAIMAI_KEYWORDS.map(kw => ({
+    ...NEARBY_WAIMAI_CORE_KEYWORDS.map(kw => ({
       name: `外卖附近搜索-${kw}`,
       platform: 1,
       searchText: kw,
@@ -238,7 +308,11 @@ async function syncNearbyCatalog(ctx, { city, lat, lng, radiusKm, businessAreaId
           });
           okFeeds += 1;
           fetched += Number(r.fetched) || 0;
-          for (const item of (r.pendingWrites || [])) pendingMap.set(item.id, item);
+          for (const item of (r.pendingWrites || [])) {
+            // 酒店只保留真正的住宿商家（酒店/公寓/民宿/宾馆/青旅等），过滤“公寓店皮肤管理”“租车”等非住宿噪声
+            if (feed.scene === 'hotel' && !isAllowedHotelItem(item)) continue;
+            pendingMap.set(item.id, item);
+          }
           lastErr = null;
           if (pendingMap.size >= 4000) await flushPending();
           break;

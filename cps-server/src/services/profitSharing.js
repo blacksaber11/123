@@ -113,49 +113,77 @@ async function saveReceiverRecord(ctx, record) {
 }
 
 /**
- * 推客开通后自动添加为微信支付分账接收方（PERSONAL_OPENID），并记录同步结果；
- * 仅在分账系统开启且微信支付凭证齐全时调用，失败只记录不阻塞开通流程。
+ * 提现前用户主动绑定微信账户为分账接收方（PERSONAL_OPENID）。
+ * 不再在推客注册/开通时自动绑定；只有用户提现时点击绑定并经微信接口成功添加后，才具备分账接收资格。
  */
-async function syncPromoterReceiverOnOpen(ctx, userId, reason = 'promoter_open') {
-  const skip = async (code, user) => {
-    const rec = await saveReceiverRecord(ctx, {
-      userId, receiverType: 'PERSONAL_OPENID', openidMask: user ? maskOpenid(user.openid) : '',
-      status: 'skipped', reason: code, lastError: ''
-    });
-    return { ok: false, skipped: true, reason: code, record: rec };
+function receiverView(record, user) {
+  const rec = record || null;
+  return {
+    bound: !!(rec && rec.status === 'added'),
+    status: rec ? rec.status : 'unbound',
+    receiverType: 'PERSONAL_OPENID',
+    openidMask: (rec && rec.openidMask) || maskOpenid(user && user.openid),
+    addedAt: (rec && rec.addedAt) || null,
+    // 不向用户端透出微信接口原始技术错误，仅提示重新绑定；原始原因保留在记录中供排查
+    lastError: (rec && rec.status === 'failed') ? '上次绑定未成功，请重新点击「绑定微信账户」' : '',
+    updatedAt: (rec && rec.updatedAt) || null
   };
-  const config = await getProfitSharingConfig(ctx.store);
-  if (!config.enabled) return skip('profit_sharing_disabled');
-  const user = await ctx.store.get('users', userId);
-  if (!user) return skip('user_not_found');
-  if (!user.opened) return skip('promoter_not_opened', user);
-  if (user.riskStatus === 'banned' || user.riskStatus === 'frozen') return skip('user_restricted', user);
-  if (!user.openid) return skip('missing_openid', user);
-  if (!wechatProfitSharing.isConfigured(ctx.config)) return skip('wechat_pay_not_configured', user);
+}
+
+/** 查询用户当前微信分账接收方绑定状态（供提现页展示与按钮控制） */
+async function getReceiverStatus(ctx, user) {
+  const rec = await ctx.store.get(RECEIVER_TABLE, user.id).catch(() => null);
+  const ready = wechatProfitSharing.isConfigured(ctx.config);
+  return { ...receiverView(rec, user), profitSharingReady: ready, required: ready };
+}
+
+/** 提现时绑定微信账户成为分账接收方：重复绑定幂等；失败记录原因并抛错 */
+async function bindReceiverForWithdraw(ctx, user, meta = {}) {
+  const store = ctx.store;
+  const fresh = await store.get('users', user.id);
+  if (!fresh) throw badRequest('用户不存在');
+  if (fresh.riskStatus === 'frozen' || fresh.riskStatus === 'banned') throw forbidden('账号存在风控限制，暂不可绑定微信账户');
+  if (!fresh.realNameVerified) throw badRequest('请先完成实名认证后再绑定微信账户');
+  const existing = await store.get(RECEIVER_TABLE, fresh.id).catch(() => null);
+  if (existing && existing.status === 'added') {
+    const status = await getReceiverStatus(ctx, fresh);
+    return { ok: true, already: true, bound: true, receiver: status };
+  }
+  if (!fresh.openid) throw badRequest('缺少微信账号标识，请重新登录后再试');
+  if (!wechatProfitSharing.isConfigured(ctx.config)) {
+    throw badRequest('微信收款通道暂未配置，暂时无法绑定微信账户，请联系客服');
+  }
+  let existingInWechat = false;
   try {
-    await wechatProfitSharing.addReceiver(ctx.config, { type: 'PERSONAL_OPENID', account: user.openid }, { timeoutMs: 6000 });
-    const rec = await saveReceiverRecord(ctx, {
-      userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(user.openid),
-      status: 'added', reason, lastError: '', addedAt: Date.now()
-    });
-    return { ok: true, record: rec };
+    await wechatProfitSharing.addReceiver(ctx.config, { type: 'PERSONAL_OPENID', account: fresh.openid }, { timeoutMs: 6000 });
   } catch (e) {
     const code = String((e && e.wechatCode) || '');
     const msg = String((e && (e.wechatMessage || e.message)) || e).slice(0, 160);
-    // 微信侧已存在该接收方时视为成功
+    // 微信侧已存在该接收方时视为绑定成功
     if (/RECEIVER_EXIST|ALREADY_EXIST|已存在/i.test(code + ' ' + msg)) {
-      const rec = await saveReceiverRecord(ctx, {
-        userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(user.openid),
-        status: 'added', reason, lastError: '', addedAt: Date.now()
+      existingInWechat = true;
+    } else {
+      await saveReceiverRecord(ctx, {
+        userId: fresh.id, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(fresh.openid),
+        status: 'failed', reason: 'withdraw_bind', lastError: msg
       });
-      return { ok: true, record: rec, existing: true };
+      throw badRequest('绑定微信账户失败，请稍后重试或联系客服');
     }
-    const rec = await saveReceiverRecord(ctx, {
-      userId, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(user.openid),
-      status: 'failed', reason, lastError: msg
-    });
-    return { ok: false, record: rec, error: msg };
   }
+  const addedAt = Date.now();
+  await saveReceiverRecord(ctx, {
+    userId: fresh.id, receiverType: 'PERSONAL_OPENID', openidMask: maskOpenid(fresh.openid),
+    status: 'added', reason: 'withdraw_bind', lastError: '', addedAt
+  });
+  try {
+    await audit(store, {
+      action: 'profit_sharing_receiver_bind', module: 'profit_sharing',
+      actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'user' }, target: fresh.id,
+      detail: { receiverType: 'PERSONAL_OPENID', existingInWechat }, ip: meta.ip, requestId: meta.requestId
+    });
+  } catch (e) { /* 审计失败不影响绑定结果 */ }
+  const status = await getReceiverStatus(ctx, fresh);
+  return { ok: true, already: false, bound: true, receiver: status };
 }
 
 /** 账号封禁时自动移出微信支付分账接收方；失败只记录，不影响封禁动作 */
@@ -335,6 +363,8 @@ async function userOverview(ctx, user) {
     paidAt: w.paidAt || null
   }));
   const autoPayoutReady = !!(rules.autoPayoutEnabled && wechatTransfer.isConfigured(ctx.config));
+  const receiverRec = await ctx.store.get(RECEIVER_TABLE, user.id).catch(() => null);
+  const receiverBound = !!(receiverRec && receiverRec.status === 'added');
   return {
     config: {
       enabled: !!config.enabled,
@@ -344,6 +374,8 @@ async function userOverview(ctx, user) {
       autoPayoutReady,
       autoPayoutMaxCents: rules.autoPayoutMaxCents || config.autoPayoutMaxCents,
       profitSharingReady: wechatProfitSharing.isConfigured(ctx.config),
+      receiverBound,
+      receiverRequired: wechatProfitSharing.isConfigured(ctx.config),
       receiversCount: Array.isArray(config.receivers) ? config.receivers.length : 0,
       note: config.note || '分账与提现均以订单最终结算及风控审核为准'
     },
@@ -365,5 +397,5 @@ module.exports = {
   PARAM_KEY, RECEIVER_TABLE, DEFAULT_CONFIG, ROLE_LABELS,
   getProfitSharingConfig, normalizeConfig, normalizeReceivers,
   adminGetConfig, updateProfitSharingConfig, userOverview,
-  syncPromoterReceiverOnOpen, removePromoterReceiverOnBan
+  getReceiverStatus, bindReceiverForWithdraw, removePromoterReceiverOnBan
 };

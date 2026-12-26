@@ -24,10 +24,10 @@ const ENTRIES = {
   ],
   instant: [
     { label: '美团闪购红包', desc: '天天领红包再下单', emoji: '🧧', match: (t) => /美团/.test(t) && /闪购/.test(t), prefer: /红包天天领|综合会场/, avoid: /神价|买药|水果|超市|屈臣氏|精选商家/ },
+    { label: '超市便利店', desc: '超市便利专场券', emoji: '🏪', match: (t) => /超市|便利/.test(t), prefer: /超市便利店/ },
+    { label: '水果生鲜', desc: '水果神券再下单', emoji: '🍉', match: (t) => /水果/.test(t), prefer: /水果会场/ },
     { label: '美团神价', desc: '神价频道好价', emoji: '⚡', match: (t) => /神价/.test(t) },
     { label: '美团买药', desc: '常用药 / 健康用品', emoji: '💊', match: (t) => /买药/.test(t) },
-    { label: '水果生鲜', desc: '水果神券再下单', emoji: '🍉', match: (t) => /水果/.test(t), prefer: /水果会场/ },
-    { label: '超市便利店', desc: '超市便利专场券', emoji: '🏪', match: (t) => /超市|便利/.test(t), prefer: /超市便利店/ },
     { label: '淘宝闪购', desc: '爆品好价 / 品牌日', emoji: '🛒', match: (t) => /淘宝/.test(t) && /闪购/.test(t), prefer: /综合活动/, avoid: /免单/ },
     { label: '淘宝闪购免单卡', desc: '先领卡再下单', emoji: '🎟️', match: (t) => /淘宝/.test(t) && /免单/.test(t) }
   ],

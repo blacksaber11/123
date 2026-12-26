@@ -1,5 +1,6 @@
 const catalog = require('../../utils/catalog');
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 
 function moneyText(n) {
   const v = Number(n) || 0;
@@ -19,6 +20,7 @@ Page({
     platform: ''
   },
   onLoad(options) {
+    share.init(this, options);
     const q = options || {};
     this.scene = q.scene || 'groupbuy';
     this.sid = q.sid ? safeDecode(q.sid) : '';
@@ -84,9 +86,18 @@ Page({
   },
   onShareAppMessage() {
     const st = this.data.store;
-    return {
-      title: st ? (st.name + (st.pkgs[0] && st.pkgs[0].discountText ? ' · ' + st.pkgs[0].discountText : '') + ' 到店/外卖套餐优惠') : '门店套餐优惠',
+    const title = st ? (st.name + (st.pkgs[0] && st.pkgs[0].discountText ? ' · ' + st.pkgs[0].discountText : '') + ' 到店/外卖套餐优惠') : '门店套餐优惠';
+    return share.friend(this, {
+      title,
       path: '/pages/store/store?scene=' + encodeURIComponent(this.scene) + '&sid=' + encodeURIComponent(this.sid) + '&name=' + encodeURIComponent(this.name) + '&platform=' + encodeURIComponent(this.platform || '')
-    };
+    });
+  },
+  onShareTimeline() {
+    const st = this.data.store;
+    const title = st ? (st.name + (st.pkgs[0] && st.pkgs[0].discountText ? ' · ' + st.pkgs[0].discountText : '') + ' 到店/外卖套餐优惠') : '门店套餐优惠';
+    return share.timeline(this, {
+      title,
+      query: { scene: this.scene, sid: this.sid, name: this.name, platform: this.platform || '' }
+    });
   }
 });

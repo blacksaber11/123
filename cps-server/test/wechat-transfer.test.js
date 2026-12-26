@@ -280,6 +280,7 @@ test('自动打款：WAIT_USER_CONFIRM 保持打款中 → 轮询查询成功；
 
 test('微信打款回调：验签 + AES-GCM 解密 + 更新提现状态；错误签名拒绝', async (t) => {
   const { app, keys } = await makeApp(t);
+  const addr = await app.listen(0, '127.0.0.1');
   const wid = 'wd_auto_notify_0005';
   await seedWithdraw(app, wid, 1000);
   const apiV3Key = app.config.wechatPay.apiV3Key;
@@ -309,6 +310,21 @@ test('微信打款回调：验签 + AES-GCM 解密 + 更新提现状态；错误
   const w = await app.store.get('withdraws', wid);
   assert.equal(w.status, 'paid');
   assert.equal(w.payChannelTxnId, 'TB_NOTIFY_1');
+
+  // 未知商户单号从 webhook 以成功 ACK 结束微信重试，同时写入可人工处理的持久化死信。
+  const unknownResource = encryptNotify({ out_bill_no: 'wd_unknown_notify_0006', transfer_bill_no: 'TB_UNKNOWN', state: 'SUCCESS' }, apiV3Key);
+  const unknownRaw = JSON.stringify({ id: 'evt_unknown_1', event_type: 'MCHTRANSFER.BILL.FINISHED', resource: unknownResource });
+  const unknownTs = String(Math.floor(Date.now() / 1000));
+  const unknownNonce = 'notify_nonce_unknown_1';
+  const unknownHeaders = {
+    'wechatpay-timestamp': unknownTs, 'wechatpay-nonce': unknownNonce,
+    'wechatpay-signature': crypto.createSign('RSA-SHA256').update(`${unknownTs}\n${unknownNonce}\n${unknownRaw}\n`, 'utf8').sign(keys.privateKey, 'base64'),
+    'wechatpay-serial': 'SERIAL1234567890'
+  };
+  const unknownResponse = await fetch(`${addr.url}/api/webhooks/wechat-transfer`, { method: 'POST', headers: { 'content-type': 'application/json', ...unknownHeaders }, body: unknownRaw });
+  assert.equal(unknownResponse.status, 200);
+  const dead = await app.store.get('dead_letters', 'wechat_transfer_unknown:wd_unknown_notify_0006');
+  assert.ok(dead && dead.status === 'pending');
 
   // 幂等：重复回调不重复入账
   const again = await withdrawSvc.applyWechatTransferEvent(app.ctx, evt);

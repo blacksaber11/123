@@ -1,4 +1,6 @@
 const API = require('../../utils/api');
+const legalDocs = require('../../utils/legalDocs');
+const share = require('../../utils/share');
 
 function money(cents) {
   return (Number(cents || 0) / 100).toFixed(2).replace(/\.00$/, '');
@@ -35,9 +37,12 @@ Page({
     selectedPlan: null,
     contactPhone: '',
     contactWechat: '',
-    submitting: false
+    submitting: false,
+    agreed: false,
+    docSheet: null
   },
   onLoad(query) {
+    share.init(this, query);
     const role = query && query.role === 'region_agent' ? 'region_agent' : 'leader';
     this.setData({ role, isRegion: role === 'region_agent' });
     wx.setNavigationBarTitle({ title: role === 'region_agent' ? '申请区域代理' : '申请团长' });
@@ -162,10 +167,21 @@ Page({
     const plan = (this._levels || []).find(lv => lv.cityLevel === row.cityLevel) || null;
     this.setData({ selectedCity: name, selectedPlan: plan });
   },
+  toggleAgree() { this.setData({ agreed: !this.data.agreed }); },
+  openDoc(e) {
+    const name = String((e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.name) || (this.data.isRegion ? '区域代理合作协议' : '团长入驻协议'));
+    const paragraphs = legalDocs.DOCS[name] || legalDocs.DOCS[this.data.isRegion ? '区域代理合作协议' : '团长入驻协议'] || [];
+    this.setData({ docSheet: { name, paragraphs } });
+  },
+  closeDoc() { this.setData({ docSheet: null }); },
   async submit() {
     if (this.data.submitting) return;
     const role = this.data.role;
     const body = { role };
+    if (!this.data.agreed) {
+      wx.showToast({ title: `请先阅读并勾选同意《${this.data.isRegion ? '区域代理合作协议' : '团长入驻协议'}》`, icon: 'none' });
+      return;
+    }
     if (this.data.isRegion) {
       if (!this.data.selectedCity) { wx.showToast({ title: '请选择服务城市', icon: 'none' }); return; }
       body.cityName = this.data.selectedCity;
@@ -185,9 +201,17 @@ Page({
     }
     if (phone) body.contactPhone = phone;
     if (wechat) body.contactWechat = wechat;
+    body.agreed = true;
     this.setData({ submitting: true });
     try {
       await API.applyRole(body);
+      // 记录角色入驻协议同意记录（失败不影响申请主流程）
+      try {
+        await API.request('POST', '/api/auth/agreements', {
+          type: role === 'region_agent' ? 'region_agent_agreement' : 'leader_agreement',
+          version: '1.8', agreed: true
+        }, { signed: true });
+      } catch (e) {}
       wx.showToast({ title: '申请已提交', icon: 'success', duration: 1200 });
       setTimeout(() => {
         wx.redirectTo({ url: '/pages/role-status/role-status', fail: () => wx.reLaunch({ url: '/pages/role-status/role-status' }) });
@@ -198,5 +222,17 @@ Page({
     }
   },
   retry() { this.load(); },
-  goIntro() { wx.navigateTo({ url: '/pages/role-intro/role-intro' }); }
+  goIntro() { wx.navigateTo({ url: '/pages/role-intro/role-intro' }); },
+  onShareAppMessage() {
+    const region = this.data.role === 'region_agent';
+    return share.friend(this, { title: region ? '算利聚合 · 申请区域代理' : '算利聚合 · 申请团长' });
+  },
+  onShareTimeline() {
+    const region = this.data.role === 'region_agent';
+    return share.timeline(this, {
+      title: region ? '算利聚合 · 申请区域代理' : '算利聚合 · 申请团长',
+      query: { role: region ? 'region_agent' : 'leader' },
+      replaceQuery: true
+    });
+  }
 });

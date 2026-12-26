@@ -4,9 +4,9 @@
   const PAGE_PERMS = {
     'dash-home': 'dashboard:read',
     'rp-overview': 'reports:read', 'rp-realtime': 'reports:read',
-    'ch-list': 'channels:read', 'ch-assign': 'channels:read',
-    'pr-goods': 'catalog:read', 'pr-activities': 'catalog:read',
-    'us-list': 'users:read', 'us-promoters': 'promoters:read',
+    'ch-list': 'channels:read', 'ch-assign': 'channels:read', 'ch-pool': 'channels:read', 'ch-rotation': 'channels:read',
+    'pr-goods': 'catalog:read', 'pr-activities': 'catalog:read', 'pr-platforms': 'catalog:read',
+    'us-list': 'users:read', 'us-map': 'users:read', 'us-promoters': 'promoters:read',
     'or-list': 'orders:read', 'or-recovery': 'orders:read',
     'wd-review': 'withdraw:read', 'rk-tickets': 'tickets:read',
     'sy-audit': 'audit:read', 'fi-config': 'config:read',

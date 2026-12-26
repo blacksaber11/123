@@ -123,9 +123,8 @@
       </view>
     </block>
 
-    <!-- 页面底部电商推荐：不同页面商品不同，上拉持续加载新商品 -->
-    <ec-reco id="ecReco" page-key="mine"></ec-reco>
+    <!-- 页面底部推荐：同城本地美食（外卖套餐 + 餐饮团购），上拉持续加载 -->
+    <ec-reco id="ecReco" page-key="mine" mode="group" home-cat="food"></ec-reco>
   </view>
 
-  <tabbar active="mine"></tabbar>
 </view>

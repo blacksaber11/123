@@ -66,11 +66,11 @@ const DEFAULT_PRODUCT_POLICY = {
   strictCompare: true,
   resolveCacheTtlSec: 300,
   lookupMaxResults: 20,
-  // 价格治理：默认关闭（不隐藏商品，保证目录/列表商品量）；开启后推荐位/目录仅展示「平台到手价 < 美团会员/神券后实付基准价」的美团系商品
-  meituanPriceGuardEnabled: false,
+  // 价格治理：默认开启；推荐位/目录仅展示「平台到手价 < 美团会员/神券后实付基准价」的美团系商品，主动搜索不隐藏
+  meituanPriceGuardEnabled: true,
   // 美团会员/神券后实付基准折算折扣（bps，500 = 5%）：未采到商品显式会员价时按此估算基准
   meituanMemberDiscountBps: 500,
-  note: '仅解析已接入联盟且可售的商品；无券但净佣金大于 0 的商品仍可按规则返利；未接入平台不展示价格与返利'
+  note: '仅解析已接入联盟且可售的商品；无券但净佣金大于 0 的商品仍可按规则返利；美团价格保护默认开启，推荐位仅展示平台到手价低于美团会员/神券基准价的商品，主动搜索不隐藏'
 };
 
 function normalizeProductPolicy(current, patch) {
@@ -177,8 +177,8 @@ async function createReviewGrant(ctx, reviewer, input, meta = {}) {
 }
 
 /**
- * 高风险操作确认（已取消双人复核与二次密码验证）：
- * 管理端修改操作直接执行，仅保留操作人审计留痕。
+ * 高风险操作确认（历史版本已取消强制双人复核与二次密码验证）：
+ * 管理端修改操作直接执行，仅保留操作人审计留痕；review_grants 生成接口保留兼容。
  * 保持函数名与调用签名兼容，返回 { reviewer: actor, action, singleConfirm: true }。
  */
 async function verifyDualReview(tx, actor, reviewInput, action, target) {

@@ -59,9 +59,10 @@ function normSpec(spec = {}) {
   }
   const forceIndex = typeof spec.forceIndex === 'string' && /^[a-zA-Z0-9_]+$/.test(spec.forceIndex) ? spec.forceIndex : null;
   const noIdOrder = spec.noIdOrder === true;
+  const noOrder = spec.noOrder === true;
   const likeSearch = spec.likeSearch === true;
   const fulltextOrder = spec.fulltextOrder === true && !likeSearch && !!search && search.keyword.length >= 2;
-  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset, skipCount: spec.skipCount === true, fields, forceIndex, noIdOrder, likeSearch, fulltextOrder };
+  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset, skipCount: spec.skipCount === true, fields, forceIndex, noIdOrder, noOrder, likeSearch, fulltextOrder };
 }
 
 function matchesJs(doc, spec) {
@@ -365,7 +366,10 @@ function buildMysqlQuery(table, rawSpec) {
   const fromSql = `${table}${spec.forceIndex ? ` FORCE INDEX (\`${spec.forceIndex}\`)` : ''}`;
   let orderSql = '';
   const orderParams = [];
-  if (spec.fulltextOrder && tableKey(table) === 'products' && spec.search && spec.search.keyword.length >= 2) {
+  if (spec.noOrder) {
+    // 不做任何排序：配合全文检索 LIMIT/OFFSET 直接取命中行，避免为排序回表读取全部命中文档（百万级库从数十秒降到亚秒级）
+    orderSql = '';
+  } else if (spec.fulltextOrder && tableKey(table) === 'products' && spec.search && spec.search.keyword.length >= 2) {
     // 关键词检索按全文相关度排序：MySQL 沿全文索引按相关度顺序扫描，凑够 LIMIT 即提前结束，
     // 避免对全部命中行按 sortWeight 做全量 filesort（大关键词从数秒降到百毫秒级）
     orderSql = ' ORDER BY MATCH(g_search) AGAINST (? IN NATURAL LANGUAGE MODE) DESC, id DESC';

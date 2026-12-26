@@ -15,8 +15,8 @@
  */
 const jutuikeClient = require('../integrations/jutuike');
 
-// 合规下线渠道：公开展示、转链、归因点击与下单均不对外露出（仅保留渠道后台配置）
-const BLOCKED_PUBLIC_CHANNEL_KEYS = new Set(['pdd']);
+// 公开阻止渠道：拼多多已列入后续接入计划，不再硬编码阻止；是否展示由中台客户端配置与渠道连接状态控制
+const BLOCKED_PUBLIC_CHANNEL_KEYS = new Set();
 function isPublicChannelBlocked(key) {
   return BLOCKED_PUBLIC_CHANNEL_KEYS.has(String(key || '').trim());
 }
@@ -94,6 +94,26 @@ const CHANNEL_DEFS = [
     note: '飞猪联盟开放平台已停止新渠道自主入驻，仅支持凭邀请码入驻，需向飞猪/阿里业务方获取邀请码；淘宝开放平台另有飞猪开发者认证入口，但不等同于联盟 CPS 签约'
   },
   {
+    key: 'tongcheng', name: '同程旅行酒店', shortName: '同程', type: 'direct', status: 'pending', env: 'sandbox',
+    authType: 'appKey + secret + 推广位（同程联盟 / 分销 API）',
+    secretFields: ['secret'], configFields: ['appKey', 'secret', 'sid', 'hotelPid'],
+    attribution: 'sid / hotelPid 推广位 + 订单回传',
+    windowDays: 30, settleCycle: '按离店核销；月结',
+    scenes: ['hotel', 'ticket', 'travel'],
+    testItems: ['appKey / secret 鉴权', '酒店城市与房型列表', '酒店转链', '订单查询与离店核销'],
+    note: '酒店 OTA 候选渠道：同程酒店分销 API 尚未开通（需企业资质与分销合同审批）；渠道池已预置为 pending，拿到凭证并在适配器联调通过后自动参与酒店渠道池比较。当前同程酒店活动入口已通过聚推客接入'
+  },
+  {
+    key: 'ctrip', name: '携程酒店', shortName: '携程', type: 'direct', status: 'pending', env: 'sandbox',
+    authType: '携程联盟 / 分销 API 凭证（需签约）',
+    secretFields: ['secret'], configFields: ['appKey', 'secret', 'sid'],
+    attribution: '联盟推广位 / 分销订单回传',
+    windowDays: 30, settleCycle: '按离店核销；月结',
+    scenes: ['hotel', 'ticket', 'travel'],
+    testItems: ['分销资质与凭证', '酒店列表与房价', '转链与订单回传'],
+    note: '酒店 OTA 候选渠道：携程/去哪儿目前未开放可自助入驻的 CPS 分销权限，且此前无稳定归因闭环，平台名称仍在隐藏名单；渠道池已预置为 pending，签约并验证归因闭环后从隐藏名单移除并接入'
+  },
+  {
     key: 'douyin_ec', name: '抖音电商精选联盟', shortName: '抖音电商', type: 'direct', status: 'pending', env: 'sandbox',
     authType: 'client_key + client_secret + access_token（精选联盟授权）',
     secretFields: ['clientSecret', 'accessToken'], configFields: ['clientKey', 'clientSecret', 'accessToken', 'externalPid'],
@@ -122,6 +142,18 @@ const CHANNEL_DEFS = [
     scenes: ['ec'],
     testItems: ['appKey / appSecret', 'pid / channelId', '商品与转链', '订单查询'],
     note: '已注册并提交唯品会联盟机构（渠道商）资料（含营业执照、法人及受托人身份证、盖章委托书、收款信息与开户许可证），状态：审核中；审核通过后获取推广位与 API 凭证'
+  },
+  {
+    key: 'haojingke', name: '香折联盟', shortName: '香折', type: 'aggregator', status: 'pending', env: 'production',
+    note: '香折联盟（haojingke.com）已注册并获取免费开放 API Key；已接入拼多多商品列表（pdd/goodslist，按佣金排序）与转链（pdd/getunionurl，返回拼多多小程序路径）；作为拼多多主渠道/备选渠道与聚推客同池比价；订单接口待后续补充',
+    authType: 'API Key（apikey）',
+    secretFields: ['apiKey'],
+    configFields: ['apiKey', 'extendId'],
+    attribution: 'positionid 透传 uid / sid，或 extend_id 渠道标识',
+    windowDays: 15, settleCycle: '按平台规则；周结/月结以香折账单为准',
+    scenes: ['ec'],
+    testItems: ['apikey', '拼多多商品列表', '拼多多转链'],
+    aggregator: true
   },
   {
     key: 'jutuike', name: '聚推客联盟（补充聚合）', shortName: '聚推客', type: 'aggregator', status: 'pending', env: 'sandbox',

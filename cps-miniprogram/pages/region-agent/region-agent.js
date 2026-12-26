@@ -1,4 +1,5 @@
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 
 function fmtTime(ms) {
   const n = Number(ms || 0);
@@ -23,7 +24,7 @@ Page({
     pwSaving: false,
     hasSavedPassword: false
   },
-  onLoad() { this.load(); },
+  onLoad() { share.init(this); this.load(); },
   onShow() { if (this._loaded) this.load(this.data.selectedAgentId); },
   onPullDownRefresh() { this.load(this.data.selectedAgentId).then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); }); },
   async load(agentId) {
@@ -190,5 +191,7 @@ Page({
   goIntro() {
     wx.navigateTo({ url: '/pages/role-intro/role-intro' });
   },
-  retry() { this.load(this.data.selectedAgentId); }
+  retry() { this.load(this.data.selectedAgentId); },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 区域代理数据' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 区域代理数据' }); }
 });

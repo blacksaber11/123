@@ -205,6 +205,8 @@ button::after { border: none; }
 .sheet-card { background: #FAFBFD; border-radius: 24rpx; padding: 20rpx; margin-bottom: 18rpx; }
 .sheet-card .product-card { box-shadow: none; padding: 0; margin: 0; background: transparent; }
 .sheet-actions { display: flex; flex-direction: column; gap: 14rpx; margin-top: 20rpx; }
+.doc-scroll { max-height: 620rpx; margin-top: 16rpx; }
+.doc-p { font-size: 23rpx; color: #4E5663; line-height: 1.8; margin-bottom: 14rpx; }
 .copy-box { background: #FAFBFD; border: 1rpx solid #EEF1F5; border-radius: 20rpx; padding: 18rpx; font-size: 24rpx; color: #191D26; line-height: 1.6; word-break: break-all; margin: 12rpx 0 16rpx; }
 
 /* ===== 首页（与 H5 一致） ===== */

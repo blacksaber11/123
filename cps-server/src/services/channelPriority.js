@@ -159,7 +159,11 @@ function buildChannelMap(channelList) {
   return map;
 }
 
-const CHANNEL_PLATFORM_DIRECT = { '京东': ['jd'], '淘宝': ['taobao'], '美团': ['meituan'] };
+const CHANNEL_PLATFORM_DIRECT = {
+  '京东': ['jd'], '淘宝': ['taobao'], '美团': ['meituan'],
+  // 酒店/门票 OTA 渠道预置：渠道未连接时 channelConnectedDirect 自动跳过，不影响当前美团主供给
+  '飞猪': ['fliggy'], '同程': ['tongcheng'], '携程': ['ctrip']
+};
 const preferredCache = new Map();
 
 /** 清理同款直连优先查询缓存（测试用） */

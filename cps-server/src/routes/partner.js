@@ -183,7 +183,15 @@ function registerPartnerRoutes(router) {
         settledAt: o.creditedAt || null
       };
     });
-    return { total: Number(res.total) || 0, limit, offset, items };
+    return {
+      total: Number(res.total) || 0, limit, offset, items,
+      // 上游/区域代理侧数据边界：仅本组织员工关联订单的脱敏贡献，不返回买家身份、平台佣金与渠道信息
+      visibility: {
+        scope: 'own_org_employees_only',
+        orderInfo: '仅返回本组织员工关联订单的商品、平台场景、实付金额、订单状态与贡献金额（脱敏），不返回买家身份、手机号、实名、平台佣金与上游渠道信息',
+        upstreamInfo: '上游渠道账号、全平台订单与渠道结算数据仅平台授权管理端可见，合作伙伴账号无权访问平台管理端接口'
+      }
+    };
   });
 
   /* ---------- 城市经营（区域代理KPI / 团长团队） ---------- */

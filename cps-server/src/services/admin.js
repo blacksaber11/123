@@ -102,7 +102,8 @@ async function saveChannel(ctx, actor, key, input, meta = {}) {
     const keyFields = {
       pdd: ['appKey', 'pId'], meituan: ['appKey', 'sid'], taobao: ['appKey', 'pid'],
       jd: ['appKey', 'unionId'], fliggy: ['appKey', 'shId'], douyin_ec: ['clientKey'],
-      douyin_local: ['clientKey'], vipshop: ['appKey', 'pid'], jutuike: ['apiKey', 'sid']
+      douyin_local: ['clientKey'], vipshop: ['appKey', 'pid'], jutuike: ['apiKey', 'sid'],
+      haojingke: ['apiKey']
     }[key] || (def.secretFields ? def.configFields.filter(f => !def.secretFields.includes(f)).slice(0, 2) : []);
     for (const kf of keyFields) {
       if (!nextConfig[kf] || /^••+/.test(String(nextConfig[kf]))) {
@@ -305,12 +306,12 @@ async function triggerSync(ctx, actor, key, meta = {}) {
     if (!ctx.config.liveChannelCalls) {
       note = '当前渠道未开启真实联调（LIVE_CHANNEL_CALLS=false），仅记录任务；开启后将同步活动与订单';
     } else {
-      const res = await jutuikeSync.syncAll(ctx, { ...ch, key }, { includeEcommerce: true, sources: ['taobao'], pagesPerCat: 10, includeDouyin: true });
+      const res = await jutuikeSync.syncAll(ctx, { ...ch, key }, { includeEcommerce: true, sources: ['taobao', 'pdd'], pagesPerCat: 10, includeDouyin: true });
       result = res;
       const ok = !!res.ok;
       runStatus = ok ? 'success' : 'error';
       const ecNote = res.ecommerce
-        ? `，电商商品 ${res.ecommerce.upserted || 0} 个（京东/淘宝）`
+        ? `，电商商品 ${res.ecommerce.upserted || 0} 个（淘宝/拼多多）`
         : '';
       const dy = res.douyin;
       const dyNote = dy
@@ -363,6 +364,67 @@ async function triggerSync(ctx, actor, key, meta = {}) {
 
 /* ================= 用户管理 / 风控 ================= */
 const USER_ROLE_LABELS = { normal: '普通用户', promoter: '推客', leader: '团长', region_agent: '区域代理', employee: '员工' };
+const CITY_DATASET = require('../data/meituanCities.json');
+const CITY_INDEX = {};
+for (const [name, c] of Object.entries(CITY_DATASET)) {
+  const lat = Number(c && c.lat); const lng = Number(c && c.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+  CITY_INDEX[name] = { name, province: (c && c.province) || '', lat, lng };
+}
+function resolveCityCoord(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const candidates = [s, s.endsWith('市') ? s : s + '市', s.replace(/市$/, '')];
+  for (const n of candidates) { if (CITY_INDEX[n]) return CITY_INDEX[n]; }
+  return null;
+}
+function adminFullPhone(ctx, u) {
+  if (!u) return '';
+  if (u.phoneEnc) { try { return decryptField(u.phoneEnc, ctx.config.fieldKey); } catch (e) { /* 解密失败回退脱敏 */ } }
+  return '';
+}
+function adminGeo(u) {
+  const g = u && u.geo;
+  if (!g || typeof g !== 'object') return null;
+  const lat = Number(g.lat); const lng = Number(g.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { lat, lng };
+}
+function adminAddressOf(u) {
+  if (u && u.address) return u.address;
+  return [u && u.province, u && u.city, u && u.district, u && u.street].filter(Boolean).join(' · ');
+}
+function adminUserExtra(u, ctx) {
+  const geo = adminGeo(u);
+  const fullPhone = adminFullPhone(ctx, u);
+  return {
+    phone: fullPhone || u.phoneMask || '',
+    phoneMask: u.phoneMask || '',
+    phoneBound: !!(u.phoneMask || u.phoneEnc),
+    phoneBoundAt: u.phoneBoundAt || null,
+    province: u.province || '',
+    city: u.city || '',
+    district: u.district || '',
+    street: u.street || '',
+    address: adminAddressOf(u),
+    geo,
+    lat: geo ? geo.lat : null,
+    lng: geo ? geo.lng : null,
+    areaId: u.areaId || '',
+    locationSource: u.locationSource || '',
+    locationPrecise: !!u.locationPrecise,
+    locationUpdatedAt: u.locationUpdatedAt || null,
+    device: u.device && typeof u.device === 'object' ? u.device : null,
+    lastLoginAt: u.lastLoginAt || null,
+    lastLoginIp: u.lastLoginIp || '',
+    lastActiveAt: u.lastActiveAt || null,
+    lastUserAgent: u.lastUserAgent || '',
+    loginCount: Number(u.loginCount) || 0,
+    registerSource: u.registerSource || '',
+    gender: u.gender || '',
+    ageGroup: u.ageGroup || ''
+  };
+}
 function userRoleInfo(u) {
   const role = u.role || (u.isLeader ? 'leader' : (u.opened ? 'promoter' : 'normal'));
   return {
@@ -376,22 +438,28 @@ function userRoleInfo(u) {
 }
 async function adminListUsers(ctx, query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
-  const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
+  const pageSize = Math.min(500, Math.max(1, Number(query.pageSize) || 20));
   const where = {};
   if (query.riskStatus) where.riskStatus = String(query.riskStatus).slice(0, 20);
   if (query.opened !== undefined && query.opened !== '') where.opened = query.opened === true || query.opened === 'true';
   if (query.isLeader === 'true' || query.isLeader === true) where.isLeader = true;
+  if (query.city) where.city = String(query.city).trim().slice(0, 40);
+  if (query.province) where.province = String(query.province).trim().slice(0, 30);
   const keyword = String(query.keyword || '').trim().slice(0, 80);
   const res = await ctx.store.query('users', {
     where,
-    search: keyword ? { keyword, fields: ['id', 'nickname', 'phoneMask', 'realNameMask'] } : undefined,
+    search: keyword ? { keyword, fields: ['id', 'nickname', 'phoneMask', 'realNameMask', 'city', 'province', 'district', 'street', 'address'] } : undefined,
     orderBy: 'createdAt', orderDir: 'desc', limit: pageSize, offset: (page - 1) * pageSize
   });
   const items = res.items.map(u => ({
-    id: u.id, nickname: u.nickname, phoneMask: u.phoneMask || '', realNameVerified: !!u.realNameVerified,
+    id: u.id, nickname: u.nickname, avatar: '', hasAvatar: !!u.avatar,
+    realNameVerified: !!u.realNameVerified,
     realNameMask: u.realNameMask || '', level: u.level || 1, opened: !!u.opened,
     isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null, teamId: u.teamId || null,
-    riskStatus: u.riskStatus || 'normal', city: u.city || '', createdAt: u.createdAt,
+    riskStatus: u.riskStatus || 'normal', createdAt: u.createdAt,
+    inviteCode: u.inviteCode || '', inviterId: u.inviterId || null,
+    promoterActivatedAt: u.promoterActivatedAt || null,
+    ...adminUserExtra(u, ctx),
     ...userRoleInfo(u)
   }));
   return { total: res.total, page, pageSize, items };
@@ -400,7 +468,7 @@ async function adminListUsers(ctx, query = {}) {
 async function adminUserDetail(ctx, userId) {
   const u = await ctx.store.get('users', userId);
   if (!u) throw notFound('用户不存在');
-  const [beans, cash, orderCount, creditedCount, flowCount, withdrawCount, relationCount, recentOrdersRes, recentFlowsRes, agreements] = await Promise.all([
+  const [beans, cash, orderCount, creditedCount, flowCount, withdrawCount, relationCount, promoCount, promoCreditedCount, recentOrdersRes, recentFlowsRes, agreements] = await Promise.all([
     ctx.store.get('gold_bean_accounts', userId),
     ctx.store.get('cash_accounts', userId),
     ctx.store.aggregate('orders', { where: { buyerId: userId } }),
@@ -408,24 +476,29 @@ async function adminUserDetail(ctx, userId) {
     ctx.store.aggregate('profit_flows', { where: { userId } }),
     ctx.store.aggregate('withdraws', { where: { userId } }),
     ctx.store.aggregate('user_relations', { where: { inviterId: userId } }),
+    ctx.store.aggregate('orders', { where: { sharerId: userId } }),
+    ctx.store.aggregate('orders', { where: { sharerId: userId, status: 'credited' } }),
     ctx.store.query('orders', { where: { buyerId: userId }, orderBy: 'createdAt', orderDir: 'desc', limit: 10, offset: 0 }),
     ctx.store.query('profit_flows', { where: { userId }, orderBy: 'createdAt', orderDir: 'desc', limit: 20, offset: 0 }),
     ctx.store.findBy('agreement_records', 'userId', userId)
   ]);
   return {
     user: {
-      id: u.id, nickname: u.nickname, phoneMask: u.phoneMask || '', phoneBound: !!u.phoneMask,
+      id: u.id, nickname: u.nickname, avatar: u.avatar || '',
       realNameVerified: !!u.realNameVerified, realNameMask: u.realNameMask || '', idNumberMask: u.idNumberMask || '',
       level: u.level || 1, opened: !!u.opened, isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null,
-      teamId: u.teamId || null, riskStatus: u.riskStatus, city: u.city || '', inviteCode: u.inviteCode,
-      inviterId: u.inviterId || null, createdAt: u.createdAt, promoterActivatedAt: u.promoterActivatedAt || null,
+      teamId: u.teamId || null, riskStatus: u.riskStatus, inviteCode: u.inviteCode,
+      inviterId: u.inviterId || null, createdAt: u.createdAt, updatedAt: u.updatedAt || null,
+      promoterActivatedAt: u.promoterActivatedAt || null,
+      ...adminUserExtra(u, ctx),
       ...userRoleInfo(u)
     },
     beans: beans ? { availableBeans: beans.availableBeans, pendingBeans: beans.pendingBeans, totalEarnedBeans: beans.totalEarnedBeans, totalExchangedBeans: beans.totalExchangedBeans } : null,
     cash: cash ? { availableYuan: yuan(cash.availableCents), frozenYuan: yuan(cash.frozenCents), totalWithdrawnYuan: yuan(cash.totalWithdrawnCents) } : null,
     stats: {
       orders: orderCount.count, creditedOrders: creditedCount.count, profitFlows: flowCount.count,
-      withdraws: withdrawCount.count, directInvitees: relationCount.count
+      withdraws: withdrawCount.count, directInvitees: relationCount.count,
+      promotionOrders: promoCount.count, promotionCreditedOrders: promoCreditedCount.count
     },
     recentOrders: recentOrdersRes.items.map(o => ({ id: o.id, orderNo: o.orderNo, status: o.status, payAmount: yuan(o.payAmountCents), createdAt: o.createdAt })),
     recentFlows: recentFlowsRes.items,
@@ -449,13 +522,79 @@ async function adminSetUserRisk(ctx, actor, userId, input, meta = {}) {
     await audit(tx, { action: `user_${action}`, module: 'risk', actor, target: userId, detail: { reason }, ip: meta.ip, requestId: meta.requestId });
     return { ok: true, riskStatus: updated.riskStatus };
   });
-  // 账号封禁时自动移出微信支付分账接收方；解封且已开通推客时自动重新加入（失败只记录，不影响风控操作）
+  // 账号封禁时移出微信支付分账接收方；解封不自动重新绑定，需用户在提现时重新选择绑定微信账户
   if (action === 'ban') {
     try { await require('./profitSharing').removePromoterReceiverOnBan(ctx, userId, 'promoter_banned'); } catch (e) { /* 记录后台同步失败 */ }
-  } else if (action === 'unban') {
-    try { await require('./profitSharing').syncPromoterReceiverOnOpen(ctx, userId, 'promoter_unban'); } catch (e) { /* 记录后台同步失败 */ }
   }
   return result;
+}
+
+/* ================= 城市用户分布热力地图（按市级聚合，供管理端实时查看） ================= */
+async function adminUserCityMap(ctx) {
+  const build = async () => {
+    const now = Date.now();
+    const dayStart = startOfDayMs(now);
+    const activeCutoff = now - 7 * 86400000;
+    const [allG, newG, activeG] = await Promise.all([
+      ctx.store.aggregate('users', { groupBy: 'city' }),
+      ctx.store.aggregate('users', { groupBy: 'city', range: { createdAt: { gte: dayStart, lt: endOfDayMs(now) } } }),
+      ctx.store.aggregate('users', { groupBy: 'city', range: { lastActiveAt: { gte: activeCutoff } } })
+    ]);
+    const cityMap = new Map();
+    const ensureCity = (rawKey) => {
+      const raw = String(rawKey || '').trim();
+      const hit = resolveCityCoord(raw);
+      const name = hit ? hit.name : (raw || '未填写城市');
+      let row = cityMap.get(name);
+      if (!row) {
+        row = {
+          city: name, province: hit ? hit.province : '', lat: hit ? hit.lat : null, lng: hit ? hit.lng : null,
+          count: 0, newToday: 0, active7d: 0, located: !!hit
+        };
+        cityMap.set(name, row);
+      }
+      return row;
+    };
+    for (const g of allG.groups || []) {
+      if (!g.key) continue;
+      ensureCity(g.key).count += Number(g.count) || 0;
+    }
+    for (const g of newG.groups || []) {
+      if (!g.key) continue;
+      ensureCity(g.key).newToday += Number(g.count) || 0;
+    }
+    for (const g of activeG.groups || []) {
+      if (!g.key) continue;
+      ensureCity(g.key).active7d += Number(g.count) || 0;
+    }
+    const cities = Array.from(cityMap.values())
+      .filter(c => c.count > 0)
+      .sort((a, b) => (b.count - a.count) || (b.active7d - a.active7d));
+    const provMap = new Map();
+    for (const c of cities) {
+      const pname = c.province || '未知省份';
+      let p = provMap.get(pname);
+      if (!p) { p = { province: pname, count: 0, newToday: 0, active7d: 0, cityCount: 0 }; provMap.set(pname, p); }
+      p.count += c.count; p.newToday += c.newToday; p.active7d += c.active7d; p.cityCount += 1;
+    }
+    const provinces = Array.from(provMap.values()).sort((a, b) => b.count - a.count);
+    const locatedUsers = cities.reduce((s, c) => s + (c.located ? c.count : 0), 0);
+    const totalUsers = allG.count;
+    return {
+      generatedAt: now,
+      totalUsers,
+      locatedUsers,
+      unlocatedUsers: Math.max(0, totalUsers - locatedUsers),
+      todayNewUsers: newG.count,
+      active7dUsers: activeG.count,
+      cityCount: cities.filter(c => c.located).length,
+      maxCityUsers: cities.reduce((m, c) => Math.max(m, c.count), 0),
+      cities,
+      provinces
+    };
+  };
+  if (ctx.cache) return ctx.cache.getOrSet('admin:user-city-map', 3000, build);
+  return build();
 }
 
 /* ================= 工单与申诉 ================= */
@@ -1491,11 +1630,371 @@ async function updateSearchConfig(ctx, actor, input, meta = {}) {
   });
 }
 
+/* ================= 用户 / 推客 / 团长 / 区域代理：时段团队与佣金分析 ================= */
+const ORDER_STATUS_LABEL_ADMIN = {
+  created: '待支付', paid: '已付款', pending_review: '待审核', credited: '已入账', completed: '已完成',
+  settled: '已结算', refunded: '已退款', reversed: '已冲正', suspended: '异常挂起', closed: '已关闭'
+};
+const REPORT_ROLE_LABEL = { buyer_self: '自购返利', share: '推客佣金', leader_award: '团长佣金', regional_award: '区域代理佣金', employee_order: '员工订单贡献', employee_expand: '员工推广贡献' };
+function roleSumOf(order, userId, type) {
+  let cents = 0; let beans = 0;
+  for (const r of ((order.commissionSnapshot && order.commissionSnapshot.roles) || [])) {
+    if (userId && r.userId !== userId) continue;
+    if (type && r.type !== type) continue;
+    cents += Number(r.amountCents) || 0;
+    beans += Number(r.beans) || 0;
+  }
+  return { cents, beans };
+}
+function orderAllRolesSum(order) {
+  let cents = 0; let beans = 0;
+  for (const r of ((order.commissionSnapshot && order.commissionSnapshot.roles) || [])) {
+    cents += Number(r.amountCents) || 0;
+    beans += Number(r.beans) || 0;
+  }
+  return { cents, beans };
+}
+function teamReportNormCity(s) { return String(s || '').replace(/市$/g, '').replace(/[市区县\s]/g, ''); }
+async function adminUserTeamReport(ctx, userId, query = {}) {
+  const u = await ctx.store.get('users', userId);
+  if (!u) throw notFound('用户不存在');
+  const now = Date.now();
+  let end = Number(query.end || query.endAt);
+  if (!Number.isFinite(end) || end <= 0) end = endOfDayMs(now);
+  let start = Number(query.start || query.startAt);
+  if (!Number.isFinite(start) || start <= 0) start = startOfDayMs(now - 29 * 86400000);
+  if (start > end) { const t = start; start = end; end = t; }
+  const endExclusive = end + 1;
+  const orderRes = await ctx.store.query('orders', {
+    range: { createdAt: { gte: start, lt: endExclusive } },
+    orderBy: 'createdAt', orderDir: 'desc', limit: 4000, offset: 0
+  });
+  const orders = orderRes.items || [];
+  const userCache = new Map([[u.id, u]]);
+  async function getUser(id) {
+    if (!id) return null;
+    if (userCache.has(id)) return userCache.get(id);
+    const doc = await ctx.store.get('users', id).catch(() => null);
+    userCache.set(id, doc);
+    return doc;
+  }
+  function briefOf(doc) {
+    if (!doc) return null;
+    const phone = adminFullPhone(ctx, doc) || doc.phoneMask || '';
+    const role = doc.role || (doc.isEmployee ? 'employee' : (doc.isLeader ? 'leader' : (doc.opened ? 'promoter' : 'normal')));
+    return {
+      id: doc.id, nickname: doc.nickname || '', phone, phoneMask: doc.phoneMask || '',
+      role, roleLabel: USER_ROLE_LABELS[role] || role, level: Number(doc.level || 1),
+      isLeader: !!doc.isLeader, city: doc.serviceCity || doc.city || '', createdAt: doc.createdAt || null
+    };
+  }
+  function aggregateOrders(list) {
+    let count = 0, validCount = 0, gmvCents = 0, netCCents = 0, chainCents = 0, leaderCents = 0, regionalCents = 0, buyerCents = 0, shareCents = 0;
+    for (const o of list) {
+      count += 1;
+      if (!['refunded', 'reversed'].includes(o.status)) {
+        validCount += 1;
+        gmvCents += Number(o.payAmountCents) || 0;
+        netCCents += Number(o.netCCents) || 0;
+      }
+      chainCents += Number((o.commissionSnapshot && o.commissionSnapshot.chainTotalCents) || o.chainTotalCents || 0);
+      for (const r of ((o.commissionSnapshot && o.commissionSnapshot.roles) || [])) {
+        const v = Number(r.amountCents) || 0;
+        if (r.type === 'buyer_self') buyerCents += v;
+        else if (r.type === 'share') shareCents += v;
+        else if (r.type === 'leader_award') leaderCents += v;
+        else if (r.type === 'regional_award') regionalCents += v;
+      }
+    }
+    return {
+      orders: count, validOrders: validCount, gmvCents, netCCents, gmvYuan: yuan(gmvCents), netCYuan: yuan(netCCents),
+      chainCents, chainYuan: yuan(chainCents), buyerCents, buyerYuan: yuan(buyerCents), shareCents, shareYuan: yuan(shareCents),
+      leaderCents, leaderYuan: yuan(leaderCents), regionalCents, regionalYuan: yuan(regionalCents)
+    };
+  }
+  function earnedByUser(list, uid) {
+    let buyerCents = 0, shareCents = 0, leaderCents = 0, regionalCents = 0, employeeCents = 0, totalCents = 0;
+    let ordersWithCommission = 0;
+    for (const o of list) {
+      const roles = (o.commissionSnapshot && o.commissionSnapshot.roles) || [];
+      let touched = false;
+      for (const r of roles) {
+        if (r.userId !== uid) continue;
+        const v = Number(r.amountCents) || 0;
+        if (r.type === 'buyer_self') buyerCents += v;
+        else if (r.type === 'share') shareCents += v;
+        else if (r.type === 'leader_award') leaderCents += v;
+        else if (r.type === 'regional_award') regionalCents += v;
+        else employeeCents += v;
+        totalCents += v; touched = true;
+      }
+      if (touched) ordersWithCommission += 1;
+    }
+    return {
+      orderCount: ordersWithCommission, buyerCents, shareCents, leaderCents, regionalCents, employeeCents, totalCents,
+      buyerYuan: yuan(buyerCents), shareYuan: yuan(shareCents), leaderYuan: yuan(leaderCents), regionalYuan: yuan(regionalCents),
+      totalYuan: yuan(totalCents)
+    };
+  }
+  const selfOrders = orders.filter(o => o.buyerId === u.id);
+  const promoOrders = orders.filter(o => o.sharerId === u.id && o.buyerId !== u.id);
+  const personalEarned = earnedByUser(orders, u.id);
+
+  // 下级：直接邀请 + 团队成员
+  const relations = (await ctx.store.findBy('user_relations', 'inviterId', u.id).catch(() => [])).filter(r => (!r.status || r.status === 'active') && r.inviteeId && r.inviteeId !== u.id);
+  const teams = (await ctx.store.findBy('teams', 'leaderId', u.id).catch(() => [])).filter(t => !t.status || t.status === 'active');
+  const teamIds = teams.map(t => t.id);
+  const teamMemberIdsSet = new Set();
+  for (const tid of teamIds) {
+    const members = await ctx.store.findBy('team_members', 'teamId', tid).catch(() => []);
+    for (const m of members) if (m.userId && m.userId !== u.id && (!m.status || m.status === 'active')) teamMemberIdsSet.add(m.userId);
+  }
+  const teamMemberIds = Array.from(teamMemberIdsSet);
+  const downlineMap = new Map();
+  for (const r of relations) downlineMap.set(r.inviteeId, { userId: r.inviteeId, relation: '邀请下级', relationAt: r.createdAt || r.boundAt || null });
+  for (const mid of teamMemberIds) if (!downlineMap.has(mid)) downlineMap.set(mid, { userId: mid, relation: '团队成员', relationAt: null });
+  const downlines = [];
+  for (const item of Array.from(downlineMap.values())) {
+    const doc = await getUser(item.userId);
+    if (!doc) continue;
+    const b = briefOf(doc);
+    const own = orders.filter(o => o.buyerId === doc.id);
+    const promo = orders.filter(o => o.sharerId === doc.id && o.buyerId !== doc.id);
+    const sum = aggregateOrders(own);
+    const earned = earnedByUser(orders, doc.id);
+    const lastAt = own.concat(promo).reduce((mx, o) => Math.max(mx, Number(o.createdAt) || 0), 0) || null;
+    downlines.push({
+      userId: doc.id, nickname: b.nickname, phone: b.phone, phoneMask: b.phoneMask, role: b.role, roleLabel: b.roleLabel,
+      level: b.level, isLeader: b.isLeader, city: b.city, relation: item.relation, relationAt: item.relationAt,
+      selfOrders: own.length, selfValidOrders: sum.validOrders, selfGmvYuan: sum.gmvYuan, selfNetCYuan: sum.netCYuan,
+      promotionOrders: promo.length, promotionGmvYuan: aggregateOrders(promo).gmvYuan,
+      earnedBeans: earned.totalCents, earnedYuan: earned.totalYuan,
+      buyerBeans: earned.buyerCents, shareBeans: earned.shareCents, leaderBeans: earned.leaderCents, regionalBeans: earned.regionalCents,
+      lastOrderAt: lastAt, createdAt: b.createdAt
+    });
+  }
+  downlines.sort((a, b) => (b.selfOrders + b.promotionOrders) - (a.selfOrders + a.promotionOrders) || (b.lastOrderAt || 0) - (a.lastOrderAt || 0));
+
+  // 团长：团队成员 + 个人/团队佣金
+  let team = null;
+  if (u.isLeader || teams.length) {
+    const members = [];
+    const memberOrderList = [];
+    for (const mid of teamMemberIds) {
+      const doc = await getUser(mid);
+      if (!doc) continue;
+      const b = briefOf(doc);
+      const own = orders.filter(o => o.buyerId === mid);
+      const promo = orders.filter(o => o.sharerId === mid && o.buyerId !== mid);
+      for (const o of own) memberOrderList.push(o);
+      const ownSum = aggregateOrders(own);
+      const earned = earnedByUser(orders, mid);
+      const generated = aggregateOrders(own);
+      members.push({
+        userId: mid, nickname: b.nickname, phone: b.phone, role: b.roleLabel, level: b.level, isLeader: b.isLeader, city: b.city,
+        selfOrders: own.length, selfValidOrders: ownSum.validOrders, selfGmvYuan: ownSum.gmvYuan, selfNetCYuan: ownSum.netCYuan,
+        promotionOrders: promo.length, promotionGmvYuan: aggregateOrders(promo).gmvYuan,
+        earnedBeans: earned.totalCents, earnedYuan: earned.totalYuan,
+        buyerBeans: earned.buyerCents, shareBeans: earned.shareCents,
+        generatedBeans: generated.chainCents, generatedYuan: generated.chainYuan,
+        lastOrderAt: own.concat(promo).reduce((mx, o) => Math.max(mx, Number(o.createdAt) || 0), 0) || null
+      });
+    }
+    members.sort((a, b) => b.earnedBeans - a.earnedBeans || b.selfOrders - a.selfOrders);
+    const teamAgg = aggregateOrders(Array.from(new Map(memberOrderList.map(o => [o.id, o])).values()));
+    team = {
+      teamIds, teamName: (teams[0] && teams[0].name) || (u.nickname ? u.nickname + '的团队' : '我的团队'),
+      memberCount: members.length, members,
+      totals: {
+        ...teamAgg,
+        leaderAwardBeans: personalEarned.leaderCents, leaderAwardYuan: personalEarned.leaderYuan
+      }
+    };
+  }
+
+  // 区域代理：名下城市 + 下游团长 + 区域代理佣金
+  let regional = null;
+  const agentDocs = (await ctx.store.findBy('region_agents', 'userId', u.id).catch(() => [])).filter(a => a.status === 'active' && (!a.expireAt || Number(a.expireAt) > now));
+  const isRegionAgent = u.role === 'region_agent' || agentDocs.length > 0;
+  if (isRegionAgent) {
+    const cities = Array.from(new Set(agentDocs.map(a => a.cityName).filter(Boolean)));
+    const cityKeys = new Set(cities.map(teamReportNormCity).filter(Boolean));
+    const agentIds = new Set(agentDocs.map(a => a.id));
+    const allLeaders = (await ctx.store.query('users', { where: { isLeader: true }, limit: 1000, offset: 0 }).catch(() => ({ items: [] }))).items || [];
+    const downstreamLeaders = [];
+    let regionalOrderIds = new Set();
+    for (const ld of allLeaders) {
+      if (ld.id === u.id) continue;
+      if (ld.roleExpireAt && Number(ld.roleExpireAt) <= now) continue;
+      const ldCityKey = teamReportNormCity(ld.serviceCity || ld.city);
+      const belongs = agentIds.has(ld.regionAgentId) || (ldCityKey && cityKeys.has(ldCityKey));
+      if (!belongs) continue;
+      const lteams = (await ctx.store.findBy('teams', 'leaderId', ld.id).catch(() => [])).filter(t => !t.status || t.status === 'active');
+      const lteamIds = lteams.map(t => t.id);
+      const lmemberIds = new Set();
+      for (const tid of lteamIds) {
+        const ms = await ctx.store.findBy('team_members', 'teamId', tid).catch(() => []);
+        for (const m of ms) if (m.userId && m.userId !== ld.id && (!m.status || m.status === 'active')) lmemberIds.add(m.userId);
+      }
+      const lorders = orders.filter(o => o.leaderId === ld.id || lteamIds.includes(o.teamId) || lmemberIds.has(o.buyerId));
+      for (const o of lorders) regionalOrderIds.add(o.id);
+      const sum = aggregateOrders(lorders);
+      const ldEarned = earnedByUser(lorders, ld.id);
+      const regionalOnLeader = lorders.reduce((s, o) => s + roleSumOf(o, u.id, 'regional_award').cents, 0);
+      const b = briefOf(ld);
+      downstreamLeaders.push({
+        userId: ld.id, nickname: b.nickname, phone: b.phone, city: b.city || cities.join('、'), teamName: (lteams[0] && lteams[0].name) || '',
+        teamIds: lteamIds, memberCount: lmemberIds.size,
+        orders: sum.orders, validOrders: sum.validOrders, gmvYuan: sum.gmvYuan, netCYuan: sum.netCYuan,
+        totalCommissionBeans: sum.chainCents, totalCommissionYuan: sum.chainYuan,
+        leaderBeans: ldEarned.leaderCents, leaderYuan: ldEarned.leaderYuan,
+        regionalBeans: regionalOnLeader, regionalYuan: yuan(regionalOnLeader)
+      });
+    }
+    downstreamLeaders.sort((a, b) => b.totalCommissionBeans - a.totalCommissionBeans);
+    const regionalOrders = orders.filter(o => regionalOrderIds.has(o.id));
+    const regAgg = aggregateOrders(regionalOrders);
+    regional = {
+      cities, agentIds: Array.from(agentIds), leaderCount: downstreamLeaders.length, leaders: downstreamLeaders,
+      totals: {
+        orders: regAgg.orders, validOrders: regAgg.validOrders, gmvYuan: regAgg.gmvYuan, netCYuan: regAgg.netCYuan,
+        teamCommissionYuan: regAgg.chainYuan, teamLeaderAwardYuan: regAgg.leaderYuan,
+        regionalAwardBeans: personalEarned.regionalCents, regionalAwardYuan: personalEarned.regionalYuan
+      }
+    };
+  }
+
+  // 每笔订单明细（本人 + 下级 + 团队/区域相关）
+  const relevantIds = new Set([u.id, ...Array.from(downlineMap.keys()), ...teamMemberIds]);
+  for (const ld of (regional ? regional.leaders : [])) { relevantIds.add(ld.userId); for (const mid of ld.teamIds || []) { /* teamId not user */ } }
+  const orderRows = [];
+  const seenOrders = new Set();
+  for (const o of orders) {
+    const related = relevantIds.has(o.buyerId) || relevantIds.has(o.sharerId) || o.sharerId === u.id || o.leaderId === u.id || (regional && (o.regionalAgentId === u.id || relevantIds.has(o.leaderId)));
+    if (!related || seenOrders.has(o.id)) continue;
+    seenOrders.add(o.id);
+    const buyer = await getUser(o.buyerId);
+    const sharer = await getUser(o.sharerId);
+    const leader = await getUser(o.leaderId);
+    const agent = await getUser(o.regionalAgentId || (o.commissionSnapshot && o.commissionSnapshot.regionalAgentId));
+    const sumAll = orderAllRolesSum(o);
+    orderRows.push({
+      id: o.id, orderNo: o.orderNo || o.id, productTitle: o.productTitle || '', platform: o.platform || '',
+      status: o.status, statusLabel: ORDER_STATUS_LABEL_ADMIN[o.status] || o.status,
+      payYuan: yuan(o.payAmountCents), netCYuan: yuan(o.netCCents), createdAt: o.createdAt,
+      buyerId: o.buyerId || '', buyerNickname: buyer ? buyer.nickname || '' : '', buyerPhone: buyer ? (adminFullPhone(ctx, buyer) || buyer.phoneMask || '') : '',
+      sharerId: o.sharerId || '', sharerNickname: sharer ? sharer.nickname || '' : '',
+      leaderId: o.leaderId || '', leaderNickname: leader ? leader.nickname || '' : '',
+      regionalAgentId: o.regionalAgentId || (o.commissionSnapshot && o.commissionSnapshot.regionalAgentId) || '',
+      regionalAgentNickname: agent ? agent.nickname || '' : '',
+      buyerSelfCents: roleSumOf(o, null, 'buyer_self').cents,
+      shareCents: roleSumOf(o, null, 'share').cents,
+      leaderCents: roleSumOf(o, null, 'leader_award').cents,
+      regionalCents: roleSumOf(o, null, 'regional_award').cents,
+      chainCents: sumAll.cents,
+      buyerSelfYuan: yuan(roleSumOf(o, null, 'buyer_self').cents),
+      shareYuan: yuan(roleSumOf(o, null, 'share').cents),
+      leaderYuan: yuan(roleSumOf(o, null, 'leader_award').cents),
+      regionalYuan: yuan(roleSumOf(o, null, 'regional_award').cents),
+      chainYuan: yuan(sumAll.cents)
+    });
+    if (orderRows.length >= 200) break;
+  }
+  return {
+    generatedAt: now,
+    range: { start, end, startText: new Date(start).toISOString().slice(0, 10), endText: new Date(end).toISOString().slice(0, 10) },
+    user: { ...briefOf(u), isRegionAgent, teamIds },
+    personal: {
+      selfOrders: selfOrders.length, selfValidOrders: aggregateOrders(selfOrders).validOrders,
+      selfGmvYuan: aggregateOrders(selfOrders).gmvYuan, selfNetCYuan: aggregateOrders(selfOrders).netCYuan,
+      promotionOrders: promoOrders.length, promotionGmvYuan: aggregateOrders(promoOrders).gmvYuan,
+      earned: personalEarned
+    },
+    downlines, orders: orderRows, team, regional
+  };
+}
+
+/* ================= 数据分析：多维经营洞察 ================= */
+async function reportInsights(ctx, query = {}) {
+  const days = Math.min(90, Math.max(1, Number(query.days) || 7));
+  const build = async () => {
+    const now = Date.now();
+    const start = startOfDayMs(now - (days - 1) * 86400000);
+    const end = endOfDayMs(now) + 1;
+    const [orderRes, newUsersAgg] = await Promise.all([
+      ctx.store.query('orders', { range: { createdAt: { gte: start, lt: end } }, orderBy: 'createdAt', orderDir: 'desc', limit: 6000, offset: 0 }),
+      ctx.store.aggregate('users', { range: { createdAt: { gte: start, lt: end } } })
+    ]);
+    const orders = orderRes.items || [];
+    const REFUND = ['refunded', 'reversed'];
+    const valid = orders.filter(o => !REFUND.includes(o.status));
+    let gmvCents = 0, netCCents = 0, chainCents = 0;
+    const hourly = Array.from({ length: 24 }, (_, h) => ({ hour: h, orders: 0, gmvCents: 0 }));
+    const statusMap = new Map();
+    const platMap = new Map();
+    const prodMap = new Map();
+    const buyerCount = new Map();
+    const roleTotals = { buyer_self: 0, share: 0, leader_award: 0, regional_award: 0, employee_order: 0, employee_expand: 0 };
+    for (const o of orders) {
+      const st = o.status || 'unknown';
+      statusMap.set(st, (statusMap.get(st) || 0) + 1);
+      const isRefund = REFUND.includes(o.status);
+      if (!isRefund) {
+        const pay = Number(o.payAmountCents) || 0;
+        gmvCents += pay;
+        netCCents += Number(o.netCCents) || 0;
+        const d = new Date(Number(o.createdAt || now) + 8 * 3600000);
+        const h = d.getUTCHours();
+        if (h >= 0 && h < 24) { hourly[h].orders += 1; hourly[h].gmvCents += pay; }
+        const pKey = o.platform || '未标注平台';
+        const pm = platMap.get(pKey) || { key: pKey, orders: 0, gmvCents: 0, netCCents: 0 };
+        pm.orders += 1; pm.gmvCents += pay; pm.netCCents += Number(o.netCCents) || 0; platMap.set(pKey, pm);
+        const prKey = o.productId || o.productTitle || '未知商品';
+        const prm = prodMap.get(prKey) || { key: prKey, title: o.productTitle || prKey, platform: o.platform || '', orders: 0, gmvCents: 0, netCCents: 0 };
+        prm.orders += 1; prm.gmvCents += pay; prm.netCCents += Number(o.netCCents) || 0; prodMap.set(prKey, prm);
+        if (o.buyerId) buyerCount.set(o.buyerId, (buyerCount.get(o.buyerId) || 0) + 1);
+      }
+      chainCents += Number((o.commissionSnapshot && o.commissionSnapshot.chainTotalCents) || o.chainTotalCents || 0);
+      for (const r of ((o.commissionSnapshot && o.commissionSnapshot.roles) || [])) {
+        if (roleTotals[r.type] !== undefined) roleTotals[r.type] += Number(r.beans || 0) || 0;
+      }
+    }
+    const refundCount = orders.filter(o => REFUND.includes(o.status)).length;
+    const creditedCount = orders.filter(o => o.status === 'credited').length;
+    const uniqueBuyers = buyerCount.size;
+    const repeatBuyers = Array.from(buyerCount.values()).filter(n => n >= 2).length;
+    const platforms = Array.from(platMap.values()).map(p => ({ ...p, gmvYuan: yuan(p.gmvCents), netCYuan: yuan(p.netCCents) })).sort((a, b) => b.gmvCents - a.gmvCents);
+    const topProducts = Array.from(prodMap.values()).map(p => ({ ...p, gmvYuan: yuan(p.gmvCents), netCYuan: yuan(p.netCCents) })).sort((a, b) => b.gmvCents - a.gmvCents).slice(0, 10);
+    const commissionRoles = Object.keys(roleTotals).map(k => ({ key: k, label: REPORT_ROLE_LABEL[k] || k, beans: roleTotals[k], yuan: yuan(roleTotals[k]) }));
+    return {
+      days, generatedAt: now,
+      summary: {
+        orders: orders.length, validOrders: valid.length, refundedOrders: refundCount, creditedOrders: creditedCount,
+        gmvYuan: yuan(gmvCents), netCYuan: yuan(netCCents), chainYuan: yuan(chainCents),
+        avgOrderValueYuan: valid.length ? yuan(Math.round(gmvCents / valid.length)) : '0.00',
+        avgNetCYuan: valid.length ? yuan(Math.round(netCCents / valid.length)) : '0.00',
+        commissionRateBps: gmvCents > 0 ? Math.round(chainCents / gmvCents * 10000) : 0,
+        refundRateBps: orders.length ? Math.round(refundCount / orders.length * 10000) : 0,
+        creditedRateBps: orders.length ? Math.round(creditedCount / orders.length * 10000) : 0,
+        uniqueBuyers, repeatBuyers,
+        repeatRateBps: uniqueBuyers ? Math.round(repeatBuyers / uniqueBuyers * 10000) : 0,
+        ordersPerBuyer: uniqueBuyers ? Number((valid.length / uniqueBuyers).toFixed(2)) : 0,
+        newUsers: newUsersAgg.count || 0
+      },
+      hourly: hourly.map(h => ({ hour: h.hour, orders: h.orders, gmvYuan: yuan(h.gmvCents) })),
+      statusDist: Array.from(statusMap.entries()).map(([status, count]) => ({ status, label: ORDER_STATUS_LABEL_ADMIN[status] || status, count })).sort((a, b) => b.count - a.count),
+      platforms, topProducts, commissionRoles
+    };
+  };
+  if (ctx.cache) return ctx.cache.getOrSet(`admin:report:insights:${days}`, 30000, build);
+  return build();
+}
+
 module.exports = {
   getSearchConfig, updateSearchConfig, DEFAULT_SEARCH_CONFIG,
   channelView, listChannels, createChannelDef, saveChannel, testChannelEndpoint, listChannelTests,
   listSlots, upsertSlot, deleteSlot, listSupply, updateSupply, listSyncTasks, triggerSync,
-  adminListUsers, adminUserDetail, adminSetUserRisk,
+  adminListUsers, adminUserDetail, adminSetUserRisk, adminUserCityMap, adminUserTeamReport, reportInsights,
   createTicket, listUserTickets, getTicket, replyTicket, adminListTickets,
   updateRiskRules, listRiskEvents, handleRiskEvent,
   listDeadLetters, retryDeadLetter, resolveDeadLetter, listAlerts, resolveAlert,

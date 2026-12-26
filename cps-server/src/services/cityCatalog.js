@@ -40,6 +40,10 @@ const MEITUAN_WAIMAI_KEYWORDS = uniqKeywords([
   '串串', '关东煮', '烤串', '炸串', '麻辣香锅', '冰淇淋', '酸奶', '水果捞', '生鲜', '百货', '母婴', '宠物', '烘焙', '茶饮',
   '果汁', '素食', '清真', '米粉', '肠粉', '煎饼', '自助餐', '海鲜'
 ]);
+// 闪购超市（美团到店零售门店搜索）：以超市便利、生鲜、零食日用为主，药品只作为补充
+const MEITUAN_INSTANT_KEYWORDS = uniqKeywords([
+  '纸巾', '超市', '便利店', '日用百货', '牛奶', '酒水', '水果', '零食', '生鲜'
+]);
 const MEITUAN_FOOD_KEYWORDS = uniqKeywords([
   '美食', '火锅', '烧烤', '自助餐', '川菜', '日料', '小吃', '烤肉', '海鲜', '早餐', '快餐', '奶茶', '咖啡', '甜品', '蛋糕',
   '面包', '面馆', '米线', '麻辣烫', '冒菜', '串串', '烤鱼', '酸菜鱼', '小龙虾', '东北菜', '粤菜', '湘菜', '西餐', '韩餐',
@@ -117,7 +121,7 @@ const CITY_LIST_FEEDS = [
   { name: '外卖-今日必推', platform: 1, listTopiId: '2', maxPages: 3, pageSize: 50 },
   { name: '酒店-同城热销', platform: 2, bizLine: 3, listTopiId: '3', maxPages: 6, pageSize: 50 },
   { name: '门票-同城热销', platform: 2, bizLine: 4, listTopiId: '3', maxPages: 4, pageSize: 50 },
-  { name: '闪购医药-同城热销', platform: 1, bizLine: 5, listTopiId: '3', maxPages: 3, pageSize: 50 }
+  { name: '闪购医药-同城热销', platform: 1, bizLine: 5, listTopiId: '3', maxPages: 1, pageSize: 50 }
 ];
 
 const CITY_FEEDS = [
@@ -126,6 +130,7 @@ const CITY_FEEDS = [
   ...searchFeeds(MEITUAN_LEISURE_KEYWORDS, '到综搜索', 2, 2),
   ...searchFeeds(MEITUAN_HOTEL_KEYWORDS, '酒店搜索', 2, 3, 3),
   ...searchFeeds(MEITUAN_TICKET_KEYWORDS, '门票搜索', 2, 4, 3),
+  ...searchFeeds(MEITUAN_INSTANT_KEYWORDS, '闪购超市搜索', 2, undefined, 2, SEARCH_PAGE_SIZE, { allowedScenes: ['instant'] }),
   ...searchFeeds(MEITUAN_WAIMAI_KEYWORDS, '外卖搜索', 1),
   ...searchFeeds(MEITUAN_BRAND_KEYWORDS, '到店品牌', 2, undefined, 2),
   ...searchFeeds(MEITUAN_WAIMAI_BRAND_KEYWORDS, '外卖品牌', 1, undefined, 1),
@@ -136,14 +141,42 @@ const CITY_FEEDS = [
 ];
 
 /** 全城后台预热用的中等深度供给：所有城市都能拿到热门品类多页数据 */
-const WARM_TOP_KEYWORDS = ['美食', '火锅', '烧烤', '川菜', '小吃', '烤肉', '快餐', '奶茶', '咖啡', '甜品', '面馆', '休闲娱乐', '丽人', '足疗', '美发', '电影', '健身', 'KTV', '酒店', '民宿', '门票', '乐园', '超市', '水果', '药品', '鲜花'];
+const WARM_TOP_KEYWORDS = [
+  '美食', '火锅', '烧烤', '川菜', '小吃', '烤肉', '快餐', '奶茶', '咖啡', '甜品', '蛋糕', '面馆', '米线', '麻辣烫', '日料', '自助餐', '海鲜', '夜宵',
+  '休闲娱乐', '丽人', '足疗', '美发', '电影', '健身', 'KTV', '按摩', '美甲', '洗浴', '亲子', '儿童乐园',
+  '酒店', '民宿', '客栈', '门票', '乐园', '景区', '博物馆', '温泉', '水上乐园',
+  '超市', '便利店', '水果', '生鲜', '零食', '牛奶', '日用百货', '酒水', '药品', '鲜花'
+];
 const CITY_WARM_FEEDS = [
   ...CITY_LIST_FEEDS.map(f => ({ ...f, maxPages: Math.min(f.maxPages || 2, 2), pageSize: 50 })),
   ...searchFeeds(WARM_TOP_KEYWORDS, '预热到店', 2, undefined, 2),
   ...searchFeeds(['奶茶', '快餐', '炸鸡', '汉堡', '麻辣烫', '烧烤', '咖啡', '甜品', '水果', '超市'], '预热外卖', 1, undefined, 2),
-  ...searchFeeds(['酒店', '民宿', '客栈', '度假酒店', '钟点房', '亲子酒店'], '预热酒店', 2, 3, 2),
-  ...searchFeeds(['门票', '乐园', '景区', '博物馆', '温泉', '水上乐园', '动物园', '植物园'], '预热门票', 2, 4, 2)
+  ...searchFeeds(['纸巾', '超市', '便利店', '日用百货', '牛奶', '水果', '零食', '生鲜', '酒水', '蛋糕', '美妆', '母婴'], '预热闪购', 2, undefined, 1, SEARCH_PAGE_SIZE, { allowedScenes: ['instant'] }),
+  ...searchFeeds(['酒店', '民宿', '客栈', '度假酒店', '钟点房', '亲子酒店', '电竞酒店'], '预热酒店', 2, 3, 2),
+  ...searchFeeds(['门票', '乐园', '景区', '博物馆', '温泉', '水上乐园', '动物园', '植物园', '海洋馆', '演出'], '预热门票', 2, 4, 2)
 ];
+
+/**
+ * 按需快同步（用户切换城市/首次定位时触发）：只跑同城榜单 + 各品类高频词首页，
+ * 约 49 个请求即可覆盖外卖/团购/酒店/门票/闪购第一批当地供给；完整关键词池由后台预热慢慢补齐。
+ */
+const CITY_FAST_FEEDS = [
+  { name: '到店-同城热销', platform: 2, listTopiId: '3', maxPages: 2, pageSize: 50 },
+  { name: '到餐-同城热销', platform: 2, bizLine: 1, listTopiId: '3', maxPages: 2, pageSize: 50 },
+  { name: '到综-同城热销', platform: 2, bizLine: 2, listTopiId: '3', maxPages: 2, pageSize: 50 },
+  { name: '外卖-精选', platform: 1, listTopiId: '1', maxPages: 2, pageSize: 50 },
+  { name: '酒店-同城热销', platform: 2, bizLine: 3, listTopiId: '3', maxPages: 2, pageSize: 50 },
+  { name: '门票-同城热销', platform: 2, bizLine: 4, listTopiId: '3', maxPages: 2, pageSize: 50 },
+  { name: '闪购医药-同城热销', platform: 1, bizLine: 5, listTopiId: '3', maxPages: 1, pageSize: 50 },
+  ...searchFeeds(['美食', '火锅', '烧烤', '奶茶', '咖啡', '快餐', '川菜', '小吃', '自助餐', '日料'], '快速到餐', 2, 1, 1, 30),
+  ...searchFeeds(['休闲娱乐', '足疗', '美发', '电影', '健身', 'KTV', '按摩', '亲子'], '快速到综', 2, 2, 1, 30),
+  ...searchFeeds(['奶茶', '快餐', '炸鸡', '汉堡', '麻辣烫', '烧烤', '咖啡', '甜品'], '快速外卖', 1, undefined, 1, 30),
+  ...searchFeeds(['酒店', '民宿', '客栈', '钟点房', '酒店公寓'], '快速酒店', 2, 3, 1, 30),
+  ...searchFeeds(['门票', '乐园', '景区', '博物馆', '温泉'], '快速门票', 2, 4, 1, 30),
+  ...searchFeeds(['超市', '便利店', '水果', '生鲜', '零食', '日用百货'], '快速闪购', 2, undefined, 1, 30, { allowedScenes: ['instant'] })
+];
+const FAST_VERSION = 1;
+const FAST_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** 深度同步（重点城市/管理端触发）：与同城全量供给一致 */
 const CITY_DEEP_FEEDS = CITY_FEEDS;
@@ -154,7 +187,7 @@ const SCENE_FEED_PREFIXES = {
   waimai: ['外卖-', '预热外卖-'],
   hotel: ['酒店-', '预热酒店-'],
   ticket: ['门票-', '预热门票-'],
-  instant: ['闪购']
+  instant: ['闪购', '预热闪购']
 };
 /** 按缺失场景构造轻量补拉 feed（复用预热供给，控制单次补拉请求量） */
 function buildSupplementFeeds(scenes) {
@@ -274,11 +307,16 @@ async function syncCityCatalog(ctx, city, opts = {}) {
   const usingDefaultFeeds = !(Array.isArray(opts.feeds) && opts.feeds.length)
     || opts.feeds === CITY_FEEDS || opts.feeds === CITY_DEEP_FEEDS;
   const feeds = (Array.isArray(opts.feeds) && opts.feeds.length) ? opts.feeds : CITY_FEEDS;
+  const usingFastFeeds = opts.fast === true || feeds === CITY_FAST_FEEDS;
   const queue = feeds.slice();
   const errors = [];
   const pendingMap = new Map();
-  // 全量同步落库节流（毫秒）：避免持续写满云盘 IO 导致用户搜索变慢；可通过 opts.writePauseMs 覆盖
-  const writePauseMs = opts.writePauseMs !== undefined ? Math.max(0, Number(opts.writePauseMs) || 0) : 800;
+  // 全量同步落库节流（毫秒）：避免持续写满云盘 IO 导致用户搜索变慢；按需快同步批量小、优先让首屏尽快有当地商品
+  const writePauseMs = opts.writePauseMs !== undefined ? Math.max(0, Number(opts.writePauseMs) || 0) : (usingFastFeeds ? 0 : 800);
+  // 分批早写：不再等整城同步结束才落库，用户换城市时当地商品可以边同步边展示
+  const flushThreshold = usingFastFeeds ? 140 : 800;
+  const flushEveryMs = usingFastFeeds ? 500 : 1500;
+  let lastFlushAt = Date.now();
   let okFeeds = 0;
   let fetched = 0;
   let upserted = 0;
@@ -313,6 +351,7 @@ async function syncCityCatalog(ctx, city, opts = {}) {
           const res = await channelSync.syncChannelProducts(ctx, channel, {
             platform: feed.platform,
             bizLine: feed.bizLine,
+            scene: feed.scene,
             listTopiId: feed.listTopiId,
             searchText: feed.searchText,
             sortField: feed.sortField,
@@ -321,6 +360,7 @@ async function syncCityCatalog(ctx, city, opts = {}) {
             businessAreaId: feed.businessAreaId,
             maxPages: feed.maxPages || 1,
             pageSize: feed.pageSize || 20,
+            allowedScenes: feed.allowedScenes,
             city: city.name,
             cityId: city.cityId,
             latitude,
@@ -337,7 +377,10 @@ async function syncCityCatalog(ctx, city, opts = {}) {
           for (const item of (res.pendingWrites || [])) pendingMap.set(item.id, item);
           for (const ext of (res.unavailableIds || [])) unavailableIds.add(String(ext));
           lastErr = null;
-          if (pendingMap.size >= 2000) await flushPending();
+          if (pendingMap.size >= flushThreshold || (pendingMap.size > 0 && Date.now() - lastFlushAt >= flushEveryMs)) {
+            await flushPending();
+            lastFlushAt = Date.now();
+          }
           break;
         } catch (e) {
           lastErr = e;
@@ -405,16 +448,23 @@ async function syncCityCatalog(ctx, city, opts = {}) {
     count, fetched, upserted, okFeeds, feeds: feeds.length,
     // 只有使用完整同城供给同步成功后才标记为当前目录版本，轻量预热 / 单品类补同步不覆盖
     richVersion: (usingDefaultFeeds && complete) ? CATALOG_VERSION : ((prev && prev.richVersion) || 0),
+    // 按需快同步成功标记：6 小时内直接复用该城已落库的当地商品，不再反复触发整城同步
+    fastVersion: (usingFastFeeds && complete) ? FAST_VERSION : ((prev && prev.fastVersion) || 0),
+    fastSyncedAt: (usingFastFeeds && complete) ? now : ((prev && prev.fastSyncedAt) || 0),
     errors: errors.slice(0, 5),
-    syncedAt: okFeeds > 0 ? now : (prev && prev.syncedAt) || 0,
-    failedAt: complete ? 0 : now,
+    // 轻量补同步不覆盖原有完整同步时间，避免把同城完整目录刷新 TTL 往后推
+    syncedAt: (opts.preserveSyncedAt && prev && prev.syncedAt) ? prev.syncedAt : (okFeeds > 0 ? now : (prev && prev.syncedAt) || 0),
+    failedAt: opts.preserveSyncedAt ? ((prev && prev.failedAt) || 0) : (complete ? 0 : now),
     updatedAt: now
   };
   try {
     if (prev) await ctx.store.update('city_catalogs', city.name, record, { expectedVersion: prev._v });
     else await ctx.store.insert('city_catalogs', city.name, { id: city.name, ...record, createdAt: now });
   } catch (e) { /* 记录失败不影响已同步商品 */ }
-  // 目录缓存按短 TTL + SWR 自动刷新，这里不再清空整个 catalog: 前缀，避免同步期间所有缓存同时失效
+  // 只失效当前城市目录，避免全局缓存同时过期（轻量闪购补同步不必清全局缓存）
+  if (!opts.skipClearCache) {
+    try { require('./catalog').clearCatalogCaches(ctx, city.name); } catch (e) { /* 缓存失效失败不影响目录同步结果 */ }
+  }
   return { city: city.name, cityId: city.cityId, ok: okFeeds > 0, count, fetched, upserted, offlineInvalid, okFeeds, errors };
 }
 
@@ -432,18 +482,106 @@ async function ensureCitySynced(ctx, cityInput, opts = {}) {
     if (richOk && rec.syncedAt && Date.now() - rec.syncedAt < ttl) {
       return { city: city.name, found: true, synced: false, cached: true, count: Number(rec.count) || 0 };
     }
+    if (opts.fast && rec && Number(rec.fastVersion) >= FAST_VERSION && rec.fastSyncedAt
+      && Date.now() - rec.fastSyncedAt < FAST_TTL_MS && Number(rec.count) > 0) {
+      return { city: city.name, found: true, synced: false, cached: true, fast: true, count: Number(rec.count) || 0 };
+    }
     if (rec && rec.failedAt && Date.now() - rec.failedAt < RETRY_COOLDOWN_MS) {
       return { city: city.name, found: true, synced: false, cooling: true, count: Number(rec.count) || 0 };
     }
   }
   if (inflight.has(city.name)) return inflight.get(city.name);
+  // 跨 worker 互斥：同一城市短时间只允许一个进程跑同步，避免多 worker 重复请求上游、重复写库
+  let sharedCache = null;
+  let lockKey = '';
+  if (!opts.skipLock) {
+    try {
+      const { getSharedCache } = require('../cacheRedis');
+      sharedCache = getSharedCache(ctx && ctx.config && ctx.config.redisUrl);
+      if (sharedCache) {
+        lockKey = `cps:citysync:lock:${city.name}`;
+        const lockState = await sharedCache.setNx(lockKey, String(process.pid || 1), 300).catch(() => 'unavailable');
+        if (lockState === 'busy') {
+          return { city: city.name, found: true, synced: false, syncing: true, count: Number(rec && rec.count) || 0 };
+        }
+        if (lockState !== 'ok') lockKey = '';
+      }
+    } catch (e) { sharedCache = null; lockKey = ''; }
+  }
+  const callOpts = Object.assign({}, opts);
+  if (!Array.isArray(callOpts.feeds) || !callOpts.feeds.length) {
+    if (callOpts.fast) callOpts.feeds = CITY_FAST_FEEDS;
+  }
   const p = (async () => {
     await acquireCity();
-    try { return await syncCityCatalog(ctx, city, opts); }
-    finally { releaseCity(); }
+    try { return await syncCityCatalog(ctx, city, callOpts); }
+    finally {
+      releaseCity();
+      if (lockKey && sharedCache) sharedCache.del(lockKey).catch(() => {});
+    }
   })().catch(e => ({ city: city.name, cityId: city.cityId, ok: false, count: 0, error: e && e.message ? e.message : String(e) }))
     .finally(() => { inflight.delete(city.name); });
   inflight.set(city.name, p);
+  return p;
+}
+
+function isCitySyncing(cityInput) {
+  const city = findCity(cityInput);
+  const key = city ? city.name : normalizeCityInput(cityInput);
+  return !!(key && inflight.has(key));
+}
+
+/** 等首批当地商品落库（按需快同步边写边展示）：有数据立即返回，避免首屏一直等整城同步完成 */
+async function waitForFirstCityProducts(ctx, cityInput, waitMs = 2200) {
+  const city = findCity(cityInput);
+  if (!city) return false;
+  const deadline = Date.now() + Math.max(0, Number(waitMs) || 0);
+  while (Date.now() < deadline) {
+    try {
+      const q = await ctx.store.query('products', {
+        where: { status: 'active', city: city.name, catalogScope: 'city' },
+        limit: 1, offset: 0, skipCount: true,
+        forceIndex: 'idx_products_status_city_sort'
+      });
+      if (q && Array.isArray(q.items) && q.items.length) return true;
+    } catch (e) { /* 查询失败继续等 */ }
+    await delay(180);
+  }
+  return false;
+}
+
+/**
+ * 闪购超市同城轻量补同步：已有同城目录的城市（老目录可能只有闪购医药）后台补拉超市便利/生鲜/零食日用，
+ * 每个城市 12 小时内最多执行一次，避免整城全量重跑；不影响同城完整目录的刷新时间。
+ */
+const INSTANT_MARKET_TTL_MS = 12 * 60 * 60 * 1000;
+const instantMarketMarker = new Map();
+const instantMarketInflight = new Map();
+function ensureInstantMarket(ctx, cityInput) {
+  const city = findCity(cityInput);
+  if (!city) return Promise.resolve({ city: normalizeCityInput(cityInput), found: false, synced: false });
+  if (ctx && ctx.config && ctx.config.liveChannelCalls === false) return Promise.resolve({ city: city.name, found: true, synced: false, reason: 'live_disabled' });
+  const last = Number(instantMarketMarker.get(city.name)) || 0;
+  if (Date.now() - last < INSTANT_MARKET_TTL_MS) return Promise.resolve({ city: city.name, synced: false, cached: true });
+  if (instantMarketInflight.has(city.name)) return instantMarketInflight.get(city.name);
+  const feeds = CITY_WARM_FEEDS.filter(f => String(f.name || '').startsWith('闪购') || String(f.name || '').startsWith('预热闪购'));
+  const p = (async () => {
+    try {
+      const rec = await ctx.store.get('city_catalogs', city.name).catch(() => null);
+      if (!rec || (Number(rec.richVersion) || 0) < CATALOG_VERSION) return { city: city.name, synced: false, reason: 'no_catalog' };
+      instantMarketMarker.set(city.name, Date.now());
+      await acquireCity();
+      try {
+        return await syncCityCatalog(ctx, city, {
+          feeds, writePauseMs: 300, timeoutMs: 9000, skipClearCache: true, preserveSyncedAt: true
+        });
+      } finally { releaseCity(); }
+    } catch (e) {
+      instantMarketMarker.delete(city.name);
+      return { city: city.name, synced: false, error: e && e.message ? e.message : String(e) };
+    }
+  })().finally(() => { instantMarketInflight.delete(city.name); });
+  instantMarketInflight.set(city.name, p);
   return p;
 }
 
@@ -451,6 +589,7 @@ async function ensureCitySynced(ctx, cityInput, opts = {}) {
 const LIVE_SEARCH_TTL_MS = 20 * 60 * 1000;
 const LIVE_SEARCH_CONCURRENCY = 2;
 const liveSearchCache = new Map();
+const liveSearchItems = new Map();
 const liveSearchInflight = new Map();
 let runningSearches = 0;
 const searchWaiters = [];
@@ -483,7 +622,8 @@ async function searchCityLive(ctx, cityInput, keyword, opts = {}) {
   const now = Date.now();
   const hit = liveSearchCache.get(cacheKey);
   if (hit && now - hit.at < LIVE_SEARCH_TTL_MS && !opts.force) {
-    return { searched: false, cached: true, ok: hit.ok, count: hit.count };
+    const cachedItems = liveSearchItems.get(cacheKey);
+    return { searched: false, cached: true, ok: hit.ok, count: hit.count, items: (cachedItems && cachedItems.items) || [] };
   }
   if (liveSearchInflight.has(cacheKey)) return liveSearchInflight.get(cacheKey);
   const task = (async () => {
@@ -502,11 +642,18 @@ async function searchCityLive(ctx, cityInput, keyword, opts = {}) {
         longitude: Math.round(lng * 1000000),
         idPrefix: cityIdPrefix(city.name),
         deferWrites: true,
+        fetchImpl: opts.fetchImpl || ctx.fetchImpl,
+        endpoint: opts.endpoint,
         timeoutMs: 9000
       };
       let feeds = [];
-      if (scene === 'waimai' || scene === 'instant') {
+      if (scene === 'waimai') {
         feeds = [{ platform: 1, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
+      } else if (scene === 'instant') {
+        feeds = [
+          { platform: 2, searchText: kw, sortField: 6, maxPages: 3, pageSize: SEARCH_PAGE_SIZE, allowedScenes: ['instant'] },
+          { platform: 1, bizLine: 5, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE, allowedScenes: ['instant'] }
+        ];
       } else if (scene === 'hotel') {
         feeds = [{ platform: 2, bizLine: 3, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
       } else if (scene === 'ticket') {
@@ -557,11 +704,17 @@ async function searchCityLive(ctx, cityInput, keyword, opts = {}) {
         /* 目录缓存按短 TTL + SWR 自动刷新，实时检索落库后不再清空 catalog: 前缀 */
       }
       if (ok > 0) {
-        if (liveSearchCache.size > 300) liveSearchCache.clear();
-        liveSearchCache.set(cacheKey, { at: Date.now(), ok: true, count: upserted });
-        return { searched: true, ok: true, city: city.name, keyword: kw, count: pending.size, upserted, fetched, errors: errors.slice(0, 3) };
+        if (liveSearchCache.size > 300) { liveSearchCache.clear(); liveSearchItems.clear(); }
+        const at = Date.now();
+        liveSearchCache.set(cacheKey, { at, ok: true, count: upserted });
+        const items = Array.from(pending.values()).map(w => ({
+          id: w.id, ...w.common, status: 'active', emoji: '🛍️', createdAt: (w.common && w.common.createdAt) || at
+        }));
+        if (liveSearchItems.size > 50) liveSearchItems.clear();
+        liveSearchItems.set(cacheKey, { at, items });
+        return { searched: true, ok: true, city: city.name, keyword: kw, count: pending.size, upserted, fetched, errors: errors.slice(0, 3), items };
       }
-      return { searched: true, ok: false, city: city.name, keyword: kw, count: 0, errors: errors.slice(0, 3) };
+      return { searched: true, ok: false, city: city.name, keyword: kw, count: 0, errors: errors.slice(0, 3), items: [] };
     } finally {
       releaseSearch();
     }
@@ -705,8 +858,10 @@ async function prewarmSearchIndex(ctx, opts = {}) {
 }
 
 module.exports = {
-  CITY_FEEDS, CITY_WARM_FEEDS, CITY_DEEP_FEEDS, MAX_DISTANCE_BY_SCENE, SYNC_TTL_MS, CATALOG_VERSION,
+  CITY_FEEDS, CITY_WARM_FEEDS, CITY_FAST_FEEDS, CITY_DEEP_FEEDS, MAX_DISTANCE_BY_SCENE, SYNC_TTL_MS, CATALOG_VERSION,
+  FAST_VERSION, FAST_TTL_MS,
   normalizeCityInput, findCity, isSupportedCity, nearbyCities, buildSupplementFeeds, cityIdPrefix,
-  syncCityCatalog, ensureCitySynced, searchCityLive,
+  syncCityCatalog, ensureCitySynced, ensureInstantMarket, searchCityLive,
+  isCitySyncing, waitForFirstCityProducts,
   warmupStatus, startWarmup, stopWarmup, prewarmSearchIndex
 };

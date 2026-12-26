@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>算利聚合 CPS · 运营中台 V2.0</title>
-<link rel="stylesheet" href="styles.css?v=20261223d">
+<title>算利聚合 · 运营中台</title>
+<link rel="stylesheet" href="styles.css?v=20261225d">
+<link rel="stylesheet" href="admin-redesign.css?v=20261225d">
 <script>
 try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.classList.add('no-auth'); } catch (e) { document.documentElement.classList.add('no-auth'); }
 </script>
@@ -14,10 +15,11 @@ try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.clas
   <aside class="side">
     <div class="brand">
       <div class="brand-mark">算</div>
-      <div><b>算利聚合 · 运营中台</b><small>CPS ADMIN CONSOLE V2.0</small></div>
+      <div><b>算利聚合 · 运营中台</b><small>CPS ADMIN CONSOLE</small></div>
     </div>
+    <div class="side-search"><span class="si">⌕</span><input id="sideSearchInput" placeholder="筛选功能菜单…" autocomplete="off"></div>
     <nav class="side-nav" id="sideNav"></nav>
-    <div class="side-foot">运营 · 增长 · 资金 · 风控 一体化中台<br>真实接口数据 · 敏感字段已脱敏<br>仅限内部授权人员使用</div>
+    <div class="side-foot">真实接口数据 · 敏感字段已脱敏<br>仅限内部授权人员使用</div>
   </aside>
   <div class="main">
     <header class="topbar">
@@ -25,14 +27,14 @@ try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.clas
       <div class="right">
         <div class="gsearch">
           <span class="si">⌕</span>
-          <input id="gsearchInput" placeholder="搜索页面 / 订单号 / UID（按 / 聚焦）" autocomplete="off">
+          <input id="gsearchInput" placeholder="搜索功能页面 / 输入 UID 或订单号（按 / 聚焦）" autocomplete="off">
           <div class="gres" id="gsearchRes"></div>
         </div>
-        <span class="chip warn" id="todoChip" title="点击进入待办">待办 0 笔</span>
-        <span class="chip danger app-chip" id="appChip" style="display:none" title="有新的团长 / 区域代理申请待处理，点击查看" onclick="go('role-applications','m13')">角色申请 <b id="appBadge">0</b></span>
+        <button class="top-icon-btn" id="topRefreshBtn" onclick="adminTopRefresh()" title="刷新当前页面数据">↻ 刷新</button>
+        <span class="chip warn" id="todoChip" title="点击进入待处理事项">待办加载中…</span>
+        <span class="chip danger app-chip" id="appChip" style="display:none" title="有新的团长 / 区域代理申请待处理，点击查看" onclick="go('role-applications')">角色申请 <b id="appBadge">0</b></span>
         <span class="role-chip" id="userRoleChip">运营中台</span>
-        <button class="logout-btn" onclick="go('acc-me','m15')" title="修改当前账号密码">修改密码</button>
-        <div class="user-pill"><span class="avatar" id="userAvatar">·</span> <span id="userName">未登录</span></div>
+        <div class="user-pill" onclick="go('acc-me')" title="账号与密码设置"><span class="avatar" id="userAvatar">·</span> <span id="userName">未登录</span></div>
         <button class="logout-btn" id="logoutBtn" onclick="openLogoutConfirm()">退出</button>
       </div>
     </header>
@@ -94,20 +96,24 @@ try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.clas
   <div class="drawer-b" id="drawerBody"></div>
   <div class="drawer-f" id="drawerFoot"></div>
 </aside>
-<script src="admin-api.js?v=20261223d"></script>
-<script src="app-core.js?v=20261223d"></script>
-<script src="app-pages-a.js?v=20261223d"></script>
-<script src="app-pages-b.js?v=20261223d"></script>
-<script src="app-pages-c.js?v=20261223d"></script>
-<script src="app-pages-d.js?v=20261223d"></script>
-<script src="admin-live.js?v=20261223d"></script>
-<script src="viz.js?v=20261223d"></script>
-<script src="admin-ext-core.js?v=20261223d"></script>
-<script src="admin-ext-roles.js?v=20261223d"></script>
-<script src="admin-ext-emp.js?v=20261223d"></script>
-<script src="admin-ext-accounts.js?v=20261223d"></script>
-<script src="admin-ext-dash.js?v=20261223d"></script>
-<script src="admin-ext-analytics.js?v=20261223d"></script>
-<script src="admin-ext-users.js?v=20261223d"></script>
+<script src="admin-api.js?v=20261226d"></script>
+<script src="app-core.js?v=20261226d"></script>
+<script src="app-pages-a.js?v=20261225d"></script>
+<script src="app-pages-b.js?v=20261225d"></script>
+<script src="app-pages-c.js?v=20261225d"></script>
+<script src="app-pages-d.js?v=20261225d"></script>
+<script src="admin-live.js?v=20261226d"></script>
+<script src="viz.js?v=20261225d"></script>
+<script src="admin-ext-core.js?v=20261226d"></script>
+<script src="admin-ext-roles.js?v=20261225d"></script>
+<script src="admin-ext-emp.js?v=20261225d"></script>
+<script src="admin-ext-accounts.js?v=20261225d"></script>
+<script src="admin-ext-dash.js?v=20261225d"></script>
+<script src="admin-ext-analytics.js?v=20261225d"></script>
+<script src="admin-ext-users.js?v=20261225d"></script>
+<script src="map-china.js?v=20261225d"></script>
+<script src="admin-ext-map.js?v=20261225d"></script>
+<script src="admin-ext-activities.js?v=20261225d"></script>
+<script src="admin-redesign.js?v=20261226d"></script>
 </body>
 </html>

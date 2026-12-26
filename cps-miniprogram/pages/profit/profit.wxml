@@ -19,7 +19,7 @@
       <view class="ps-tags">
         <text class="badge {{config.autoPayoutReady ? 'green' : 'orange'}}">自动打款{{config.autoPayoutReady ? '已就绪' : '未开启'}}</text>
         <text class="badge {{config.profitSharingReady ? 'green' : ''}}">微信分账接口{{config.profitSharingReady ? '已配置' : '待配置'}}</text>
-        <text class="badge" wx:if="{{config.receiversCount}}">分账接收方 {{config.receiversCount}} 个</text>
+        <text class="badge {{config.receiverBound ? 'green' : 'orange'}}">{{config.receiverBound ? '微信账户已绑定' : '提现前需绑定微信账户'}}</text>
       </view>
       <view class="ps-note">{{config.note}}</view>
       <view class="ps-actions">

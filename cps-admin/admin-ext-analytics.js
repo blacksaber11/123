@@ -7,6 +7,18 @@
   const yn = n => '¥' + (Number(n) || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const dt = ts => (window.fmtTime ? fmtTime(ts) : (ts ? new Date(Number(ts)).toLocaleString() : '—'));
   const RA = { days: 7, loading: false };
+  const IA = { data: null, days: 7, loading: false, error: '' };
+  function ensureInsights(days) {
+    if (IA.loading) return;
+    if (IA.data && IA.days === days) return;
+    IA.loading = true; IA.days = days; IA.error = '';
+    AdminAPI.reportsInsights(days).then(v => {
+      IA.data = v; IA.loading = false;
+      if (typeof activePage !== 'undefined' && activePage === 'rp-overview') renderPage();
+    }).catch(e => {
+      IA.loading = false; IA.error = (e && e.message) || '加载失败';
+    });
+  }
 
   function loading(title) { return H.head(title, '正在读取数据…') + `<div class="dash-kpis">${Array.from({ length: 4 }).map(() => '<div class="dkpi"><div class="dkpi-top"><span class="dkpi-ico">·</span><span>加载中</span></div><div class="dkpi-val">—</div><div class="dkpi-foot">请稍候…</div></div>').join('')}</div>`; }
   function dkpi(label, value, unit, sub, icon, tone, spark, color) {
@@ -17,6 +29,7 @@
     const n = Number(days) || 7;
     if (RA.loading) return;
     RA.loading = true;
+    IA.data = null;
     AdminAPI.reportsOverview(n).then(v => {
       if (window.AdminLive) AdminLive.data.reportOverview = v;
       RA.days = n; RA.loading = false;
@@ -74,7 +87,64 @@
         `<span class="strong">${total} 豆</span>`
       ]);
     });
-    return H.head('经营数据看板', `近 ${ov.days || 7} 天经营趋势 · 渠道结构与利润 · 推客收益排行`, [
+    const ovDays = Number(ov.days || 7);
+    ensureInsights(ovDays);
+    // ===== 多维经营洞察（更有参考意义的分析维度） =====
+    let insightHtml = '';
+    if (IA.data && IA.data.days === ovDays) {
+      const ins = IA.data;
+      const s = ins.summary || {};
+      const pctStr = bps => ((Number(bps) || 0) / 100).toFixed(2) + '%';
+      const hourLabels = (ins.hourly || []).map(h => String(h.hour) + '时');
+      const hourVals = (ins.hourly || []).map(h => Number(h.orders) || 0);
+      const peakHour = (ins.hourly || []).slice().sort((a, b) => (Number(b.orders) || 0) - (Number(a.orders) || 0))[0];
+      const statusItems = (ins.statusDist || []).map((x, i) => ({ label: x.label, value: Number(x.count) || 0, color: V.palette[i % V.palette.length] }));
+      const roleItems = (ins.commissionRoles || []).filter(x => Number(x.beans) > 0).map((x, i) => ({ label: x.label, value: Number(x.beans) || 0, display: `${x.beans} 豆 · ¥${x.yuan}`, color: V.palette[i % V.palette.length] }));
+      const roleTotal = roleItems.reduce((s2, x) => s2 + x.value, 0);
+      const platItems = (ins.platforms || []).slice(0, 8).map((p, i) => ({ label: p.key, value: Number(p.gmvCents || 0) / 100, display: yn(p.gmvYuan), color: V.palette[i % V.palette.length] }));
+      const topProdRows = (ins.topProducts || []).map((p, i) => H.tr([
+        `<span class="rk" style="display:inline-grid;width:20px;height:20px;border-radius:6px;background:${i < 3 ? '#fff1ec' : '#f1f4f9'};color:${i < 3 ? '#d6452a' : '#64748b'};font-size:10px;place-items:center;font-weight:700">${i + 1}</span>`,
+        `<span class="strong">${esc(p.title || p.key)}</span><div class="small muted">${esc(p.platform || '')}</div>`,
+        String(p.orders || 0), yn(p.gmvYuan), yn(p.netCYuan)
+      ]));
+      const statusRows = (ins.statusDist || []).map(x => H.tr([
+        H.badge(x.label || x.status, ['credited', 'completed'].includes(x.status) ? 'ok' : ['refunded', 'reversed'].includes(x.status) ? 'off' : 'warn'),
+        String(x.count || 0),
+        `<span class="small muted">${s.orders ? ((Number(x.count) || 0) / s.orders * 100).toFixed(1) + '%' : '0%'}</span>`
+      ]));
+      insightHtml = `<div class="dash-kpis" style="margin-bottom:14px">
+          ${dkpi('客单价', '¥' + (s.avgOrderValueYuan || '0.00'), '', `有效订单 ${s.validOrders || 0} 单 / 共 ${s.orders || 0} 单`, '客', 'red', null)}
+          ${dkpi('单均净佣金 C', '¥' + (s.avgNetCYuan || '0.00'), '', `佣金率 ${pctStr(s.commissionRateBps)}（分润链 / GMV）`, '佣', 'blue', null)}
+          ${dkpi('退款率', pctStr(s.refundRateBps), '', `退款/冲正 ${s.refundedOrders || 0} 单`, '退', 'amber', null)}
+          ${dkpi('结算率', pctStr(s.creditedRateBps), '', `已入账 ${s.creditedOrders || 0} 单`, '结', 'green', null)}
+          ${dkpi('复购率', pctStr(s.repeatRateBps), '', `复购用户 ${s.repeatBuyers || 0} / 下单用户 ${s.uniqueBuyers || 0}`, '复', 'purple', null)}
+          ${dkpi('人均下单', s.ordersPerBuyer || 0, '单', `下单人数 ${s.uniqueBuyers || 0} 人`, '频', 'cyan', null)}
+          ${dkpi('时段新增用户', s.newUsers || 0, '人', `近 ${ins.days || ovDays} 天注册`, '新', 'slate', null)}
+          ${dkpi('下单高峰', peakHour ? peakHour.hour + ' 点' : '—', '', peakHour ? `高峰时段 ${peakHour.orders} 单 · GMV ${peakHour.gmvYuan}` : '', '峰', 'blue', null)}
+        </div>
+        <div class="dash-grid-3">
+          <section class="card" style="grid-column:span 2"><div class="chart-head"><div><h3>24 小时下单时段分布</h3><div class="sub">按北京时间统计有效订单，辅助安排活动推送与客服排班</div></div></div>
+            <div class="chart-body">${hourVals.some(v => v > 0) ? V.bars({ labels: hourLabels, values: hourVals, color: '#3b7bff', height: 200, format: v => String(Math.round(v)) + ' 单' }) : '<div class="empty-mini">暂无订单时段数据</div>'}</div>
+          </section>
+          <section class="card"><div class="chart-head"><div><h3>订单状态分布</h3><div class="sub">异常/退款占比一目了然</div></div></div>
+            <div class="chart-body" style="display:flex;gap:14px;align-items:center">${statusItems.length ? V.donut({ items: statusItems, centerValue: String(s.orders || 0), centerLabel: '订单总数', size: 140, thickness: 16 }) : '<div class="empty-mini">暂无数据</div>'}<div style="min-width:0;flex:1">${H.table(['状态', '订单数', '占比'], statusRows)}</div></div>
+          </section>
+        </div>
+        <div class="dash-grid-3">
+          <section class="card"><div class="chart-head"><div><h3>佣金角色构成</h3><div class="sub">按分润快照统计各角色金豆</div></div></div>
+            <div class="chart-body">${roleTotal > 0 ? `<div class="chart-flex">${V.donut({ items: roleItems, centerValue: roleTotal + ' 豆', centerLabel: '佣金合计', size: 146, thickness: 16 })}<div class="viz-legend-list">${roleItems.map(x => `<span class="vl-item"><i style="background:${x.color}"></i><em>${esc(x.label)}</em><b>${esc(x.display)} · ${(x.value / roleTotal * 100).toFixed(0)}%</b></span>`).join('')}</div></div>` : '<div class="empty-mini">暂无已生成分润快照</div>'}</div>
+          </section>
+          <section class="card"><div class="chart-head"><div><h3>平台 GMV 排行</h3><div class="sub">Top 平台贡献</div></div></div>
+            <div class="chart-body">${platItems.length ? V.hbars(platItems) : '<div class="empty-mini">暂无平台数据</div>'}</div>
+          </section>
+          <section class="card"><div class="chart-head"><div><h3>热销商品 TOP 10</h3><div class="sub">按有效订单 GMV 排序</div></div></div>
+            ${topProdRows.length ? H.table(['#', '商品', '订单', 'GMV', '净佣金 C'], topProdRows) : '<div class="chart-body"><div class="empty-mini">暂无商品数据</div></div>'}
+          </section>
+        </div>`;
+    } else {
+      insightHtml = `<div class="dash-kpis">${Array.from({ length: 4 }).map(() => '<div class="dkpi"><div class="dkpi-top"><span class="dkpi-ico">·</span><span>洞察加载中</span></div><div class="dkpi-val">—</div><div class="dkpi-foot">正在计算客单价 / 时段 / 复购 / 角色佣金…</div></div>').join('')}</div>`;
+    }
+    return H.head('经营数据看板', `近 ${ov.days || 7} 天经营趋势 · 渠道结构与利润 · 推客收益排行 · 多维洞察分析`, [
       `<div class="seg">${[7, 14, 30].map(dv => `<button class="${Number(ov.days || 7) === dv ? 'active' : ''}" onclick="goAnalyticsDays(${dv})">近${dv}天</button>`).join('')}</div>`,
       `<button class="btn" onclick="AdminLive.refresh()">刷新</button>`
     ]) +
@@ -84,6 +154,7 @@
         ${dkpi('净佣金 C', V.moneyShort(sumNet), '', '渠道净佣金 · 分润基数', 'C', 'green', netVals, '#12a06a')}
         ${dkpi('分润链 / 平台留存', `${V.moneyShort(totalChain)}`, '', `平台留存 ${V.moneyShort(totalRetention)}`, '留', 'amber', null, '#f2a33a')}
       </div>` +
+      insightHtml +
       `<div class="dash-grid-2">
         <section class="card"><div class="chart-head"><div><h3>GMV 与净佣金趋势</h3><div class="sub">按日汇总 · 单位：元</div></div></div>
           <div class="chart-body"><div class="chart-legend"><span><i style="background:#e6492d"></i>有效 GMV</span><span><i style="background:#3b7bff"></i>净佣金 C</span></div>${series.length ? V.area({ labels, height: 230, format: V.moneyShort, tipFormat: money, series: [{ name: '有效 GMV', color: '#e6492d', values: gmvVals }, { name: '净佣金 C', color: '#3b7bff', values: netVals }] }) : '<div class="empty-mini">暂无趋势数据</div>'}</div>

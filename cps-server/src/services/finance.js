@@ -32,7 +32,7 @@ async function insertCashFlow(tx, { userId, type, deltaCents, balanceAfter, refI
 }
 
 async function refreshPendingBeans(tx, userId) {
-  // 待结算金豆可能来自自购返现（买家）、分享佣金（分享人）或团长管理奖（团长），三种角色订单都要汇总
+  // 待结算金豆仅汇总用户实际可领取的分润角色，每个订单角色只计一次
   const seen = new Set();
   const orders = [];
   const addOrders = (list) => {
@@ -63,7 +63,20 @@ async function refreshPendingBeans(tx, userId) {
   for (const o of orders) {
     const snap = o.commissionSnapshot;
     if (!snap || !Array.isArray(snap.roles)) continue;
-    for (const r of snap.roles) if (r.userId === userId) pending += r.beans || 0;
+    const roleKeys = new Set();
+    for (const r of snap.roles) {
+      if (r.userId !== userId || !['buyer_self', 'share', 'leader_award', 'regional_award', 'employee_contribution'].includes(r.type)) continue;
+      if (o.buyerId === userId && r.type !== 'buyer_self') continue;
+      if (r.type === 'buyer_self' && o.buyerId !== userId) continue;
+      if (r.type === 'share' && (o.sharerId !== userId || o.buyerId === userId)) continue;
+      if (r.type === 'leader_award' && o.leaderId !== userId) continue;
+      if (r.type === 'regional_award' && o.regionalAgentId !== userId) continue;
+      if (r.type === 'employee_contribution' && o.employeeOwnerUserId !== userId) continue;
+      const key = `${r.type}:${r.subKey || ''}`;
+      if (roleKeys.has(key)) continue;
+      roleKeys.add(key);
+      pending += Number(r.beans) || 0;
+    }
   }
   // 未开通推客/尚无账户的用户也要落账户，确保待结算金豆可见（不计入可用）
   const { beans: acc } = await ensureAccounts(tx, userId);
@@ -139,6 +152,7 @@ async function creditCommissions(tx, order, nowMs = Date.now()) {
 async function reverseOrderCommissions(tx, order, nowMs = Date.now()) {
   const flows = (await tx.findBy('profit_flows', 'orderId', order.id)).filter(f => ['buyer_self', 'share', 'leader_award', 'regional_award', 'employee_contribution'].includes(f.type) && f.status === 'settled');
   const reversed = [];
+  const userBalances = new Map();
   for (const flow of flows) {
     const revKey = `${order.channelKey}:${order.upstreamOrderId}:reversal:${flow.id}`;
     try {
@@ -148,18 +162,22 @@ async function reverseOrderCommissions(tx, order, nowMs = Date.now()) {
       throw e;
     }
     const { beans, cash } = await ensureAccounts(tx, flow.userId, nowMs);
-    const before = beans.availableBeans || 0;
+    const before = userBalances.has(flow.userId) ? userBalances.get(flow.userId).beans : (beans.availableBeans || 0);
+    const cashBefore = userBalances.has(flow.userId) ? userBalances.get(flow.userId).cash : (cash.availableCents || 0);
     const beanDeducted = Math.min(Math.max(0, before), flow.beans);
     const newBeansAvailable = before - beanDeducted;
-    const cashDeducted = Math.max(0, flow.beans - before);
+    const cashDeducted = Math.max(0, flow.beans - Math.max(0, before));
     if (cashDeducted > 0) {
-      const newCash = (cash.availableCents || 0) - cashDeducted;
+      const newCash = cashBefore - cashDeducted;
       await tx.update('cash_accounts', flow.userId, { availableCents: newCash, updatedAt: nowMs }, { expectedVersion: cash._v });
+      userBalances.set(flow.userId, { beans: newBeansAvailable, cash: newCash });
       await insertCashFlow(tx, {
         userId: flow.userId, type: 'refund_clawback', deltaCents: -cashDeducted, balanceAfter: newCash,
         refId: order.id, note: `退款冲正不足部分由现金余额扣回（对应分润冲正 ${flow.beans} 豆）`
       });
     }
+    if (!userBalances.has(flow.userId)) userBalances.set(flow.userId, { beans: newBeansAvailable, cash: cashBefore });
+    else userBalances.set(flow.userId, { ...userBalances.get(flow.userId), beans: newBeansAvailable });
     const updatedBeans = await tx.update('gold_bean_accounts', flow.userId, {
       availableBeans: newBeansAvailable,
       totalEarnedBeans: (beans.totalEarnedBeans || 0) - flow.beans,

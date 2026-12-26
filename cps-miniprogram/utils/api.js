@@ -5,6 +5,7 @@ const config = require('../config');
 const { sha256, hmacSha256 } = require('./sha256');
 
 const TOKEN_KEY = 'cps_mp_token_v1';
+const USER_KEY = 'cps_mp_user_v1';
 const CSRF_KEY = 'cps_mp_csrf_v1';
 const INVITE_KEY = 'cps_mp_invite_v1';
 const SHARE_CODE_KEY = 'cps_mp_share_code_v1';
@@ -46,11 +47,17 @@ function storageRemove(key) {
   try { wx.removeStorageSync(key); } catch (e) { /* 忽略 */ }
 }
 
+function readStoredUser() {
+  const u = storageGet(USER_KEY);
+  return u && typeof u === 'object' ? u : null;
+}
+
 const API = {
   base: '',
   token: storageGet(TOKEN_KEY),
   csrfToken: storageGet(CSRF_KEY),
-  user: null,
+  // 冷启动恢复上次登录用户资料：页面可立即渲染头像/昵称/订单缓存 key，不必等登录校验和接口返回
+  user: readStoredUser(),
   online: false,
   lastError: ''
 };
@@ -64,6 +71,7 @@ API.saveAuth = function (data) {
   if (!data) return;
   if (data.user) {
     API.user = data.user;
+    storageSet(USER_KEY, data.user);
     const u = data.user;
     if (u.inviteCode) storageSet(SHARE_CODE_KEY, String(u.inviteCode).trim());
     // 仅已开通推客 / 团长 / 区域代理可作为邀请人绑定下级
@@ -88,20 +96,31 @@ API.clearAuth = function () {
   API.token = '';
   API._verifiedAt = 0;
   storageRemove(TOKEN_KEY);
+  storageRemove(USER_KEY);
   storageRemove(CSRF_KEY);
   storageRemove(SHARE_CODE_KEY);
   storageRemove(SHARE_ELIGIBLE_KEY);
 };
 
 API.setPendingInvite = function (code) {
-  const v = String(code || '').trim();
+  let v = String(code || '').trim();
+  try { v = decodeURIComponent(v); } catch (e) { /* 保留原值 */ }
+  v = v.trim();
   if (v) storageSet(INVITE_KEY, v);
+};
+
+API.hasPendingInvite = function () {
+  return !!String(storageGet(INVITE_KEY) || '').trim();
 };
 
 /** 当前登录用户可用的分享邀请码（未开通推客时返回空，不携带无效邀请码） */
 API.myShareCode = function () {
-  if (storageGet(SHARE_ELIGIBLE_KEY) !== '1') return '';
-  return String(storageGet(SHARE_CODE_KEY) || '').trim();
+  const u = API.user || readStoredUser();
+  const eligible = storageGet(SHARE_ELIGIBLE_KEY) === '1' || !!(u && (u.opened || u.role === 'leader' || u.role === 'region_agent'));
+  if (!eligible) return '';
+  const code = String(storageGet(SHARE_CODE_KEY) || (u && u.inviteCode) || '').trim();
+  if (code) storageSet(SHARE_CODE_KEY, code);
+  return code;
 };
 
 /** 为小程序分享路径追加邀请码（已存在 inviteCode 时不重复追加） */
@@ -126,25 +145,33 @@ API.bindByShare = async function (clickToken, source) {
   }
 };
 
-API.bindPendingInvite = async function () {
-  if (!API.user) return false;
+let bindInviteTask = null;
+API.bindPendingInvite = function () {
+  if (!API.user) return Promise.resolve(false);
   const inv = storageGet(INVITE_KEY);
-  if (!inv) return false;
-  try {
-    await API.request('POST', '/api/invites/bind', { inviteCode: inv });
-    storageRemove(INVITE_KEY);
-    if (typeof wx !== 'undefined' && wx.showToast) wx.showToast({ title: '已绑定邀请人', icon: 'none' });
-    return true;
-  } catch (e) {
-    // 已绑定 / 邀请码无效 / 不可绑定等情况不再反复重试
-    const code = e && e.code;
-    if (code === 'CONFLICT' || code === 'NOT_FOUND' || code === 'BAD_REQUEST' || code === 'FORBIDDEN') storageRemove(INVITE_KEY);
-    if (typeof wx !== 'undefined' && wx.showToast && code && code !== 'CONFLICT') {
-      const msg = (e && e.message) || '邀请绑定失败';
-      wx.showToast({ title: String(msg).slice(0, 18), icon: 'none' });
+  if (!inv) return Promise.resolve(false);
+  // 冷启动多个入口（App.onShow + 页面 onLoad）可能同时触发补绑，复用同一个请求避免重复提交与重复提示
+  if (bindInviteTask) return bindInviteTask;
+  bindInviteTask = (async () => {
+    try {
+      await API.request('POST', '/api/invites/bind', { inviteCode: inv });
+      storageRemove(INVITE_KEY);
+      if (typeof wx !== 'undefined' && wx.showToast) wx.showToast({ title: '已绑定邀请人', icon: 'none' });
+      return true;
+    } catch (e) {
+      // 已绑定 / 邀请码无效 / 不可绑定等情况不再反复重试
+      const code = e && e.code;
+      if (code === 'CONFLICT' || code === 'NOT_FOUND' || code === 'BAD_REQUEST' || code === 'FORBIDDEN') storageRemove(INVITE_KEY);
+      if (typeof wx !== 'undefined' && wx.showToast && code && code !== 'CONFLICT') {
+        const msg = (e && e.message) || '邀请绑定失败';
+        wx.showToast({ title: String(msg).slice(0, 18), icon: 'none' });
+      }
+      return false;
+    } finally {
+      bindInviteTask = null;
     }
-    return false;
-  }
+  })();
+  return bindInviteTask;
 };
 
 function sendOnce(m, path, rawBody, opts) {
@@ -252,6 +279,43 @@ function getWxCode() {
   });
 }
 
+/** 采集设备与环境信息（随登录上报，供管理端完整查看用户设备/版本/网络环境） */
+function collectDeviceInfo() {
+  if (!hasWx()) return null;
+  try {
+    let info = {};
+    try { if (typeof wx.getSystemInfoSync === 'function') info = wx.getSystemInfoSync() || {}; } catch (e) { info = {}; }
+    const out = {
+      brand: info.brand || '', model: info.model || '', system: info.system || '', platform: info.platform || '',
+      language: info.language || '', version: info.version || '',
+      screenWidth: info.screenWidth, screenHeight: info.screenHeight,
+      windowWidth: info.windowWidth, windowHeight: info.windowHeight,
+      pixelRatio: info.pixelRatio, statusBarHeight: info.statusBarHeight,
+      SDKVersion: info.SDKVersion || '', networkType: info.networkType || ''
+    };
+    try {
+      if (typeof wx.getAppBaseInfo === 'function') {
+        const ab = wx.getAppBaseInfo() || {};
+        out.SDKVersion = out.SDKVersion || ab.SDKVersion || '';
+        out.language = out.language || ab.language || '';
+        out.version = out.version || ab.version || '';
+      }
+    } catch (e) { /* 基础库差异忽略 */ }
+    try {
+      const ai = typeof wx.getAccountInfoSync === 'function' ? wx.getAccountInfoSync() : null;
+      const mp = (ai && ai.miniProgram) || {};
+      if (mp.version) out.appVersion = mp.version;
+      if (mp.envVersion) out.envVersion = mp.envVersion;
+    } catch (e) { /* 忽略 */ }
+    const compact = {};
+    Object.keys(out).forEach((k) => {
+      const v = out[k];
+      if (v !== '' && v !== undefined && v !== null) compact[k] = v;
+    });
+    return Object.keys(compact).length ? compact : null;
+  } catch (e) { return null; }
+}
+
 function devStableCode() {
   let id = storageGet(DEV_ID_KEY);
   if (!id) {
@@ -280,7 +344,8 @@ async function doLogin(opts) {
   }
   const res = await API.request('POST', '/api/auth/wx-login', {
     code, agreed: true, client: 'miniprogram', nickname: (API.user && API.user.nickname) || '微信用户',
-    inviteCode: storageGet(INVITE_KEY) || undefined
+    inviteCode: storageGet(INVITE_KEY) || undefined,
+    device: collectDeviceInfo() || undefined
   }, { signed: false, noRetryAuth: true });
   API.saveAuth(res);
   API._verifiedAt = Date.now();
@@ -298,7 +363,9 @@ API.login = function (opts) {
 };
 
 API.ensureLogin = async function (force) {
-  if (!force && API.token && API.user && API.csrfToken && Date.now() - (API._verifiedAt || 0) < 5000) return API.user;
+  // 本地已有会话与用户资料时直接复用，不再每次进页面都先请求 /api/auth/me 校验；
+  // 会话真失效时业务请求会返回 401，由 API.request 自动静默重登并重放一次
+  if (!force && API.token && API.user && API.csrfToken) return API.user;
   // 并发调用复用同一个登录流程，避免冷启动时重复 wx.login / 创建多个会话
   if (loginTask) return loginTask;
   loginTask = (async () => {
@@ -343,16 +410,31 @@ API.updateProfile = async function (data) {
   return res;
 };
 
+/** 微信手机号授权绑定（button open-type=getPhoneNumber 拿到 code 后调用） */
+API.bindPhone = async function (phoneCode, rows) {
+  const body = Object.assign({ agreed: true }, rows || {});
+  if (phoneCode) body.phoneCode = String(phoneCode);
+  const res = await API.request('POST', '/api/auth/phone', body, { signed: true });
+  if (res && res.user) API.saveAuth({ user: res.user });
+  return res;
+};
+
 function locQuery(loc) {
   const parts = [];
   if (loc && loc.city) parts.push('city=' + encodeURIComponent(String(loc.city)));
   const lat = Number(loc && loc.lat);
   const lng = Number(loc && loc.lng);
-  if (loc && loc.lat !== undefined && loc.lat !== null && loc.lng !== undefined && loc.lng !== null && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+  // 只有用户确认过的 poi / street 级位置才携带坐标（区/城市级不带坐标，避免把城市中心当精确位置）
+  if (loc && loc.precise !== false && loc.lat !== undefined && loc.lat !== null && loc.lng !== undefined && loc.lng !== null && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
     parts.push('lat=' + encodeURIComponent(String(lat)));
     parts.push('lng=' + encodeURIComponent(String(lng)));
-    parts.push('radius=' + encodeURIComponent(String(Number(loc.radius) || 5)));
+    parts.push('radius=' + encodeURIComponent(String(Number(loc.radius) || 3.5)));
   }
+  // 区域标签透传：服务端与客户端按区县 / 街道 / 小区做优先推荐与全城兜底提示
+  if (loc && loc.district) parts.push('district=' + encodeURIComponent(String(loc.district)));
+  if (loc && loc.street) parts.push('street=' + encodeURIComponent(String(loc.street)));
+  if (loc && loc.community) parts.push('community=' + encodeURIComponent(String(loc.community)));
+  if (loc && loc.accuracy) parts.push('accuracy=' + encodeURIComponent(String(loc.accuracy)));
   return parts.length ? '&' + parts.join('&') : '';
 }
 
@@ -405,6 +487,7 @@ API.syncCatalog = function (loc, opts) {
   if (opts.since) parts.push('since=' + encodeURIComponent(String(opts.since)));
   if (opts.v) parts.push('v=' + encodeURIComponent(String(opts.v)));
   if (opts.light) parts.push('light=1');
+  if (opts.bootstrap) parts.push('bootstrap=1');
   return API.request('GET', '/api/catalog/sync?' + parts.join('&'), undefined, { timeoutMs: 30000 });
 };
 
@@ -423,8 +506,13 @@ API.searchAll = function (opts) {
   if (o.sort) parts.push('sort=' + encodeURIComponent(String(o.sort)));
   if (o.platform) parts.push('platform=' + encodeURIComponent(String(o.platform)));
   if (o.scene) parts.push('scene=' + encodeURIComponent(String(o.scene)));
+  if (o.city) parts.push('city=' + encodeURIComponent(String(o.city)));
   if (o.priceMin !== undefined && o.priceMin !== null && o.priceMin !== '') parts.push('priceMin=' + encodeURIComponent(String(o.priceMin)));
   if (o.priceMax !== undefined && o.priceMax !== null && o.priceMax !== '') parts.push('priceMax=' + encodeURIComponent(String(o.priceMax)));
+  if (o.profile) parts.push('profile=' + encodeURIComponent(String(o.profile)));
+  // 第一阶段快速搜索：只查本地商品库，不等待同城实时门店检索，先返回少量结果给用户看
+  if (o.skipLiveSearch) parts.push('skipLiveSearch=1');
+  if (o.quickSearch) parts.push('quickSearch=1');
   const loc = o.loc ? locQuery(o.loc).replace(/^&/, '') : '';
   if (loc) parts.push(loc);
   parts.push('excludeTaobao=1');
@@ -543,6 +631,14 @@ API.createWithdraw = async function (amount, requestId) {
   await API.ensureLogin();
   return API.request('POST', '/api/withdraws', { amount, requestId, taxAgreed: true, rulesAgreed: true, payoutMethod: 'wechat' });
 };
+API.withdrawReceiver = async function () {
+  await API.ensureLogin();
+  return API.request('GET', '/api/withdraw/receiver');
+};
+API.bindWithdrawReceiver = async function () {
+  await API.ensureLogin();
+  return API.request('POST', '/api/withdraw/receiver/bind', {});
+};
 API.cancelWithdraw = async function (id, reason) {
   await API.ensureLogin();
   return API.request('POST', '/api/withdraws/' + encodeURIComponent(String(id || '')) + '/cancel', { reason: reason || '用户主动撤销' });
@@ -629,13 +725,53 @@ API.reportLocation = async function (city, extra) {
   const ex = extra || {};
   const lat = Number(ex.lat);
   const lng = Number(ex.lng);
-  if (Number.isFinite(lat) && Number.isFinite(lng)) { body.lat = lat; body.lng = lng; body.radius = 5; }
-  if (ex.district) body.district = String(ex.district).slice(0, 30);
-  if (ex.street) body.street = String(ex.street).slice(0, 30);
+  const hasCoords = ex.lat !== undefined && ex.lat !== null && ex.lng !== undefined && ex.lng !== null && Number.isFinite(lat) && Number.isFinite(lng);
+  if (hasCoords) { body.lat = lat; body.lng = lng; body.radius = Number(ex.radius) || 3.5; }
+  if (ex.province) body.province = String(ex.province).slice(0, 30);
+  const district = ex.district ? String(ex.district).slice(0, 30) : '';
+  if (district) body.district = district;
+  const street = ex.street ? String(ex.street).slice(0, 30) : '';
+  if (street) body.street = street;
+  const community = ex.community ? String(ex.community).slice(0, 48) : '';
+  if (community) body.community = community;
+  const address = ex.address ? String(ex.address).slice(0, 80) : [city, district, community || street].filter(Boolean).join(' · ');
+  if (address) body.address = address;
+  if (ex.source) body.source = String(ex.source).slice(0, 20);
+  if (ex.accuracy) body.accuracy = String(ex.accuracy).slice(0, 12);
+  if (ex.precise !== undefined) body.precise = !!ex.precise;
   try { await API.request('POST', '/api/user/location', body, { signed: true }); } catch (e) { /* 忽略 */ }
 };
-API.reverseGeo = function (lat, lng) {
-  return API.request('GET', '/api/locations/reverse?lat=' + encodeURIComponent(String(lat)) + '&lng=' + encodeURIComponent(String(lng)));
+API.reverseGeo = function (lat, lng, opts) {
+  const o = opts || {};
+  return API.request('GET', '/api/locations/reverse?lat=' + encodeURIComponent(String(lat))
+    + '&lng=' + encodeURIComponent(String(lng)) + (o.noNearby ? '&nearby=0' : ''));
+};
+API.resolveAddress = function (address, city) {
+  const query = 'address=' + encodeURIComponent(String(address || '')) + '&city=' + encodeURIComponent(String(city || ''));
+  return API.request('GET', '/api/locations/resolve?' + query);
+};
+/** 手动地址候选搜索：本地共享地点字典 + 行政区划，由用户点选确认（不依赖地图商 Key） */
+API.searchPlaces = function (keyword, city, district) {
+  const query = 'keyword=' + encodeURIComponent(String(keyword || '')) + '&city=' + encodeURIComponent(String(city || ''))
+    + (district ? '&district=' + encodeURIComponent(String(district)) : '');
+  return API.request('GET', '/api/locations/search?' + query);
+};
+/** 微信选点 / 手动选择确认：服务端归一化位置模型并沉淀到共享地点字典 */
+API.confirmLocation = function (payload) {
+  return API.request('POST', '/api/locations/confirm', payload || {}, { signed: false, timeoutMs: 8000 });
+};
+/** 手动补充小区 / 街道（需带真实坐标），提交后进入共享地点字典 */
+API.submitLocation = function (payload) {
+  return API.request('POST', '/api/locations/submit', payload || {}, { signed: false, timeoutMs: 8000 });
+};
+/** 某区县下的街道列表（服务端缓存，街道级精度） */
+API.locationStreets = function (city, district) {
+  const query = 'city=' + encodeURIComponent(String(city || '')) + '&district=' + encodeURIComponent(String(district || ''));
+  return API.request('GET', '/api/locations/streets?' + query);
+};
+/** 当前城市商圈字典（美团商圈名称，用于定位弹层快捷选择） */
+API.areas = function (city) {
+  return API.request('GET', '/api/areas?city=' + encodeURIComponent(String(city || '')));
 };
 /** 合规 IP 城市定位：服务端按请求 IP 返回省/市（不调用微信精确位置接口） */
 API.ipLocate = function () {

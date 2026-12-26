@@ -8,6 +8,7 @@
 const { badRequest } = require('../util');
 const { audit } = require('./config');
 const { CHANNEL_DEFS } = require('../domain/channels');
+const channelRotation = require('./channelRotation');
 
 const PARAM_ID = 'feature_channels';
 const CACHE_TTL = 15000;
@@ -124,6 +125,8 @@ async function saveFeatureChannel(ctx, actor, featureKey, input = {}, meta = {})
     const existing = await tx.get('system_params', PARAM_ID);
     const value = (existing && existing.value && typeof existing.value === 'object') ? { ...existing.value } : {};
     const now = Date.now();
+    const prevRow = value[key] && typeof value[key] === 'object' ? value[key] : {};
+    const prevChannelKey = prevRow.channelKey || 'auto';
     value[key] = { channelKey, fallback, updatedAt: now, updatedBy: actor.id };
     if (existing) {
       await tx.update('system_params', PARAM_ID, { key: PARAM_ID, value, updatedAt: now }, { expectedVersion: existing._v });
@@ -132,12 +135,23 @@ async function saveFeatureChannel(ctx, actor, featureKey, input = {}, meta = {})
     }
     await audit(tx, {
       action: 'feature_channel_update', module: 'channels', actor, target: key,
-      detail: { channelKey, fallback }, ip: meta.ip, requestId: meta.requestId
+      detail: { channelKey, fallback, prevChannelKey }, ip: meta.ip, requestId: meta.requestId
     });
-    return { ok: true, key, channelKey, fallback };
+    return { ok: true, key, channelKey, fallback, prevChannelKey };
   });
+  // 功能优先渠道发生变化时记录渠道轮换（含人工从自动切到指定渠道、或切换渠道）
+  if (res && res.prevChannelKey !== channelKey) {
+    try {
+      const def = FEATURES.find(f => f.key === key);
+      await channelRotation.recordFeatureChange(ctx, {
+        key, name: def ? def.name : key,
+        fromChannel: res.prevChannelKey, toChannel: channelKey,
+        actor, reason: '功能渠道分配人工调整'
+      });
+    } catch (e) { /* 轮换记录失败不影响渠道分配保存 */ }
+  }
   invalidateCache();
-  return res;
+  return { ok: true, key: res.key, channelKey: res.channelKey, fallback: res.fallback };
 }
 
 module.exports = {

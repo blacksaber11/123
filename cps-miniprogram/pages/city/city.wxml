@@ -1,64 +1,62 @@
 <view class="city-page">
-  <view class="city-search">
-    <view class="cs-box">
-      <icon name="search" color="muted" size="{{28}}" />
-      <input class="cs-input" placeholder="搜索省 / 市 / 区，例如 江苏 / 南京 / 鼓楼" value="{{kw}}" bindinput="onKwInput" confirm-type="search" />
-      <text wx:if="{{kw}}" class="cs-clear" bindtap="clearKw">清空</text>
+  <!-- 历史定位记录：点击直接切换 -->
+  <view class="loc-card history-card" wx:if="{{history.length}}">
+    <view class="history-head">
+      <view>
+        <view class="sec-title">定位记录</view>
+        <view class="sec-sub">点击之前选过的地址可直接切换</view>
+      </view>
+      <text class="history-count">{{history.length}} 条</text>
+    </view>
+    <view class="history-list">
+      <view class="history-item" wx:for="{{history}}" wx:key="id" data-index="{{index}}" bindtap="pickHistory">
+        <view class="history-ic"><icon name="mapPin" color="brand" size="{{28}}" /></view>
+        <view class="history-main">
+          <view class="history-label">{{item.label}}</view>
+          <view class="history-meta">{{item.accuracy === 'poi' ? '精确到小区 / 楼宇' : (item.accuracy === 'street' ? '街道级定位' : '区县级定位')}}{{item.precise ? ' · 可推荐附近' : ''}}</view>
+        </view>
+        <text class="history-go">选择 ›</text>
+      </view>
     </view>
   </view>
 
-  <!-- 当前定位 -->
-  <view class="loc-card" bindtap="useCurrentLocation">
-    <view class="loc-ic"><icon name="mapPin" color="brand" size="{{32}}" /></view>
-    <view class="loc-tx">
-      <b>使用当前定位</b>
-      <text>自动匹配最近城市与所在街道{{currentLabel ? ' · 当前：' + currentLabel : ''}}</text>
+  <!-- 省 / 市 / 区 三个滚轮 -->
+  <view class="loc-card">
+    <view class="sec-title">选择所在地区</view>
+    <view class="sec-sub">滑动选择省 / 市 / 区</view>
+    <view class="wheel-wrap">
+      <view class="wheel-head"><text>省</text><text>市</text><text>区/县</text></view>
+      <picker-view wx:if="{{ready}}" class="wheel" indicator-style="height: 80rpx;" value="{{pickerValue}}" bindchange="bindPickerChange">
+        <picker-view-column>
+          <view class="wheel-item {{index === pickerValue[0] ? 'on' : ''}}" wx:for="{{provinces}}" wx:key="*this">{{item}}</view>
+        </picker-view-column>
+        <picker-view-column>
+          <view class="wheel-item {{index === pickerValue[1] ? 'on' : ''}}" wx:for="{{cities}}" wx:key="city">{{item.city}}</view>
+        </picker-view-column>
+        <picker-view-column>
+          <view class="wheel-item {{index === pickerValue[2] ? 'on' : ''}}" wx:for="{{districts}}" wx:key="*this">{{item}}</view>
+        </picker-view-column>
+      </picker-view>
     </view>
-    <text class="loc-btn">{{locating ? '定位中…' : '重新定位'}}</text>
+    <view class="picked-tip">已选：{{pickedText}}</view>
   </view>
 
-  <!-- 搜索结果 -->
-  <block wx:if="{{kw}}">
-    <view class="city-sec-title">搜索结果（{{hits.length}}）</view>
-    <scroll-view scroll-y="{{true}}" class="hit-list">
-      <view class="hit-item" wx:for="{{hits}}" wx:key="key" data-index="{{index}}" bindtap="pickHit">
-        <view class="hit-tx">
-          <b>{{item.label}}</b>
-          <text>{{item.province}}{{item.district ? ' · ' + item.city : ''}}</text>
-        </view>
-        <text wx:if="{{!item.supported}}" class="hit-tag">暂未开通</text>
-        <icon wx:else name="chev" color="muted" size="{{22}}" />
-      </view>
-      <view wx:if="{{!hits.length}}" class="hit-empty">未找到匹配的省 / 市 / 区，请换个关键词试试</view>
-    </scroll-view>
-  </block>
+  <!-- 详细地址：输入后由高德地图解析坐标 -->
+  <view class="loc-card">
+    <view class="sec-title">详细地址</view>
+    <view class="sec-sub">填写小区、商场或街道，自动解析为地图位置</view>
+    <input class="manual-input" placeholder="例如：明发银河城、珠江路" value="{{manualName}}" bindinput="onManualInput" bindconfirm="onManualConfirm" confirm-type="search" maxlength="48" />
+    <view class="resolve-line {{resolveState}}">
+      <view wx:if="{{resolving}}" class="resolve-spin"></view>
+      <text wx:if="{{resolving}}">正在解析位置…</text>
+      <text wx:elif="{{resolveText}}">{{resolveText}}</text>
+      <text wx:else>解析成功后按你填写的位置推荐附近优惠</text>
+    </view>
+  </view>
 
-  <!-- 省市区三级联动 -->
-  <block wx:else>
-    <view class="city-sec-title">热门城市</view>
-    <view class="hot-grid">
-      <view class="hot-item {{item.supported ? '' : 'off'}}" wx:for="{{hotCities}}" wx:key="city" data-city="{{item.city}}" bindtap="pickHot">
-        <text>{{item.city}}</text>
-        <text wx:if="{{!item.supported}}" class="hot-tag">暂未开通</text>
-      </view>
-    </view>
-    <view class="city-sec-title">全部城市 / 区县 <text class="cst-sub">已选：{{pick.province}} · {{pick.city}}{{pick.district ? ' · ' + pick.district : ''}}</text></view>
-    <view class="cascade">
-      <scroll-view scroll-y="{{true}}" class="col col-province">
-        <view class="col-item {{provinceIndex === index ? 'on' : ''}}" wx:for="{{provinces}}" wx:key="*this" data-index="{{index}}" bindtap="selectProvince">{{item}}</view>
-      </scroll-view>
-      <scroll-view scroll-y="{{true}}" class="col col-city">
-        <view class="col-item {{cityIndex === index ? 'on' : ''}} {{item.supported ? '' : 'off'}}" wx:for="{{cities}}" wx:key="city" data-index="{{index}}" bindtap="selectCity">
-          <text>{{item.city}}</text>
-          <text wx:if="{{!item.supported}}" class="col-tag">暂未开通</text>
-        </view>
-      </scroll-view>
-      <scroll-view scroll-y="{{true}}" class="col col-district">
-        <view class="col-item {{districtIndex === index ? 'on' : ''}}" wx:for="{{districts}}" wx:key="*this" data-index="{{index}}" bindtap="selectDistrict">{{item}}</view>
-      </scroll-view>
-    </view>
-    <view class="city-confirm">
-      <button class="btn block" bindtap="confirmPick">定位到 {{pick.city}}{{pick.district ? ' · ' + pick.district : ''}}</button>
-    </view>
-  </block>
+  <view class="loc-note">不需要开启微信位置权限；位置仅用于推荐当前位置附近的优惠，可随时修改。</view>
+
+  <view class="save-wrap">
+    <button class="save-btn" bindtap="saveLocation">保存位置</button>
+  </view>
 </view>

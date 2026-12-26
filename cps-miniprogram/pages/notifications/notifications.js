@@ -1,4 +1,5 @@
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 
 function fmtTime(ms) {
   const n = Number(ms || 0);
@@ -14,7 +15,7 @@ Page({
     items: [],
     unread: 0
   },
-  onLoad() { this.load(); },
+  onLoad() { share.init(this); this.load(); },
   onShow() { if (this._loaded) this.load(); },
   onPullDownRefresh() {
     this.load().then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); });
@@ -47,5 +48,7 @@ Page({
       wx.showToast({ title: '加载消息失败，请稍后重试', icon: 'none' });
     }
   },
-  retry() { this.load(); }
+  retry() { this.load(); },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 消息通知' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 消息通知' }); }
 });

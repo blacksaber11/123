@@ -1,6 +1,8 @@
 const catalog = require('../../utils/catalog');
 
 const GROUP_ORDER = ['bwc', 'coupon', 'cpa', 'ride', 'hotel', 'movie', 'groupbuy', 'other'];
+const directJump = require('../../utils/directJump');
+const share = require('../../utils/share');
 
 Page({
   data: {
@@ -9,7 +11,7 @@ Page({
     groups: [],
     total: 0
   },
-  onShow() { this.refresh(false); },
+  onShow() { share.init(this); this.refresh(false); },
   async refresh(force) {
     const st = await catalog.load(!!force);
     const map = {};
@@ -31,10 +33,21 @@ Page({
     const groups = GROUP_ORDER.filter(k => map[k] && map[k].items.length).map(k => map[k]);
     const total = groups.reduce((n, g) => n + g.items.length, 0);
     this.setData({ loading: false, offline: !!st.offline, groups, total });
+    // 预取权益活动入口：点击卡片直接跳转目标小程序下单，不再经过中间页
+    const preIds = [];
+    groups.forEach(g => (g.items || []).forEach(x => { if (x && x.id) preIds.push(x.id); }));
+    directJump.prefetchActivities(preIds.slice(0, 12));
   },
   openAct(e) {
     const id = e.currentTarget.dataset.id;
     if (!id) return;
+    let act = null;
+    (this.data.groups || []).forEach(g => {
+      const hit = (g.items || []).find(x => String(x && x.id) === String(id));
+      if (hit) act = hit;
+    });
+    if (directJump.openActivity(id, { act })) return;
+    directJump.prefetchActivity(id).catch(() => null);
     wx.navigateTo({ url: '/pages/activity/activity?id=' + encodeURIComponent(id) + '&go=1' });
   },
   onReachBottom() {
@@ -43,5 +56,7 @@ Page({
   },
   onPullDownRefresh() {
     this.refresh(true).then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); });
-  }
+  },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 高返福利' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 高返福利' }); }
 });

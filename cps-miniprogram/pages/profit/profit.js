@@ -1,4 +1,5 @@
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 
 function pad(n) { return n < 10 ? '0' + n : String(n); }
 function timeText(ts) {
@@ -20,6 +21,7 @@ Page({
   },
 
   onShow() {
+    share.init(this);
     this.setData({ loggedIn: !!API.token });
     this.load();
   },
@@ -71,6 +73,8 @@ Page({
   },
 
   goOrders() {
-    wx.navigateTo({ url: '/pages/orders/orders' });
-  }
+    wx.switchTab({ url: '/pages/orders/orders', fail: () => wx.reLaunch({ url: '/pages/orders/orders' }) });
+  },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 推广收益随时查' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 推广收益随时查' }); }
 });

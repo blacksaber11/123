@@ -17,7 +17,9 @@ const EC_CHANNELS = [
   { key: 'jd', type: 'jd_product_sync', label: '京东直连', maxAgeHours: 20, job: 'jobSyncJdProducts' },
   { key: 'jutuike_jd', type: 'jutuike_jd_sync', label: '聚推客京东', maxAgeHours: 20, job: 'jobSyncJutuikeJdProducts' },
   { key: 'taobao', type: 'ecommerce_sync', label: '淘宝', maxAgeHours: 20, job: 'jobSyncJutuikeEcommerce' },
-  { key: 'douyin', type: 'douyin_sync', label: '抖音', maxAgeHours: 20, job: 'jobSyncDouyinProducts' }
+  { key: 'douyin', type: 'douyin_sync', label: '抖音', maxAgeHours: 20, job: 'jobSyncDouyinProducts' },
+  { key: 'pdd', type: 'pdd_sync', label: '拼多多', maxAgeHours: 20, job: 'jobSyncJutuikePddProducts' },
+  { key: 'haojingke', type: 'haojingke_sync', label: '香折拼多多', maxAgeHours: 12, job: 'jobSyncHaojingkeProducts' }
 ];
 
 // 仅统计成功执行记录：上次同步失败时不应阻止每日补跑（否则失败渠道会连续 20 小时不重试）
@@ -38,7 +40,7 @@ function summarizeEcommerce(key, res) {
     const p = r.products || {};
     return { fetched: num(r.fetched), upserted: num(p.upserted), skipped: num(p.skipped), offline: 0, error: p.error || '' };
   }
-  if (key === 'jutuike_jd' || key === 'taobao') {
+  if (key === 'jutuike_jd' || key === 'taobao' || key === 'pdd' || key === 'haojingke') {
     return { fetched: num(r.fetched), upserted: num(r.upserted), offline: num(r.offlineOld), errors: (r.errors || []).slice(0, 2), mode: r.mode || '' };
   }
   if (key === 'douyin') {
@@ -141,7 +143,7 @@ async function refreshLocalCities(ctx, opts = {}) {
   const only = String(opts.city || '').trim();
   const concurrency = Math.max(1, Math.min(4, Number(opts.concurrency) || 2));
   const timeBudgetMs = Math.max(60000, Number(opts.timeBudgetMs) || 45 * 60 * 1000);
-  const lightLimit = Math.max(0, Number(opts.lightCityLimit !== undefined ? opts.lightCityLimit : 30));
+  const lightLimit = Math.max(0, Number(opts.lightCityLimit !== undefined ? opts.lightCityLimit : 40));
   const deadline = now + timeBudgetMs;
   const out = { refreshed: [], skipped: 0, deferred: 0, upserted: 0, offlineInvalid: 0, errors: [] };
   let recs = [];
@@ -217,6 +219,69 @@ async function refreshLocalCities(ctx, opts = {}) {
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
   if (cursor < targets.length) out.deferred += targets.length - cursor;
+  return out;
+}
+
+// 热门城市高频刷新列表：热门城市/门店套餐变化快，优先每 45 分钟刷新一轮，普通城市继续每日轮转
+const HOT_CITY_REFRESH_LIST = ['北京市', '上海市', '广州市', '深圳市', '成都市', '杭州市', '南京市', '武汉市', '西安市', '重庆市', '苏州市', '天津市'];
+
+/**
+ * 热门城市目录高频刷新：
+ * - 每轮最多刷新 12 个热门城市，并发 2、时间预算 10 分钟；
+ * - 45 分钟内已刷新过的城市跳过，避免重复请求上游；
+ * - dryRun 用于测试/后台预览目标城市列表。
+ */
+async function refreshHotCities(ctx, opts = {}) {
+  const now = Date.now();
+  const ttlMs = Math.max(10, Number(opts.ttlMinutes) || 45) * 60 * 1000;
+  const allTargets = (Array.isArray(opts.cities) && opts.cities.length ? opts.cities : HOT_CITY_REFRESH_LIST)
+    .map(s => String(s || '').trim()).filter(Boolean)
+    .slice(0, Math.max(1, Number(opts.limit) || HOT_CITY_REFRESH_LIST.length));
+  if (opts.dryRun === true) {
+    return { dryRun: true, targets: allTargets, refreshed: [], skipped: 0, deferred: 0, upserted: 0, offlineInvalid: 0, errors: [] };
+  }
+  let recs = [];
+  try { recs = await ctx.store.list('city_catalogs'); } catch (e) { recs = []; }
+  const recMap = new Map((recs || []).filter(Boolean).map(r => [r.city || r.id, r]));
+  const due = [];
+  let skipped = 0;
+  for (const name of allTargets) {
+    const rec = recMap.get(name);
+    if (!opts.force && rec && now - (Number(rec.syncedAt) || 0) < ttlMs) { skipped += 1; continue; }
+    due.push(name);
+  }
+  const out = { targets: allTargets, refreshed: [], skipped, deferred: 0, upserted: 0, offlineInvalid: 0, errors: [] };
+  if (!due.length) return out;
+  const concurrency = Math.max(1, Math.min(3, Number(opts.concurrency) || 2));
+  const deadline = now + Math.max(60000, Number(opts.timeBudgetMs) || 10 * 60 * 1000);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < due.length) {
+      if (Date.now() > deadline) break;
+      const name = due[cursor++];
+      const t0 = Date.now();
+      try {
+        const res = await cityCatalog.ensureCitySynced(ctx, name, {
+          force: true,
+          feeds: cityCatalog.CITY_WARM_FEEDS,
+          writePauseMs: opts.writePauseMs !== undefined ? opts.writePauseMs : 400,
+          fetchImpl: opts.fetchImpl,
+          timeoutMs: opts.timeoutMs
+        });
+        const item = { city: name, ok: !!(res && res.ok !== false && !res.error), count: res && res.count, fetched: res && res.fetched, upserted: res && res.upserted, offlineInvalid: res && res.offlineInvalid, elapsedMs: Date.now() - t0 };
+        if (res && res.error) { item.error = res.error; out.errors.push(`${name}:${res.error}`); }
+        out.refreshed.push(item);
+        out.upserted += Number(res && res.upserted) || 0;
+        out.offlineInvalid += Number(res && res.offlineInvalid) || 0;
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        out.refreshed.push({ city: name, ok: false, error: msg, elapsedMs: Date.now() - t0 });
+        out.errors.push(`${name}:${msg}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, due.length) }, worker));
+  if (cursor < due.length) out.deferred = due.length - cursor;
   return out;
 }
 
@@ -308,4 +373,4 @@ async function runDailyRefresh(ctx, opts = {}) {
   return report;
 }
 
-module.exports = { runDailyRefresh, refreshActivities, refreshEcommerce, refreshLocalCities };
+module.exports = { runDailyRefresh, refreshActivities, refreshEcommerce, refreshLocalCities, refreshHotCities, HOT_CITY_REFRESH_LIST };

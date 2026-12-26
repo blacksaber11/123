@@ -44,15 +44,23 @@ test('小程序页面结构与服务端链接路径契约完整', () => {
   assert.equal(catalog.platformEntry('淘宝'), '');
   assert.equal(catalog.platformEntry('美团外卖'), 'https://m.meituan.com/');
   assert.equal(catalog.actionInfo({ platform: '淘宝', linkCapability: 'copy_code' }, '淘宝').type, 'copy_code');
-  // 街道级定位权限声明
-  assert.deepEqual(app.requiredPrivateInfos || [], ['getLocation']);
-  assert.ok(app.permission && app.permission['scope.userLocation'] && app.permission['scope.userLocation'].desc);
+  // 定位不再申请微信位置权限：省市区三级滚轮 + 手动填写详细地址，由服务端高德地理编码解析坐标
+  assert.ok(!(app.requiredPrivateInfos || []).includes('getLocation'), 'app.json 不再声明微信 getLocation 权限');
+  assert.ok(!(app.requiredPrivateInfos || []).includes('getFuzzyLocation'), 'app.json 不再声明微信模糊定位权限');
+  assert.ok(!(app.requiredPrivateInfos || []).includes('chooseLocation'), 'app.json 不再声明 chooseLocation 选点');
+  assert.ok(!app.permission || !app.permission['scope.userLocation'], 'app.json 不再申请 scope.userLocation 权限');
+  const cityWxml = fs.readFileSync(path.join(MINI, 'pages', 'city', 'city.wxml'), 'utf8');
+  const cityJs = fs.readFileSync(path.join(MINI, 'pages', 'city', 'city.js'), 'utf8');
+  const locJs = fs.readFileSync(path.join(MINI, 'utils', 'location.js'), 'utf8');
+  assert.ok(cityWxml.includes('picker-view') && cityWxml.includes('manual-input'), '定位页需为三级滚轮 + 详细地址输入');
+  assert.ok(cityJs.includes('location.resolveAddress'), '定位页保存前需调用地址解析拿到坐标');
+  assert.ok(locJs.includes('API.resolveAddress') && !/wx\.getLocation/.test(cityJs + locJs), '地址解析走服务端高德代理，不调用微信定位');
   // 列表页必须展示真实门店 / 商品图（不能只有 emoji 占位）
   const idxWxml = fs.readFileSync(path.join(MINI, 'pages', 'index', 'index.wxml'), 'utf8');
   const sceneWxml = fs.readFileSync(path.join(MINI, 'pages', 'scene', 'scene.wxml'), 'utf8');
   const searchWxml = fs.readFileSync(path.join(MINI, 'pages', 'search', 'search.wxml'), 'utf8');
   assert.ok(idxWxml.includes('<image') && idxWxml.includes('item.imageUrl'));
-  assert.ok(sceneWxml.includes('item.imageUrl') && sceneWxml.includes('pkg.imageUrl') && sceneWxml.includes('wm-cats'));
+  assert.ok(sceneWxml.includes('item.imageUrl') && sceneWxml.includes('pill-tabs'), '场景页商品卡需展示真实图片并支持分类/平台切换');
   assert.ok(searchWxml.includes('item.imageUrl'));
   // 高返福利专区 + 新客奖励活动与场景券融合（只展示权益标签，不展示比例）
   assert.ok(app.pages.includes('pages/benefits/benefits'), 'app.json 缺少高返福利专区页面');
@@ -64,6 +72,21 @@ test('小程序页面结构与服务端链接路径契约完整', () => {
   assert.ok(benWxml.includes('高返福利专区') && benWxml.includes('以活动页实际规则为准'), '高返专区需写明活动限制');
   assert.ok(benJs.includes('highValue') && benJs.includes('/pages/activity/activity'), '高返专区点击走活动详情页');
   assert.ok(sceneWxml.includes('item.rewardLabel') && sceneJs.includes('rewardLabel'), '场景券卡需展示高返/新客标签');
+  // 本地生活 / 外卖 / 搜索直接展示商品（不再以门店卡片聚合），商品卡展示金豆与分享收益
+  assert.ok(sceneWxml.includes('item.beansText') && sceneWxml.includes('item.shareText'), '本地生活/外卖商品卡需展示金豆与分享信息');
+  assert.ok(!sceneWxml.includes('<store-card') && !searchWxml.includes('<store-card'), '本地生活/外卖/搜索页不应再以门店卡片展示');
+  // 本地排序：本地城市商品优先 → 当地销量高优先 → 用户习惯；周边兜底商品排后
+  const sortedBySold = catalog.sortLocalList([
+    { id: 'habitOnly', scene: 'groupbuy', title: '习惯偏好', price: 50, sold: '10', brand: 'A', storeName: 'A店' },
+    { id: 'localHot', scene: 'groupbuy', title: '本地热销', price: 50, sold: '1000', brand: 'B', storeName: 'B店' },
+    { id: 'fallbackHot', scene: 'groupbuy', title: '周边热销', price: 50, sold: '9999', brand: 'C', storeName: 'C店', recommendation: { type: 'nearby_city', city: '苏州' } }
+  ], { seed: 1, hist: [{ id: 'habitOnly', platform: '美团', brand: 'A', ts: Date.now(), count: 1 }] });
+  assert.deepEqual(sortedBySold.map(x => x.id), ['localHot', 'habitOnly', 'fallbackHot'], '应先本地高销，再用户习惯，周边兜底排后');
+  const sortedByHabit = catalog.sortLocalList([
+    { id: 'brandB', scene: 'groupbuy', title: 'B', price: 50, sold: '100', brand: 'B', storeName: 'B店' },
+    { id: 'brandA', scene: 'groupbuy', title: 'A', price: 50, sold: '100', brand: 'A', storeName: 'A店' }
+  ], { seed: 1, hist: [{ id: 'other', platform: '美团', brand: 'A', ts: Date.now(), count: 1 }] });
+  assert.equal(sortedByHabit[0].id, 'brandA', '销量相同时按用户习惯排序');
   assert.equal(catalog.isHighValueActivity({ highValue: true }), true);
   assert.equal(catalog.isHighValueActivity({ actId: 138, title: '美团霸王餐活动' }), true);
   assert.equal(catalog.isHighValueActivity({ actId: 1, title: '普通活动', commissionRate: '比例1%' }), false);
@@ -134,8 +157,6 @@ test('小程序页面结构与服务端链接路径契约完整', () => {
   const grpWxml = fs.readFileSync(path.join(MINI, 'pages', 'group', 'group.wxml'), 'utf8');
   assert.ok(grpWxml.includes('brandMode') && grpWxml.includes('openBrand'));
   assert.ok(grpWxml.includes('brand-tip') && grpWxml.includes('afterText'));
-  // 外卖模板展示金豆（自身返现 + 分享可赚）
-  assert.ok(sceneWxml.includes('pkg.beansText') && sceneWxml.includes('pkg.shareText') && sceneWxml.includes('item.beansText'));
   const stores = catalog.wmStores([
     { id: 'a1', storeName: '瑞幸咖啡', title: '生椰拿铁', price: 9.9, origPrice: 19.9, imageUrl: 'https://x/1.jpg', distanceKm: 0.5, deliveryDuration: 30, deliveryFeeCents: 300, minOrderCents: 2000, sold: '100' },
     { id: 'a2', storeName: '瑞幸咖啡', title: '标准美式', price: 7.9, origPrice: 15, imageUrl: 'https://x/2.jpg', distanceKm: 0.5, sold: '50' }
@@ -238,8 +259,8 @@ test('小程序页面结构与服务端链接路径契约完整', () => {
   assert.equal(typeof catalog.ecCategories, 'function');
   const sceneJs2 = fs.readFileSync(path.join(MINI, 'pages', 'scene', 'scene.js'), 'utf8');
   const sceneWxml2 = fs.readFileSync(path.join(MINI, 'pages', 'scene', 'scene.wxml'), 'utf8');
-  assert.ok(sceneJs2.includes("['京东', '淘宝', '抖音']") && sceneJs2.includes('ecCategories'));
-  assert.ok(sceneWxml2.includes('ec-plat-tabs') && sceneWxml2.includes('ec-cat-scroll'));
+  assert.ok(sceneJs2.includes('resolvePlatformTabs') && sceneJs2.includes('ecCategories'), '电商平台选项应随中台配置动态解析');
+  assert.ok(sceneWxml2.includes('ec-plat-tabs') && sceneWxml2.includes('platformTabs') && sceneWxml2.includes('ec-cat-scroll'), '电商平台 Tab 应渲染中台下发的平台选项');
   // 消费心理学价格区间排序：先接受区间，再区间内高佣金，超出区间的高价高佣后置
   assert.deepEqual(catalog.priceBandFor({ scene: 'ec', category: '休闲食品' }), [9.9, 39.9]);
   assert.equal(catalog.priceAcceptance({ scene: 'ec', category: '休闲食品', price: 19.9 }), 3);
@@ -302,12 +323,25 @@ test('小程序分享路由与服务端契约完整，H5 路由已移除', () =>
     const src = fs.readFileSync(f, 'utf8');
     assert.ok(!src.includes('cps_wxcode_v1'), `${path.basename(f)} 仍包含已下线的 H5 会话逻辑`);
   }
-  assert.ok(fs.existsSync(path.join(MINI, 'utils', 'location.js')), '小程序缺少街道级定位模块');
+  assert.ok(fs.existsSync(path.join(MINI, 'utils', 'location.js')), '小程序缺少定位模块');
   const loc = fs.readFileSync(path.join(MINI, 'utils', 'location.js'), 'utf8');
-  assert.ok(loc.includes('wx.getLocation') && loc.includes('reverseGeo'));
+  // 定位不申请微信位置权限：location.js 封装服务端高德地址解析，并保留 IP 城市与手动兜底
+  assert.ok(!/wx\.getLocation\s*\(/.test(loc), 'location.js 不应再调用微信 getLocation');
+  assert.ok(!loc.includes('wx.getFuzzyLocation'), 'location.js 不应再调用微信模糊定位');
+  assert.ok(loc.includes('resolveAddress') && loc.includes('API.resolveAddress'), 'location.js 应封装服务端高德地址解析');
+  assert.ok(loc.includes('locateByIp') && loc.includes('setManual') && loc.includes('RADIUS_BY_ACCURACY'));
   const api = fs.readFileSync(path.join(MINI, 'utils', 'api.js'), 'utf8');
   assert.ok(api.includes('/api/locations/reverse'));
+  assert.ok(api.includes('/api/locations/resolve') && api.includes('API.resolveAddress'));
+  assert.ok(api.includes('/api/locations/search') && api.includes('/api/locations/streets'));
   assert.ok(api.includes('locQuery') && api.includes('city='));
+  // 定位页结构：省市区三滚轮 → 手动填写详细地址 → 高德解析坐标 → 保存；不再有微信定位/选点
+  const cityJs = fs.readFileSync(path.join(MINI, 'pages', 'city', 'city.js'), 'utf8');
+  assert.ok(cityJs.includes('bindPickerChange') && cityJs.includes('saveLocation') && cityJs.includes('location.resolveAddress'),
+    '定位页应为三滚轮 + 详细地址解析 + 保存');
+  assert.ok(cityJs.includes("accuracy: resolved.accuracy || 'poi'"), '地址解析成功后按精确位置保存');
+  assert.ok(!cityJs.includes('wx.getLocation') && !cityJs.includes('API.searchPlaces') && !cityJs.includes('chooseWechatLocation'),
+    '定位页不再使用微信定位、搜索候选或微信选点');
 });
 
 test('用户端不展示平台佣金比例 / 基数，前端不内置佣金比例常量', () => {

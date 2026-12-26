@@ -1,5 +1,5 @@
 {
-  "navigationBarTitleText": "选择城市",
+  "navigationBarTitleText": "选择位置",
   "usingComponents": {
     "icon": "/components/icon/icon"
   }

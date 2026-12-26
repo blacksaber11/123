@@ -1,5 +1,6 @@
 const h5 = require('../../utils/h5');
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 
 function parsePayload(raw) {
   const text = String(raw || '');
@@ -25,6 +26,7 @@ Page({
     error: ''
   },
   onLoad(query) {
+    share.init(this, query);
     const p = parsePayload(query && query.payload);
     const pageType = String(p.page || '');
     const id = h5.safeToken(p.id);
@@ -48,12 +50,13 @@ Page({
   },
   onShareAppMessage() {
     if (this.data.error) {
-      return { title: '算利聚合 · 领券省钱 · 自购返现', path: API.sharePath('/pages/index/index') };
+      return share.friend(this, { title: '算利聚合 · 领券省钱 · 自购返现', path: '/pages/index/index' });
     }
-    return {
-      title: this.data.title || '算利聚合',
-      path: API.sharePath(this.data.path)
-    };
+    return share.friend(this, { title: this.data.title || '算利聚合', path: this.data.path });
+  },
+  onShareTimeline() {
+    const title = this.data.error ? '算利聚合 · 领券省钱 · 自购返现' : (this.data.title || '算利聚合');
+    return share.timeline(this, { title });
   },
   back() {
     const pages = getCurrentPages();

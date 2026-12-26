@@ -1,39 +1,43 @@
-.city-page { padding: 20rpx 24rpx 140rpx; }
-.city-search { margin-bottom: 16rpx; }
-.cs-box { display: flex; align-items: center; gap: 12rpx; background: #fff; border-radius: 999rpx; padding: 0 24rpx; height: 76rpx; box-shadow: 0 6rpx 20rpx rgba(25, 32, 48, .05); }
-.cs-input { flex: 1; font-size: 26rpx; height: 76rpx; }
-.cs-clear { font-size: 24rpx; color: #8B93A1; padding: 8rpx 6rpx; }
+.city-page { padding: 24rpx 24rpx 60rpx; }
 
-.loc-card { display: flex; align-items: center; gap: 16rpx; background: linear-gradient(135deg, #FFF6EE, #FFEFE2); border-radius: 24rpx; padding: 20rpx 22rpx; margin-bottom: 18rpx; }
-.loc-ic { width: 68rpx; height: 68rpx; border-radius: 20rpx; background: #fff; display: flex; align-items: center; justify-content: center; flex: none; }
-.loc-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.loc-tx b { font-size: 28rpx; font-weight: 750; color: #191D26; }
-.loc-tx text { font-size: 21rpx; color: #8B93A1; margin-top: 4rpx; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.loc-btn { font-size: 22rpx; color: #E8430C; font-weight: 700; padding: 10rpx 18rpx; background: #fff; border-radius: 999rpx; flex: none; }
+.loc-card { background: #fff; border-radius: 24rpx; padding: 24rpx; margin-bottom: 20rpx; box-shadow: 0 4rpx 18rpx rgba(15, 23, 42, .04); }
 
-.city-sec-title { font-size: 24rpx; font-weight: 700; color: #5B6472; margin: 18rpx 4rpx 12rpx; display: flex; align-items: center; justify-content: space-between; }
-.cst-sub { font-size: 21rpx; font-weight: 500; color: #E8430C; }
+.sec-title { font-size: 28rpx; font-weight: 750; color: #1E2430; }
+.sec-sub { margin-top: 6rpx; margin-bottom: 16rpx; font-size: 22rpx; color: #8A93A0; line-height: 1.5; }
 
-.hot-grid { display: flex; flex-wrap: wrap; gap: 14rpx; }
-.hot-item { width: calc(25% - 11rpx); box-sizing: border-box; background: #fff; border-radius: 16rpx; padding: 18rpx 6rpx; text-align: center; font-size: 24rpx; font-weight: 600; color: #2B303B; position: relative; box-shadow: 0 4rpx 14rpx rgba(25, 32, 48, .04); }
-.hot-item.off { color: #B4BAC4; }
-.hot-tag { position: absolute; right: 4rpx; top: 2rpx; font-size: 16rpx; color: #B4BAC4; }
+/* 历史定位记录 */
+.history-card { border: 1rpx solid #FFE2D2; }
+.history-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16rpx; }
+.history-count { flex: none; font-size: 22rpx; color: #E8430C; background: #FFF3EA; border-radius: 999rpx; padding: 6rpx 16rpx; margin-top: 2rpx; }
+.history-list { margin-top: 4rpx; }
+.history-item { display: flex; align-items: center; gap: 16rpx; padding: 18rpx 0; border-bottom: 1rpx solid #F2F4F7; }
+.history-item:last-child { border-bottom: none; padding-bottom: 4rpx; }
+.history-ic { width: 56rpx; height: 56rpx; border-radius: 16rpx; background: #FFF3EA; display: flex; align-items: center; justify-content: center; flex: none; }
+.history-main { flex: 1; min-width: 0; }
+.history-label { font-size: 27rpx; color: #1E2430; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-meta { margin-top: 6rpx; font-size: 21rpx; color: #8A93A0; }
+.history-go { flex: none; font-size: 23rpx; color: #E8430C; font-weight: 650; }
 
-.cascade { display: flex; background: #fff; border-radius: 24rpx; overflow: hidden; height: 720rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .05); }
-.col { flex: 1; height: 720rpx; }
-.col-province { background: #F6F8FB; }
-.col-city { border-left: 1rpx solid #F1F3F7; border-right: 1rpx solid #F1F3F7; }
-.col-item { padding: 22rpx 12rpx; font-size: 24rpx; color: #3A4250; text-align: center; line-height: 1.35; position: relative; }
-.col-item.on { background: #fff; color: #E8430C; font-weight: 750; }
-.col-item.off { color: #B4BAC4; }
-.col-tag { display: block; font-size: 18rpx; color: #B4BAC4; margin-top: 2rpx; }
+/* 三个滚轮 */
+.wheel-wrap { border-radius: 18rpx; background: #F7F8FA; overflow: hidden; }
+.wheel-head { display: flex; padding: 16rpx 0 8rpx; font-size: 22rpx; color: #8A93A0; }
+.wheel-head text { flex: 1; text-align: center; }
+.wheel { height: 400rpx; width: 100%; }
+.wheel-item { height: 80rpx; line-height: 80rpx; text-align: center; font-size: 28rpx; color: #6B7482; padding: 0 8rpx; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wheel-item.on { color: #1E2430; font-weight: 750; }
+.picked-tip { margin-top: 14rpx; font-size: 22rpx; color: #8A93A0; line-height: 1.4; }
 
-.hit-list { background: #fff; border-radius: 24rpx; max-height: 820rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .05); }
-.hit-item { display: flex; align-items: center; gap: 12rpx; padding: 22rpx 24rpx; border-bottom: 1rpx solid #F3F5F8; }
-.hit-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.hit-tx b { font-size: 27rpx; font-weight: 700; color: #191D26; }
-.hit-tx text { font-size: 21rpx; color: #8B93A1; margin-top: 4rpx; }
-.hit-tag { font-size: 20rpx; color: #B4BAC4; }
-.hit-empty { padding: 48rpx 24rpx; text-align: center; font-size: 24rpx; color: #9AA2AD; }
+/* 详细地址 */
+.manual-input { height: 88rpx; padding: 0 24rpx; border-radius: 16rpx; background: #F7F8FA; font-size: 28rpx; color: #1E2430; }
+.resolve-line { margin-top: 16rpx; display: flex; align-items: center; gap: 10rpx; font-size: 22rpx; color: #9AA2AD; line-height: 1.5; }
+.resolve-line.ok { color: #12A673; }
+.resolve-line.fail { color: #D97706; }
+.resolve-spin { width: 22rpx; height: 22rpx; border-radius: 50%; border: 3rpx solid #FFD8C5; border-top-color: #E8430C; animation: resolve-rotate .8s linear infinite; flex: none; }
+@keyframes resolve-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-.city-confirm { position: fixed; left: 0; right: 0; bottom: 0; padding: 16rpx 24rpx calc(20rpx + env(safe-area-inset-bottom)); background: linear-gradient(180deg, rgba(244, 246, 249, 0), #F4F6F9 30%); }
+.loc-note { padding: 0 8rpx; font-size: 22rpx; color: #9AA2AD; line-height: 1.6; }
+
+/* 保存 */
+.save-wrap { margin-top: 28rpx; }
+.save-btn { height: 92rpx; line-height: 92rpx; border-radius: 999rpx; background: #E8430C; color: #fff; font-size: 30rpx; font-weight: 750; box-shadow: 0 10rpx 24rpx rgba(232, 67, 12, .25); }
+.save-btn::after { border: none; }

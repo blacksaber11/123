@@ -439,6 +439,14 @@ test('后端验收：金豆 / 推客 / 提现 / 后台（BEAN、PROMO、WITHDRAW
     // B 绑定 A，下单（未通过其他推客链接，自然进入）：B 自购 252 + A 直邀分享佣金 144
     const placed = await clickAndOrder(B, 'p1', 'acc-b-order-0001');
     bOrderId = placed.orderId;
+    // 已付款但未确认收货/未结算，也应视为已完成首单（上级邀请列表不再显示“待首单”）
+    let invAfterOrder = await userCall(A, 'GET', '/api/invites');
+    assert.equal(invAfterOrder.status, 200, invAfterOrder.text);
+    assert.equal(invAfterOrder.data.items.find(i => i.inviteeId === B.user.id).valid, true, '下单后应显示已完成首单');
+    assert.equal(invAfterOrder.data.validInvitees, 1);
+    let ovAfterOrder = await userCall(A, 'GET', '/api/promoter/overview');
+    assert.equal(ovAfterOrder.status, 200, ovAfterOrder.text);
+    assert.equal(ovAfterOrder.data.validInvitees, 1, '推客概览直邀有效用户应同步包含已下单用户');
     await confirmAndSettle(B, bOrderId, 'ACC-B-1');
     let bAcc = await userCall(B, 'GET', '/api/beans/account');
     assert.equal(bAcc.data.availableBeans, 252);

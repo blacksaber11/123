@@ -50,6 +50,14 @@
         <text>申请流程：提交申请 → 平台资质审核 → 按付款说明付款并上传凭证 → 平台确认收款后开通团长身份并设置有效期。</text>
       </view>
 
+      <view class="card" bindtap="toggleAgree">
+        <view class="row gap">
+          <icon name="{{agreed ? 'check' : 'info'}}" color="{{agreed ? 'brand' : 'gray'}}" size="{{34}}" />
+          <text class="small">我已阅读并同意<text style="color:#FF6A1F;font-weight:700" data-name="团长入驻协议" catchtap="openDoc">《团长入驻协议》</text>，并知悉平台不承诺收益、不参与商品交易与售后。</text>
+        </view>
+      </view>
+      <view class="small muted" style="line-height:1.7;margin:0 4rpx 16rpx">免责提示：申请资格、费用、有效期、考核与续费以本页说明及协议为准；平台审核不保证通过，违规或考核不达标可暂停 / 终止资格；团长仅可查看本团脱敏汇总，不查看团员个人订单明细、手机号 / 实名与上游渠道信息。</view>
+
       <button class="btn block" bindtap="submit" loading="{{submitting}}" disabled="{{submitting || !leader || !leader.eligible}}">{{submitting ? '正在提交…' : '提交团长申请'}}</button>
       <view class="small muted" style="text-align:center;margin-top:14rpx" bindtap="goIntro">查看角色体系与权益说明 ›</view>
     </block>
@@ -116,8 +124,33 @@
         <text>申请流程：提交申请 → 平台审核资质与城市可授权状态 → 付款并上传凭证 → 平台确认收款后开通城市代理与合作伙伴账号。到期未续费将释放城市。</text>
       </view>
 
+      <view class="card" bindtap="toggleAgree">
+        <view class="row gap">
+          <icon name="{{agreed ? 'check' : 'info'}}" color="{{agreed ? 'brand' : 'gray'}}" size="{{34}}" />
+          <text class="small">我已阅读并同意<text style="color:#FF6A1F;font-weight:700" data-name="区域代理合作协议" catchtap="openDoc">《区域代理合作协议》</text>，并知悉平台不承诺收益、不参与商品交易与售后。</text>
+        </view>
+      </view>
+      <view class="small muted" style="line-height:1.7;margin:0 4rpx 16rpx">免责提示：授权城市、费用、有效期、年度考核与续费以本页说明及协议为准；平台审核不保证通过，违规或考核不达标可暂停 / 终止授权并释放城市；区域代理仅可查看授权城市脱敏名单与本组织订单贡献，不查看全平台订单、用户隐私与上游渠道数据。</view>
+
       <button class="btn block" bindtap="submit" loading="{{submitting}}" disabled="{{submitting || !selectedCity}}">{{submitting ? '正在提交…' : '提交区域代理申请'}}</button>
       <view class="small muted" style="text-align:center;margin-top:14rpx" bindtap="goIntro">查看角色体系与权益说明 ›</view>
     </block>
+  </view>
+
+  <!-- 协议弹层：团长入驻协议 / 区域代理合作协议 -->
+  <view class="sheet-mask" wx:if="{{docSheet}}" bindtap="closeDoc"></view>
+  <view class="sheet" wx:if="{{docSheet}}">
+    <view class="sheet-title">{{docSheet.name}}</view>
+    <view class="sheet-sub">请完整阅读以下条款，点击下方可切换查看相关协议</view>
+    <scroll-view scroll-y class="doc-scroll">
+      <view class="doc-p" wx:for="{{docSheet.paragraphs}}" wx:key="index">{{item}}</view>
+    </scroll-view>
+    <view class="small muted" style="text-align:center;padding:8rpx 24rpx">
+      相关文档：
+      <text style="color:#FF6A1F;font-weight:700" data-name="团长入驻协议" catchtap="openDoc">《团长入驻协议》</text> ·
+      <text style="color:#FF6A1F;font-weight:700" data-name="区域代理合作协议" catchtap="openDoc">《区域代理合作协议》</text> ·
+      <text style="color:#FF6A1F;font-weight:700" data-name="用户协议" catchtap="openDoc">《用户协议》</text>
+    </view>
+    <view class="sheet-actions"><button class="btn ghost" bindtap="closeDoc">关闭</button></view>
   </view>
 </view>

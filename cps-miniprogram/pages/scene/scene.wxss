@@ -173,3 +173,59 @@
 
 /* 场景说明：从顶部挪到底部弱化展示 */
 .scene-note { margin: 28rpx 6rpx 8rpx; font-size: 21rpx; color: #9AA2AD; line-height: 1.5; text-align: center; }
+
+/* 定位提示：未定位时可点击开启附近推荐 */
+.loc-hint { line-height: 1.5; }
+.loc-hint-action { color: #F0506E; font-weight: 600; }
+
+/* ===== 拼多多式筛选栏：综合▾ / 销量 / 价格⇅ / 筛选 ===== */
+.pdd-wrap { position: sticky; top: 0; z-index: 30; margin: 0 0 12rpx; }
+.pdd-bar { display: flex; align-items: center; height: 84rpx; background: #fff; border-radius: 20rpx; box-shadow: 0 4rpx 16rpx rgba(17, 24, 39, .06); position: relative; z-index: 42; }
+.pdd-tab { flex: 1; height: 100%; display: flex; align-items: center; justify-content: center; gap: 8rpx; font-size: 27rpx; color: #4B5563; font-weight: 600; position: relative; }
+.pdd-tab.on { color: #E8430C; font-weight: 800; }
+.pdd-tab-filter { border-left: 1rpx solid #EEF0F3; }
+.pdd-caret { width: 0; height: 0; border-left: 9rpx solid transparent; border-right: 9rpx solid transparent; border-top: 11rpx solid #9AA2AD; transition: transform .15s; }
+.pdd-tab.on .pdd-caret { border-top-color: #E8430C; }
+.pdd-caret.up { transform: rotate(180deg); }
+.pdd-price-arrows { display: flex; flex-direction: column; gap: 5rpx; }
+.pdd-arr { width: 0; height: 0; border-left: 8rpx solid transparent; border-right: 8rpx solid transparent; }
+.pdd-arr.up { border-bottom: 10rpx solid #C2C8D0; }
+.pdd-arr.down { border-top: 10rpx solid #C2C8D0; }
+.pdd-arr.up.active { border-bottom-color: #E8430C; }
+.pdd-arr.down.active { border-top-color: #E8430C; }
+.pdd-filter-ic { display: flex; flex-direction: column; gap: 5rpx; width: 28rpx; }
+.pdd-filter-ic .l1, .pdd-filter-ic .l2, .pdd-filter-ic .l3 { height: 3rpx; background: #9AA2AD; border-radius: 2rpx; }
+.pdd-filter-ic .l1 { width: 28rpx; }
+.pdd-filter-ic .l2 { width: 20rpx; }
+.pdd-filter-ic .l3 { width: 24rpx; }
+.pdd-tab-filter.on .pdd-filter-ic .l1, .pdd-tab-filter.on .pdd-filter-ic .l2, .pdd-tab-filter.on .pdd-filter-ic .l3 { background: #E8430C; }
+.pdd-filter-num { position: absolute; top: 8rpx; right: 22rpx; min-width: 26rpx; height: 26rpx; line-height: 26rpx; text-align: center; font-size: 18rpx; color: #fff; background: #E8430C; border-radius: 999rpx; padding: 0 6rpx; box-sizing: border-box; }
+.pdd-menu { position: absolute; left: 0; top: 88rpx; width: 300rpx; background: #fff; border-radius: 20rpx; padding: 10rpx 0; box-shadow: 0 12rpx 36rpx rgba(17, 24, 39, .16); z-index: 44; }
+.pdd-menu-item { padding: 24rpx 32rpx; font-size: 27rpx; color: #4B5563; line-height: 1.4; }
+.pdd-menu-item.on { color: #E8430C; font-weight: 800; }
+.pdd-chips { display: flex; flex-wrap: wrap; gap: 10rpx; padding: 12rpx 2rpx 0; }
+.pdd-chip { font-size: 22rpx; color: #E8430C; background: #FFF1E8; padding: 6rpx 16rpx; border-radius: 999rpx; }
+.pdd-mask { position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: rgba(17, 24, 39, .35); z-index: 38; }
+
+/* 筛选抽屉 */
+.pdd-drawer-mask { position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: rgba(17, 24, 39, .45); z-index: 80; }
+.pdd-drawer { position: fixed; left: 0; right: 0; bottom: 0; max-height: 78vh; background: #fff; border-radius: 28rpx 28rpx 0 0; z-index: 81; display: flex; flex-direction: column; overflow: hidden; padding-bottom: env(safe-area-inset-bottom); }
+.pdd-drawer-h { display: flex; align-items: center; justify-content: space-between; padding: 28rpx 32rpx 18rpx; }
+.pdd-drawer-title { font-size: 32rpx; font-weight: 800; color: #191D26; }
+.pdd-drawer-close { width: 52rpx; height: 52rpx; line-height: 48rpx; text-align: center; font-size: 40rpx; color: #8B93A1; }
+.pdd-drawer-body { padding: 0 32rpx 16rpx; box-sizing: border-box; max-height: 58vh; }
+.pdd-sec { padding: 18rpx 0 6rpx; }
+.pdd-sec-t { font-size: 26rpx; font-weight: 700; color: #191D26; margin-bottom: 16rpx; }
+.pdd-opts { display: flex; flex-wrap: wrap; gap: 16rpx; }
+.pdd-opt { padding: 14rpx 26rpx; border-radius: 14rpx; background: #F5F6F8; color: #4B5563; font-size: 25rpx; line-height: 1.35; border: 2rpx solid transparent; }
+.pdd-opt.on { background: #FFF3EC; color: #E8430C; border-color: #FFB48F; font-weight: 700; }
+.pdd-drawer-foot { display: flex; gap: 20rpx; padding: 18rpx 32rpx 24rpx; border-top: 1rpx solid #F0F1F3; }
+.pdd-btn { flex: 1; height: 84rpx; line-height: 84rpx; text-align: center; border-radius: 999rpx; font-size: 28rpx; font-weight: 800; }
+.pdd-btn.ghost { background: #F5F6F8; color: #4B5563; }
+.pdd-btn.primary { background: linear-gradient(135deg, #FF9A2E, #FF4B0F); color: #fff; }
+
+/* ===== 位置/距离快捷筛选（酒店/外卖/闪购/团购） ===== */
+.dist-quick { display: flex; align-items: center; gap: 12rpx; padding: 0 4rpx 16rpx; flex-wrap: wrap; }
+.dist-quick-label { font-size: 24rpx; color: #8B93A1; margin-right: 2rpx; }
+.dist-quick-chip { font-size: 24rpx; color: #4B5563; background: #F3F4F6; border-radius: 999rpx; padding: 10rpx 24rpx; line-height: 1.2; border: 1rpx solid transparent; }
+.dist-quick-chip.on { color: #E8430C; background: #FFF1E8; border-color: #F8B79C; font-weight: 800; }

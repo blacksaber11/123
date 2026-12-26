@@ -51,6 +51,13 @@ test('同步目录本地场景分别取样：团购占满时不挤掉酒店/景�
   assert.equal(byScene.ticket, 3, '景点门票商品不应被团购挤掉');
   assert.equal(byScene.waimai, 3, '外卖商品不应被团购挤掉');
   assert.ok((byScene.groupbuy || 0) > 0, '团购商品应正常返回');
+  const removedId = 'removed_delta_product';
+  await ctx.store.insert('products', removedId, mk(removedId, 'groupbuy', 9000));
+  const deltaSince = Date.now() - 1;
+  const removedProduct = await ctx.store.get('products', removedId);
+  await ctx.store.update('products', removedId, { status: 'offline', updatedAt: Date.now() }, { expectedVersion: removedProduct._v });
+  const delta = await catalog.syncCatalogPublic(ctx, null, { city, light: '1', v: '10', since: deltaSince });
+  assert.ok(delta.removedIds.includes(removedId), '增量同步应通知客户端删除已下架商品');
   // 列表接口（登录用户）也不应再因默认价格治理把大量商品隐藏
   const user = await ctx.store.insert('users', 'u_scene_1', {
     id: 'u_scene_1', nickname: '列表测试用户', role: 'user', level: 1, opened: true, status: 'active', createdAt: now, updatedAt: now

@@ -10,6 +10,8 @@
  *   自动打款任务会跳过，不影响现有手工打款流程。
  */
 const crypto = require('node:crypto');
+const http = require('node:http');
+const https = require('node:https');
 
 const DEFAULT_TIMEOUT_MS = 12000;
 const STATE_SUCCESS = new Set(['SUCCESS']);
@@ -103,22 +105,65 @@ async function requestV3(c, { method, apiPath, body, fetchImpl, timeoutMs }) {
     mchId: c.mchId, certSerialNo: c.certSerialNo, privateKey: c.privateKey,
     method, urlPath: apiPath, bodyText
   });
-  const doFetch = fetchImpl || globalThis.fetch;
+  // 显式指定标准语言头：Node 内置 fetch 默认的 Accept-Language 会被微信支付网关拒绝（406 / 连接 terminated）
+  headers['Accept-Language'] = 'zh-CN';
   const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
   let res;
   let text;
   try {
-    res = await doFetch(url, { method, headers, ...(body === undefined ? {} : { body: bodyText }), signal: controller.signal });
-    text = await res.text();
+    if (fetchImpl) {
+      // 单测/注入场景沿用自己的 fetch 实现
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ms);
+      try {
+        const r = await fetchImpl(url, { method, headers, ...(body === undefined ? {} : { body: bodyText }), signal: controller.signal });
+        res = { ok: r.ok, status: r.status };
+        text = await r.text();
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      // 使用 Node 原生 https：Node 内置 fetch(undici) 请求微信支付网关会偶发 “terminated”，
+      // 导致绑定分账接收方/商家转账直接失败；原生 https 连接稳定（含 TLS/keep-alive 与标准头）
+      const u = new URL(url);
+      const lib = u.protocol === 'http:' ? http : https;
+      const payload = body === undefined ? null : bodyText;
+      const reqHeaders = { ...headers };
+      if (payload !== null) reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+      const r = await new Promise((resolve, reject) => {
+        const req = lib.request({
+          protocol: u.protocol,
+          hostname: u.hostname,
+          port: u.port || undefined,
+          path: `${u.pathname}${u.search}`,
+          method,
+          headers: reqHeaders
+        }, (resp) => {
+          const chunks = [];
+          resp.on('data', (d) => chunks.push(d));
+          resp.on('end', () => resolve({
+            ok: resp.statusCode >= 200 && resp.statusCode < 300,
+            status: resp.statusCode,
+            text: Buffer.concat(chunks).toString('utf8')
+          }));
+        });
+        req.setTimeout(ms, () => {
+          const e = new Error('timeout');
+          e.name = 'AbortError';
+          req.destroy(e);
+        });
+        req.on('error', reject);
+        if (payload !== null && method !== 'GET' && method !== 'HEAD') req.write(payload);
+        req.end();
+      });
+      res = { ok: r.ok, status: r.status };
+      text = r.text;
+    }
   } catch (e) {
     const err = new Error(e && e.name === 'AbortError' ? '微信支付请求超时' : `微信支付请求失败：${(e && e.message) || e}`);
     err.retryable = true;
     err.unknown = true;
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
   const json = parseResponseBody(text);
   if (!res.ok) {

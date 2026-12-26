@@ -13,7 +13,9 @@
 .act-scene { font-size: 22rpx; font-weight: 700; color: #FF6A1F; background: #FFF1E8; padding: 8rpx 18rpx; border-radius: 999rpx; }
 .act-save { font-size: 22rpx; font-weight: 800; color: #fff; background: linear-gradient(135deg, #FF7A18, #FF3B30); padding: 8rpx 18rpx; border-radius: 999rpx; box-shadow: 0 6rpx 14rpx rgba(255, 59, 48, .24); }
 .act-title { margin-top: 20rpx; font-size: 34rpx; font-weight: 800; color: #1F2329; line-height: 1.45; }
-.act-rules { margin-top: 14rpx; font-size: 25rpx; color: #7A8291; line-height: 1.75; }
+.act-rules { margin-top: 14rpx; font-size: 25rpx; color: #7A8291; line-height: 1.75; white-space: pre-wrap; }
+.act-detail-row { display: flex; gap: 14rpx; margin-top: 12rpx; font-size: 22rpx; line-height: 1.5; color: #5C6472; }
+.act-detail-label { flex: none; color: #98A1AF; }
 
 .act-action { margin-bottom: 20rpx; }
 .act-main-btn { height: 92rpx !important; line-height: 92rpx !important; border-radius: 24rpx !important; font-size: 30rpx !important; font-weight: 800 !important; letter-spacing: 1rpx; }

@@ -5,6 +5,7 @@ const catalog = require('../services/catalog');
 const cityCatalog = require('../services/cityCatalog');
 const nearbyCatalog = require('../services/nearbyCatalog');
 const geoReverse = require('../services/geoReverse');
+const locationDictionary = require('../services/locationDictionary');
 const promoters = require('../services/promoters');
 const ordersSvc = require('../services/orders');
 const finance = require('../services/finance');
@@ -15,6 +16,7 @@ const activityLinks = require('../services/activityLinks');
 const claimsSvc = require('../services/claims');
 const rolesSvc = require('../services/roles');
 const { getPromoterLevels, getCommissionConfig, getWithdrawRules, getSystemParams, audit } = require('../services/config');
+const { isFirstOrderStatus } = require('../domain/orders');
 const { badRequest, forbidden, notFound, conflict, yuan, newId } = require('../util');
 const { safeJsonParse } = require('../util');
 
@@ -93,6 +95,13 @@ function registerUserRoutes(router) {
   });
   router.get('/api/auth/me', { auth: 'user_optional' }, async (h) => {
     if (!h.user) return { user: null, csrfToken: null };
+    // 冷启动校验会话时刷新最近活跃时间（5 分钟内不重复写库，降低数据库压力）
+    try {
+      const now = Date.now();
+      if (!h.user.lastActiveAt || now - Number(h.user.lastActiveAt) > 5 * 60 * 1000) {
+        await h.ctx.store.update('users', h.user.id, { lastActiveAt: now, updatedAt: now });
+      }
+    } catch (e) { /* 活跃时间写入失败不影响会话返回 */ }
     return { user: auth.publicUser(h.user), csrfToken: h.session ? h.session.csrfSecret : null };
   });
   router.post('/api/auth/phone', { auth: 'user', signed: true }, async (h) => {
@@ -112,12 +121,32 @@ function registerUserRoutes(router) {
     }
     const city = cityObj ? cityObj.name : rawCity;
     if (!city) throw badRequest('位置城市不能为空');
-    const patch = { city, updatedAt: Date.now() };
-    const district = String(h.body.district || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 30);
-    const street = String(h.body.street || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 30);
+    const now = Date.now();
+    const clean = (v, max) => String(v || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max);
+    const patch = { city, locationUpdatedAt: now, lastActiveAt: now, updatedAt: now };
+    const rawProvince = clean(h.body.province, 30);
+    const province = rawProvince || (cityObj && cityObj.province) || h.user.province || '';
+    if (province) patch.province = province;
+    const district = clean(h.body.district, 30);
+    const street = clean(h.body.street, 30);
+    const community = clean(h.body.community, 48);
+    const address = clean(h.body.address || h.body.label, 80);
     if (district) patch.district = district;
     if (street) patch.street = street;
-    if (coords) {
+    if (community) patch.community = community;
+    // 完整地址：优先使用客户端上报的定位标签（市 · 区 · 街道），否则按已有字段拼接
+    const fullAddr = address || [city, district, community || street].filter(Boolean).join(' · ');
+    if (fullAddr) patch.address = fullAddr;
+    const source = clean(h.body.source, 20).toLowerCase();
+    if (source && /^(gps|ip|fuzzy|manual|manual_poi|manual_street|manual_district|manual_city|manual_community|fallback|wx|network|wx_choose|wx_poi|shared|dictionary)$/.test(source)) patch.locationSource = source;
+    const accuracy = clean(h.body.accuracy, 12).toLowerCase();
+    if (/^(poi|street|district|city)$/.test(accuracy)) {
+      patch.locationAccuracy = accuracy;
+      if (h.body.precise === undefined) patch.locationPrecise = accuracy === 'poi' || accuracy === 'street';
+    }
+    if (h.body.precise !== undefined) patch.locationPrecise = !!h.body.precise;
+    // 只有 poi / street 级（或未声明精度的旧客户端）才落库坐标；区县 / 城市级不保存坐标
+    if (coords && (!accuracy || accuracy === 'poi' || accuracy === 'street')) {
       patch.geo = { lat: Math.round(coords.lat * 1e6) / 1e6, lng: Math.round(coords.lng * 1e6) / 1e6 };
       const areaId = String(h.body.areaId || '').trim().slice(0, 64);
       if (areaId) patch.areaId = areaId;
@@ -147,32 +176,159 @@ function registerUserRoutes(router) {
     const areas = cityName ? nearbyCatalog.listAreas(cityName) : [];
     return { city: cityName, areas, total: areas.length };
   });
-  // 经纬度反查最近已收录城市（小程序定位后使用）
+  // 定位能力：本地行政区划 + 共享地点字典 + 高德 Web 服务地址解析（AMAP_WEB_KEY）
+  // 输入详细地址后解析出坐标用于附近推荐；只返回匹配结果，不记录原始地址。
   router.get('/api/locations/resolve', { auth: 'user_optional' }, async (h) => {
-    const coords = nearbyCatalog.normalizeCoords(h.query.lat, h.query.lng);
-    if (!coords) throw badRequest('经纬度不合法');
-    const city = nearbyCatalog.resolveCityByCoords(coords.lat, coords.lng);
-    return { ok: true, coords, city: city || null };
+    const lat = h.query.lat;
+    const lng = h.query.lng;
+    if (lat !== undefined && lng !== undefined) {
+      const coords = nearbyCatalog.normalizeCoords(lat, lng);
+      if (!coords) throw badRequest('经纬度不合法');
+      const city = nearbyCatalog.resolveCityByCoords(coords.lat, coords.lng);
+      const location = locationDictionary.reverseByDictionary({
+        lat: coords.lat, lng: coords.lng,
+        address: String(h.query.address || '').slice(0, 120),
+        name: String(h.query.name || '').slice(0, 60),
+        city: String(h.query.city || '').slice(0, 30),
+        accuracy: String(h.query.accuracy || '').slice(0, 12)
+      });
+      return { ok: true, coords, city: city || null, location };
+    }
+    const address = String(h.query.address || h.query.keyword || '').trim().slice(0, 120);
+    if (!address) throw badRequest('请输入小区、商场或街道名称');
+    const cityInput = String(h.query.city || '').trim().slice(0, 30);
+    const candidates = await locationDictionary.searchPlaces(h.ctx, { keyword: address, city: cityInput, limit: 8 });
+    const precise = candidates.find((c) => c.lat !== null && c.accuracy !== 'district' && c.accuracy !== 'city');
+    if (precise) {
+      const place = locationDictionary.canonicalize(Object.assign({}, precise, {
+        name: precise.name, address: precise.address || address, source: 'dictionary'
+      }));
+      const city = nearbyCatalog.resolveCityByCoords(place.lat, place.lng);
+      return {
+        ok: true, coords: { lat: place.lat, lng: place.lng }, city: city || null, place,
+        location: place, candidates, accuracy: place.accuracy
+      };
+    }
+    // 配置了高德 / 腾讯地图 Web 服务 Key 时，优先用官方 POI / 地理编码解析出精确坐标（写入位置用于附近推荐）
+    if (geoReverse.mapConfigured(h.ctx).poi) {
+      const result = await geoReverse.geocodeAddress(h.ctx, address, cityInput);
+      if (result && result.coords) {
+        const city = nearbyCatalog.resolveCityByCoords(result.coords.lat, result.coords.lng);
+        return {
+          ok: true, coords: result.coords, city: city || null, place: result,
+          candidates: Array.isArray(result.candidates) ? result.candidates : [],
+          accuracy: result.accuracy || 'street'
+        };
+      }
+    }
+    // 无共享地点且地图未命中时按行政区划解析为区县 / 城市级（不带坐标）
+    const parsed = locationDictionary.canonicalize({ address, city: cityInput, source: 'dictionary' });
+    if (parsed.city) {
+      return {
+        ok: true, coords: null, city: cityCatalog.findCity(parsed.city) || null, place: parsed,
+        location: parsed, candidates, accuracy: parsed.accuracy
+      };
+    }
+    throw badRequest('未找到该地址，请补充区县或附近地标');
   });
-  // 街道级逆地理编码：返回 市 · 区 · 街道/最近道路，用于首页定位标签与同城筛选
+  // 地点搜索：先查共享地点字典（带坐标，可选确认），再匹配行政区划区县 / 城市；不依赖任何地图商 Key
+  router.get('/api/locations/search', { auth: 'user_optional' }, async (h) => {
+    const keyword = String(h.query.keyword || h.query.address || '').trim().slice(0, 60);
+    if (!keyword) throw badRequest('请输入小区、商场或街道名称');
+    const cityRaw = String(h.query.city || '').trim().slice(0, 30);
+    const city = cityRaw ? cityCatalog.normalizeCityInput(cityRaw) : '';
+    const district = String(h.query.district || '').trim().slice(0, 30);
+    const candidates = await locationDictionary.searchPlaces(h.ctx, { keyword, city, district, limit: 8 });
+    return { ok: true, city, keyword, candidates, total: candidates.length, configured: true, source: 'dictionary' };
+  });
+  // 区县下街道列表：来自共享地点字典（用户选点 / 手动提交积累），无 Key 也可用
+  router.get('/api/locations/streets', { auth: 'user_optional' }, async (h) => {
+    const city = String(h.query.city || '').trim().slice(0, 30);
+    const district = String(h.query.district || '').trim().slice(0, 30);
+    if (!district) throw badRequest('请先选择区县');
+    const streets = await locationDictionary.listStreets(h.ctx, { city, district });
+    return { ok: true, city, district, streets, total: streets.length, configured: true, source: 'dictionary' };
+  });
   /* 合规 IP 城市定位：不调用微信精确位置接口，按请求 IP 返回城市用于同城商品与附近展示 */
   router.get('/api/locations/ip', { auth: 'user_optional' }, async (h) => {
     const ipLocate = require('../services/ipLocate');
-    const ip = (h.meta && h.meta.ip) || (h.req && h.req.headers && (h.req.headers['x-real-ip'] || h.req.headers['x-forwarded-for'])) || '';
+    const headers = (h.req && h.req.headers) || {};
+    const metaIp = (h.meta && h.meta.ip) || '';
+    const hdrIp = headers['x-real-ip'] || String(headers['x-forwarded-for'] || '').split(',')[0];
+    // 反向代理场景下 socket 地址常为内网/本机，此时回退到代理转发的真实客户端 IP
+    let ip = metaIp;
+    if ((!ip || ipLocate.isPrivateIp(ip)) && hdrIp) ip = String(hdrIp).trim();
     const res = await ipLocate.locateByIp(ip, { fetchImpl: h.ctx.fetchImpl });
     if (res && res.ok) return { located: true, province: res.province || '', city: res.city || '', source: 'ip' };
     return { located: false, reason: (res && res.reason) || 'UNKNOWN' };
   });
+  // 逆地理（无 Key）：解析地址文本或按坐标落到最近城市；仅 poi / street 级结果携带坐标
   router.get('/api/locations/reverse', { auth: 'user_optional' }, async (h) => {
     const coords = nearbyCatalog.normalizeCoords(h.query.lat, h.query.lng);
-    if (!coords) throw badRequest('经纬度不合法');
-    const res = await geoReverse.reverseGeocode(h.ctx, coords.lat, coords.lng);
-    // 定位后后台预热该网格附近商品（外卖 / 到店），提升最近门店与套餐数量；失败静默
-    try {
-      const cityObj = res && res.city ? cityCatalog.findCity(res.city) : null;
-      if (cityObj) nearbyCatalog.ensureNearbySynced(h.ctx, { city: cityObj, lat: coords.lat, lng: coords.lng, radiusKm: 5 }).catch(() => {});
-    } catch (e) {}
-    return res || { ok: true, coords, city: '', district: '', street: '', label: '', cityInfo: null, precise: false, source: 'none' };
+    const address = String(h.query.address || '').trim().slice(0, 120);
+    if (!coords && !address) throw badRequest('经纬度不合法');
+    const loc = locationDictionary.reverseByDictionary({
+      lat: coords && coords.lat, lng: coords && coords.lng,
+      address,
+      name: String(h.query.name || '').slice(0, 60),
+      city: String(h.query.city || '').slice(0, 30),
+      accuracy: String(h.query.accuracy || '').slice(0, 12),
+      source: String(h.query.source || 'dictionary').slice(0, 20)
+    });
+    const cityObj = loc.city ? cityCatalog.findCity(loc.city) : null;
+    // 只有精确位置才后台预热附近网格；模糊 / 城市级不预热、不参与距离
+    if (loc.precise && coords && String(h.query.nearby || '') !== '0' && cityObj) {
+      try {
+        nearbyCatalog.ensureNearbySynced(h.ctx, { city: cityObj, lat: coords.lat, lng: coords.lng, radiusKm: loc.radius || 5 }).catch(() => {});
+      } catch (e) {}
+    }
+    return {
+      ok: true,
+      coords: loc.precise ? { lat: loc.lat, lng: loc.lng } : coords,
+      province: loc.province, city: loc.city, district: loc.district, street: loc.street, community: loc.community,
+      label: loc.label, shortLabel: loc.shortLabel,
+      cityInfo: cityObj ? { name: cityObj.name, short: cityObj.short, cityId: cityObj.cityId, province: cityObj.province || '' } : null,
+      lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy, precise: loc.precise, radius: loc.radius,
+      displayHint: loc.displayHint, source: loc.source
+    };
+  });
+  // 微信选点 / 手动选择确认：服务端归一化为统一位置模型，并沉淀到共享地点字典（可在客户端选择不共享）
+  router.post('/api/locations/confirm', { auth: 'user_optional', signed: false, publicWrite: true }, async (h) => {
+    const b = h.body || {};
+    const loc = locationDictionary.canonicalize({
+      name: b.name, community: b.community, address: b.address,
+      province: b.province, city: b.city, district: b.district, street: b.street,
+      lat: b.lat, lng: b.lng, accuracy: b.accuracy,
+      source: String(b.source || 'wx_choose').slice(0, 20)
+    });
+    if (!loc.city) throw badRequest('未能识别所在城市，请重新选择');
+    let saved = null;
+    if (loc.precise && (loc.accuracy === 'poi' || loc.accuracy === 'street') && b.share !== false) {
+      try {
+        saved = await locationDictionary.savePlace(h.ctx, loc, {
+          source: String(b.source || 'wx_choose').slice(0, 20),
+          userId: h.user ? h.user.id : ''
+        });
+      } catch (e) { saved = null; }
+    }
+    return { ok: true, location: loc, saved: !!saved };
+  });
+  // 手动补充小区 / 街道（共享地点上报）：只接受带真实坐标的 poi / street 级地点
+  router.post('/api/locations/submit', { auth: 'user_optional', signed: false, publicWrite: true }, async (h) => {
+    const b = h.body || {};
+    const name = String(b.name || b.community || '').trim().slice(0, 60);
+    if (!name) throw badRequest('请填写小区或街道名称');
+    const loc = locationDictionary.canonicalize({
+      name, address: b.address, province: b.province, city: b.city, district: b.district, street: b.street,
+      lat: b.lat, lng: b.lng, accuracy: b.accuracy || 'poi', source: b.source || 'user'
+    });
+    if (!loc.city) throw badRequest('未能识别所在城市，请先选择城市');
+    if (!loc.precise) throw badRequest('请通过微信选点或填写有效坐标后再提交');
+    const saved = await locationDictionary.savePlace(h.ctx, loc, {
+      source: String(b.source || 'user').slice(0, 20),
+      userId: h.user ? h.user.id : ''
+    });
+    return { ok: true, location: loc, place: saved || null };
   });
   router.post('/api/user/realname', { auth: 'user', signed: true }, async (h) => {
     const res = await auth.verifyRealName(h.ctx, h.user, h.body, h.meta);
@@ -367,7 +523,7 @@ function registerUserRoutes(router) {
     for (const r of relations) {
       const u = await h.ctx.store.get('users', r.inviteeId);
       if (!u) continue;
-      const valid = (await h.ctx.store.findBy('orders', 'buyerId', u.id)).some(o => o.status === 'credited');
+      const valid = (await h.ctx.store.findBy('orders', 'buyerId', u.id)).some(o => isFirstOrderStatus(o.status));
       items.push({ inviteeId: u.id, nickname: require('../util').maskNickname(u.nickname), lockedUntil: r.lockedUntil, valid, status: r.status });
     }
     const code = encodeURIComponent(h.user.inviteCode || '');
@@ -377,7 +533,7 @@ function registerUserRoutes(router) {
       miniPath: `/pages/index/index?inviteCode=${code}`,
       inviteLink: '',
       directInvitees: items.length, validInvitees: items.filter(i => i.valid).length, items,
-      note: '邀请仅用于等级统计（直邀有效用户），不产生人头奖励；15天内未使用小程序下单将自动解绑，解绑后可重新绑定；两个账号不可互为下级'
+      note: '邀请仅用于等级统计（直邀有效用户），不产生人头奖励；首次绑定后不可改绑；15天内未使用小程序下单将自动解绑，解绑后可重新绑定；两个账号不可互为下级'
     };
   });
   router.post('/api/invites/bind', { auth: 'user', signed: true }, async (h) => { assertNotEmployee(h); return promoters.bindInvite(h.ctx, h.user, h.body, h.meta); });
@@ -422,6 +578,12 @@ function registerUserRoutes(router) {
     const amountYuan = Number(h.query.amount);
     if (!Number.isFinite(amountYuan) || amountYuan <= 0) throw badRequest('金额不合法');
     return withdrawSvc.withdrawPreview(h.ctx, h.user, Math.round(amountYuan * 100));
+  });
+  // 提现前需绑定微信账户成为分账接收者：查询状态 / 主动绑定
+  router.get('/api/withdraw/receiver', { auth: 'user' }, async (h) => profitSharingSvc.getReceiverStatus(h.ctx, h.user));
+  router.post('/api/withdraw/receiver/bind', { auth: 'user', signed: true, finRate: 'withdrawPerMin' }, async (h) => {
+    assertNotEmployee(h);
+    return profitSharingSvc.bindReceiverForWithdraw(h.ctx, h.user, h.meta);
   });
   router.get('/api/withdraws', { auth: 'user' }, async (h) => { assertNotEmployee(h); return withdrawSvc.listUserWithdraws(h.ctx, h.user); });
   router.post('/api/withdraws', { auth: 'user', signed: true, finRate: 'withdrawPerMin' }, async (h) => { assertNotEmployee(h); return withdrawSvc.createWithdraw(h.ctx, h.user, h.body, h.meta); });

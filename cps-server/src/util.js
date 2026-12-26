@@ -106,9 +106,31 @@ function clientIp(req) {
   return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
+/** 销量文本转数值（支持 1.2万+ / 3.4k 等写法） */
+function soldToNumber(v) {
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : 0;
+  const s = String(v == null ? '' : v).replace(/,/g, '');
+  const m = s.match(/([\d.]+)\s*(万|w|k)?/i);
+  if (!m) return 0;
+  let n = parseFloat(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const unit = String(m[2] || '').toLowerCase();
+  if (unit === '万' || unit === 'w') n *= 10000;
+  else if (unit === 'k') n *= 1000;
+  return Math.round(n);
+}
+
+/** 同步商品默认排序权重：销量 + 佣金率越高越靠前，避免无权重商品被随机挤压（范围 1-95） */
+function productSortWeight(commissionRate, sold) {
+  const sales = soldToNumber(sold);
+  const rate = Math.max(0, Number(commissionRate) || 0);
+  const score = 30 + Math.min(35, Math.log10(sales + 1) * 9) + Math.min(30, rate * 1.6);
+  return Math.round(Math.max(1, Math.min(95, score)));
+}
+
 module.exports = {
   AppError, badRequest, unauthorized, forbidden, notFound, conflict, tooMany,
   nowMs, newId, round2, yuan, cents, maskPhone, maskName, maskNickname,
   safeJsonParse, deepSanitize, startOfDayMs, endOfDayMs, monthKey, prevMonthKey,
-  monthRangeMs, pick, assert, sleep, clientIp
+  monthRangeMs, pick, assert, sleep, clientIp, soldToNumber, productSortWeight
 };

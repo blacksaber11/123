@@ -6,6 +6,7 @@ const { getCommissionConfig, getPromoterLevels, audit, verifyDualReview } = requ
 const { inspectText } = require('./catalog');
 const { encryptField } = require('../security/crypto');
 const { isPublicChannelBlocked } = require('../domain/channels');
+const { isFirstOrderStatus } = require('../domain/orders');
 
 async function notify(storeOrTx, userId, type, title, content) {
   await storeOrTx.insert('notifications', newId('ntf'), { userId, type, title, content, read: false, createdAt: Date.now() });
@@ -201,7 +202,7 @@ async function promoterOverview(ctx, user) {
   const relations = (await store.findBy('user_relations', 'inviterId', user.id)).filter(r => r.status === 'active');
   let validInvitees = 0;
   for (const r of relations) {
-    const inviteeOrders = (await store.findBy('orders', 'buyerId', r.inviteeId)).filter(o => o.status === 'credited');
+    const inviteeOrders = (await store.findBy('orders', 'buyerId', r.inviteeId)).filter(o => isFirstOrderStatus(o.status));
     if (inviteeOrders.length) validInvitees += 1;
   }
   const member = user.teamId ? (await store.findBy('team_members', 'userId', user.id)).filter(m => m.status === 'active')[0] : null;
@@ -232,6 +233,7 @@ async function promoterOverview(ctx, user) {
     shareIncomeBeans,
     validOrders: orders.length,
     directInvitees: relations.length,
+    note: '首次绑定后不可改绑；15天内未使用小程序下单将自动解绑，解绑后可重新绑定',
     validInvitees,
     inviteCode: user.inviteCode,
     team: member ? { teamId: member.teamId, joinedAt: member.joinedAt, lockUntil: member.lockUntil } : null,
@@ -374,6 +376,9 @@ async function bindInvite(ctx, user, input, meta = {}) {
     const inviter = (await tx.findBy('users', 'inviteCode', code))[0];
     if (!inviter) throw notFound('邀请码无效');
     if (inviter.id === fresh.id) throw badRequest('不能绑定自己的邀请码');
+    const existing = await getActiveInviteRelation(tx, fresh.id, Date.now());
+    const historical = await tx.findBy('user_relations', 'inviteeId', fresh.id);
+    if ((existing && existing.inviterId !== inviter.id) || (!existing && historical.length && historical[0].inviterId !== inviter.id)) throw conflict('已绑定其他邀请人，期间不可改绑');
     // 绑定来源：优先取前端显式传入，缺省按邀请码绑定记录
     const bindSource = String(input.bindSource || input.source || 'invite_code').trim().slice(0, 30) || 'invite_code';
     const res = await bindInviterTx(tx, fresh, inviter, { source: bindSource, meta, now: Date.now() });
@@ -388,7 +393,7 @@ async function bindInvite(ctx, user, input, meta = {}) {
     if (res.already) {
       return { ok: true, alreadyBound: true, inviterId: res.inviterId, inviteCode: res.inviterInviteCode || code, boundAt: res.firstBoundAt, expiresAt: res.expiresAt, bindSource, note: '已绑定该邀请人' };
     }
-    return { ok: true, inviterId: res.inviterId, inviteCode: res.inviterInviteCode || code, boundAt: res.boundAt, expiresAt: res.expiresAt, bindSource, note: '点击分享链接自动绑定；15天内未使用小程序下单将自动解绑，解绑后可重新绑定' };
+    return { ok: true, inviterId: res.inviterId, inviteCode: res.inviterInviteCode || code, boundAt: res.boundAt, expiresAt: res.expiresAt, bindSource, note: '首次绑定后不可改绑；15天内未使用小程序下单将自动解绑，解绑后可重新绑定' };
   });
 }
 
@@ -698,6 +703,14 @@ async function leaderCenter(ctx, user) {
     },
     awardFlows: awardFlows.map(f => ({ id: f.id, orderId: f.orderId, amountYuan: yuan(f.amountCents), beans: f.beans, status: f.status, createdAt: f.createdAt })),
     reviews: reviews.map(r => ({ month: r.month, teamOrders: r.teamOrders, qualified: r.qualified, protected: r.protected, result: r.result, createdAt: r.createdAt })),
+    // 团长数据可见边界显式下发：仅本团队脱敏汇总与本人团长奖励；看不到团员订单明细/隐私/平台佣金/上游渠道
+    visibility: {
+      scope: 'own_team_only',
+      orderInfo: '仅展示本团队成员的脱敏昵称、等级、有效订单数、团员佣金合计与下级数量；不展示团员个人订单明细、下单商品/金额明细、手机号、实名信息',
+      profitInfo: '仅展示团长本人的团长管理奖与考核进度；不展示平台佣金、渠道抽佣、其他角色分润明细',
+      upstreamInfo: '上游渠道订单与渠道账号数据仅平台授权管理端可见，团长无上游账号权限、不可查看或操作上游渠道订单',
+      teamBoundary: '仅可查看自己担任团长的团队成员；无法查看其他团队、其他团长及普通用户订单'
+    },
     rules: { awardRateNote: '团长奖励按达标团内订单计发，具体金额以最终结算为准', exitNote: '退出 / 转让团队请联系平台客服' }
   };
 }
@@ -815,6 +828,10 @@ async function teamOverview(ctx, user) {
     },
     leaderboard: rows.slice(0, 10).map(r => ({ rank: r.rank, nickname: r.nickname, level: r.level, orders: r.orders, isMe: r.userId === fresh.id })),
     inviteCode: role === 'leader' ? (team.inviteCode || '') : '',
+    visibility: {
+      scope: role === 'leader' ? 'own_team_summary' : 'own_team_member_summary',
+      orderInfo: '排行榜仅展示脱敏昵称、等级与有效订单数，不展示其他成员的个人订单明细、手机号、实名、佣金与渠道信息；团员仅可查看自己的订单明细'
+    },
     rules: {
       rankBy: '按团队有效订单数排名，订单数相同按成交金额排序',
       bindingNote: '加入团队后团员与团长的绑定关系长期有效，不因一段时间未下单自动解除；仅团长资格到期/取消，或团员主动退出、被移出时解除'
@@ -908,7 +925,7 @@ async function evaluatePromoterUpgrade(ctx, userId, actor, meta = {}) {
     const relations = (await tx.findBy('user_relations', 'inviterId', userId)).filter(r => r.status === 'active');
     let validInvitees = 0;
     for (const r of relations) {
-      const o = (await tx.findBy('orders', 'buyerId', r.inviteeId)).filter(x => x.status === 'credited')[0];
+      const o = (await tx.findBy('orders', 'buyerId', r.inviteeId)).filter(x => isFirstOrderStatus(x.status))[0];
       if (o) validInvitees += 1;
     }
     let target = user.level || 1;

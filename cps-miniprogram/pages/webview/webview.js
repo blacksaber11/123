@@ -1,3 +1,5 @@
+const share = require('../../utils/share');
+
 function safeDecode(v) {
   const s = String(v || '');
   try { return decodeURIComponent(s); } catch (e) { return s; }
@@ -18,6 +20,7 @@ Page({
     error: false
   },
   onLoad(query) {
+    share.init(this, query);
     const rawUrl = safeDecode(query && query.url);
     const url = normalizeUrl(rawUrl);
     const title = safeDecode(query && query.title).slice(0, 30) || '活动页';
@@ -46,5 +49,7 @@ Page({
     const pages = getCurrentPages();
     if (pages.length > 1) wx.navigateBack({ delta: 1 });
     else wx.reLaunch({ url: '/pages/index/index' });
-  }
+  },
+  onShareAppMessage() { return share.friend(this, { title: this.data.title || '算利聚合 · 活动页' }); },
+  onShareTimeline() { return share.timeline(this, { title: this.data.title || '算利聚合 · 活动页' }); }
 });

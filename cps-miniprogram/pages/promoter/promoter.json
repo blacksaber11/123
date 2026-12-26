@@ -2,7 +2,6 @@
   "navigationBarTitleText": "推客中心",
   "enablePullDownRefresh": true,
   "usingComponents": {
-    "tabbar": "/components/tabbar/tabbar",
     "ec-reco": "/components/ec-reco/ec-reco"
   },
   "onReachBottomDistance": 200

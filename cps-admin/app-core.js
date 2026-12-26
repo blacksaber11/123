@@ -1,19 +1,46 @@
 /* 算利聚合 CPS 运营中台 V1.8 · 核心：模块清单、状态持久化、通用组件、可操作动作、路由与抽屉 */
 /* 中台仅保留第三方返利工具真实需要的运营能力（均对接 /api/admin/* 真实接口） */
 const MODULES = [
-  {id:'m01', name:'工作台', icon:'总', section:'运营总览', pages:[['dash-home','工作台']]},
-  {id:'m02', name:'数据分析', icon:'析', section:'运营总览', pages:[['rp-overview','经营数据看板'],['rp-realtime','实时佣金看板']]},
-  {id:'m03', name:'渠道管理', icon:'渠', section:'供给与商品', pages:[['ch-list','渠道配置与渠道数据'],['ch-assign','功能渠道分配']]},
-  {id:'m04', name:'商品与活动', icon:'商', section:'供给与商品', pages:[['pr-goods','分渠道商品库'],['pr-activities','CPS活动广场']]},
-  {id:'m05', name:'用户与推客', icon:'户', section:'用户与增长', pages:[['us-list','用户与推客']]},
-  {id:'m13', name:'角色与代理', icon:'角', section:'用户与增长', pages:[['role-plans','角色与等级配置'],['role-applications','角色申请审核'],['region-agents','城市代理管理'],['region-overview','区域经营总览']]},
-  {id:'m14', name:'员工管理', icon:'员', section:'用户与增长', pages:[['emp-reports','员工报备审核'],['emp-list','员工管理'],['emp-changes','员工变更与政策']]},
-  {id:'m07', name:'订单管理', icon:'单', section:'交易与资金', pages:[['or-list','订单与渠道归因'],['or-recovery','订单找回 / 补单']]},
-  {id:'m11', name:'分润配置', icon:'润', section:'交易与资金', pages:[['fi-config','分润与等级配置']]},
-  {id:'m08', name:'提现审核', icon:'提', section:'交易与资金', pages:[['wd-review','提现审核']]},
-  {id:'m09', name:'工单管理', icon:'工', section:'风控与服务', pages:[['rk-tickets','用户工单']]},
-  {id:'m10', name:'运行日志', icon:'日', section:'风控与服务', pages:[['sy-audit','运行与安全日志']]},
-  {id:'m15', name:'账号管理', icon:'账', section:'系统与账号', pages:[['acc-partners','区域代理账号'],['acc-platform','平台账号管理'],['acc-me','修改我的密码']]}
+  {id:'g01', name:'总览', icon:'总', section:'总览', pages:[
+    ['dash-home','工作台'],
+    ['rp-overview','经营数据看板'],
+    ['rp-realtime','实时佣金看板']
+  ]},
+  {id:'g02', name:'用户与团队', icon:'户', section:'用户与团队', pages:[
+    ['us-list','用户管理'],
+    ['us-map','城市用户热力地图'],
+    ['role-applications','角色申请审核'],
+    ['role-plans','角色与等级配置'],
+    ['region-agents','城市代理管理'],
+    ['region-overview','区域经营总览'],
+    ['emp-reports','员工报备审核'],
+    ['emp-list','员工管理'],
+    ['emp-changes','员工变更与政策']
+  ]},
+  {id:'g03', name:'订单与资金', icon:'资', section:'订单与资金', pages:[
+    ['or-list','订单管理'],
+    ['or-recovery','订单找回 / 补单'],
+    ['wd-review','提现审核'],
+    ['fi-config','分润配置']
+  ]},
+  {id:'g04', name:'商品与渠道', icon:'商', section:'商品与渠道', pages:[
+    ['pr-activities','CPS活动广场'],
+    ['pr-goods','商品管理'],
+    ['pr-platforms','用户端频道与平台'],
+    ['ch-list','渠道管理'],
+    ['ch-assign','功能渠道分配'],
+    ['ch-pool','渠道池比较'],
+    ['ch-rotation','渠道轮换与收益']
+  ]},
+  {id:'g05', name:'服务与风控', icon:'服', section:'服务与风控', pages:[
+    ['rk-tickets','工单管理'],
+    ['sy-audit','运行与安全日志']
+  ]},
+  {id:'g06', name:'系统与账号', icon:'账', section:'系统与账号', pages:[
+    ['acc-partners','区域代理账号'],
+    ['acc-platform','平台账号管理'],
+    ['acc-me','修改我的密码']
+  ]}
 ];
 const RENDER = {};
 let activePage = 'dash-home';
@@ -488,6 +515,9 @@ window.openDrawer = openDrawer; window.closeDrawer = closeDrawer; window.adminSa
 const PAGE_KW_EXTRA = {
   'dash-home':'工作台 首页 待办 概览', 'or-list':'订单 归因 售后', 'us-list':'用户 推客 UID',
   'wd-review':'提现 审核 打款', 'pr-goods':'商品 券后价 隐藏券', 'pr-activity':'活动 神券 大促',
+  'pr-platforms':'用户端 频道 平台 选项 拼多多 抖音 团购 电商 默认平台 平台白名单 隐藏券 淘宝 京东 美团',
+  'ch-pool':'渠道池 比较 最优渠道 定时 比价 佣金 优选 直连 聚合 备选 主渠道 推荐渠道 周期',
+  'ch-rotation':'渠道 轮换 切换 更换 变更记录 当前渠道 功能渠道 渠道收益 订单 GMV 佣金 主渠道 历史',
   'ch-list':'渠道 拼多多 美团 淘宝 京东 飞猪 抖音 精选联盟 穿山甲 聚推客 聚合 直连 密钥 归因', 'fi-config':'分润 系数 团长管理奖',
   'fi-ledger':'分润流水 平台留存', 'fi-beans':'金豆 兑换 余额', 'fi-adjust':'金豆 调整 审批',
   'us-leader':'团长 开通 考核 团队', 'or-recon':'对账 差异 账单', 'rk-tickets':'风控 工单 申诉',

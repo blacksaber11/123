@@ -46,8 +46,8 @@
           <text class="kv-v {{realNameVerified ? 'green' : 'orange'}}">{{realNameVerified ? '已完成' : '待完成'}}</text>
         </view>
         <view class="kv">
-          <text class="kv-k">同意《推客协议》</text>
-          <text class="kv-v orange" bindtap="openAgreement">查看完整协议</text>
+          <text class="kv-k">同意协议</text>
+          <text class="kv-v orange"><text data-name="推客协议" catchtap="openAgreement">《推客协议》</text> / <text data-name="隐私政策" catchtap="openAgreement">《隐私政策》</text></text>
         </view>
         <view class="kv">
           <text class="kv-k">开通费用</text>
@@ -56,7 +56,7 @@
       </view>
 
       <button class="btn block" bindtap="openNow" loading="{{acting}}" disabled="{{acting}}">{{acting ? '正在开通…' : '0 元开通推客'}}</button>
-      <view class="small muted" style="text-align:center;margin-top:14rpx">点击即表示已阅读并同意<text style="color:#FF6A1F;font-weight:700" bindtap="openAgreement">《推客协议》</text>，0 元免费开通 · 坚持一层分佣</view>
+      <view class="small muted" style="text-align:center;margin-top:14rpx">点击即表示已阅读并同意<text style="color:#FF6A1F;font-weight:700" data-name="推客协议" bindtap="openAgreement">《推客协议》</text>与<text style="color:#FF6A1F;font-weight:700" data-name="隐私政策" bindtap="openAgreement">《隐私政策》</text>，0 元免费开通 · 坚持一层分佣</view>
       <view class="tip" style="margin-top:19rpx">
         <icon name="info" color="blue" size="{{26}}" />
         <text>开通后立即生效，分享佣金仅对开通后的有效订单计算，开通前已下单的订单不追溯；自购返现不受开通影响。等级按有效订单与到账金豆自动升级，只升不降。</text>
@@ -159,7 +159,7 @@
           </view>
           <view class="tree-row" data-type="rules" bindtap="goSub">
             <view class="tree-ic" style="background:#F1EDFF"><icon name="book" color="purple" size="{{32}}" /></view>
-            <view class="tree-tx"><b>返现说明</b><span>自购返利 · 分享返佣 · 管理津贴 · 不返利场景</span></view>
+            <view class="tree-tx"><b>返利说明</b><span>各角色分成 · 有返利场景 · 不返利场景</span></view>
             <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
           </view>
         </view>
@@ -175,7 +175,7 @@
 
       <view class="foot-note">
         <icon name="info" color="gray" size="{{24}}" />
-        <text>不同商品返现金额不同，页面仅展示预计返现金额与金豆，不展示内部结算口径；展示金额仅供示意，以订单最终结算为准。</text>
+        <text>不同商品返现金额不同，页面展示的预计返现金额与金豆仅供参考，以订单最终结算为准。</text>
       </view>
     </block>
 
@@ -183,21 +183,20 @@
     <ec-reco id="ecReco" page-key="promoter"></ec-reco>
   </view>
 
-  <!-- 推客协议 -->
+  <!-- 协议弹层：推客协议 / 用户协议 / 隐私政策，均可点击切换完整阅读 -->
   <view class="sheet-mask" wx:if="{{docSheet}}" bindtap="closeDoc"></view>
   <view class="sheet" wx:if="{{docSheet}}">
-    <view class="sheet-title">推客协议</view>
-    <view class="sheet-sub">算利聚合推客合作协议（摘要，完整条款以平台公示为准）</view>
+    <view class="sheet-title">{{docSheet.name}}</view>
+    <view class="sheet-sub">请完整阅读以下条款，点击下方可切换查看相关协议</view>
     <scroll-view scroll-y class="doc-scroll">
-      <view class="doc-p">一、推客服务为 0 元开通，平台不收取开通费、保证金或培训费；开通条件为完成实名认证、同意本协议及隐私政策。</view>
-      <view class="doc-p">二、平台提供优惠信息展示、专属推广链接 / 口令、订单跟踪、金豆与现金收益展示、提现申请等工具服务；不同平台商品分开展示，不做跨平台混排与比较；商品交易、支付、配送、开票与售后由对应平台提供。</view>
-      <view class="doc-p">三、推客等级分为 Lv1 / Lv2 / Lv3，按累计有效订单、到账金豆及直邀有效用户自动评定，只升不降。</view>
-      <view class="doc-p">四、页面展示的预计返现金额与金豆均为预估值，以订单完成售后期后的最终结算为准；100 金豆 = ¥1.00，可兑换现金并申请提现。</view>
-      <view class="doc-p">五、团队关系仅通过团长发送的微信小程序邀请卡片建立；同一用户同一时间只能加入一个团，入团后 30 天锁定期内不可更换；平台不设多级分销、不按人头计酬。</view>
-      <view class="doc-p">六、禁止虚假交易、刷单、自买自返套现、拆单、批量注册、机器点击、劫持流量、诱导点击 / 分享、代购 / 转售 / 二次交易、篡改推广位参数等违规行为；违规将冻结收益并追究责任。</view>
-      <view class="doc-p">七、推客收益属于个人劳务报酬性质，平台依法代扣代缴或协助申报相应税费；退款 / 售后将按角色实际所得分别冲正。</view>
-      <view class="doc-p">八、本平台为独立第三方导购平台，与美团、淘宝、京东等平台无官方隶属或代理关系；不同平台商品分开展示，不做跨平台比价。</view>
+      <view class="doc-p" wx:for="{{docSheet.paragraphs}}" wx:key="index">{{item}}</view>
     </scroll-view>
+    <view class="small muted" style="text-align:center;padding:8rpx 24rpx">
+      相关文档：
+      <text style="color:#FF6A1F;font-weight:700" data-name="推客协议" catchtap="openAgreement">《推客协议》</text> ·
+      <text style="color:#FF6A1F;font-weight:700" data-name="用户协议" catchtap="openAgreement">《用户协议》</text> ·
+      <text style="color:#FF6A1F;font-weight:700" data-name="隐私政策" catchtap="openAgreement">《隐私政策》</text>
+    </view>
     <view class="sheet-actions">
       <button class="btn ghost" bindtap="closeDoc">关闭</button>
     </view>
@@ -249,7 +248,6 @@
     </block>
   </view>
 
-  <tabbar active="promoter"></tabbar>
 </view>
 
 <!-- 招商合作：精简入口，点击进入团长招募 / 区域代理招商查看完整规则与申请方式 -->

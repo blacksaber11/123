@@ -1124,11 +1124,18 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
     if (requestedPlatform) {
       const mapped = channelKeyForPlatform(requestedPlatform, 'waimai');
       if (!mapped) throw badRequest('该平台待接入，暂不支持转链');
-      channelKey = mapped;
       const compares = Array.isArray(product.compares) ? product.compares : [];
       const available = new Set([normWaimaiPlatform(product.platform)]);
       compares.forEach(c => { if (c && !c.pending) available.add(normWaimaiPlatform(c.platform)); });
       if (!available.has(normWaimaiPlatform(requestedPlatform))) throw badRequest('该平台暂无同店同套餐报价');
+      // 归因一致性：click.channelKey 必须与商品所属渠道一致，否则渠道订单回传时会因渠道不匹配进入死信。
+      // 聚合商品（聚推客）即使选择美团/淘宝闪购也保持聚推客渠道；直连商品不允许改派到其它可回传订单的渠道。
+      // 淘宝/淘宝闪购为复制淘口令动作，不走渠道订单回传，可保留原有改派逻辑。
+      if (mapped === product.channelKey || mapped === 'taobao') {
+        channelKey = mapped;
+      } else if (product.channelKey !== 'jutuike') {
+        throw badRequest('该平台暂不支持当前商品转链，请选择商品所属平台');
+      }
     }
   }
   const createAttribution = async () => {

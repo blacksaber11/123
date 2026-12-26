@@ -1,4 +1,5 @@
 const config = require('../../config');
+const share = require('../../utils/share');
 
 Page({
   data: {
@@ -12,7 +13,19 @@ Page({
     ]
   },
   onLoad() {
+    share.init(this);
     // 版本号与上传发版共用 config.APP_VERSION，保证程序内展示与实际发布版本一致
     this.setData({ version: config.APP_VERSION });
-  }
+  },
+  openDoc(e) {
+    const doc = String((e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.doc) || '');
+    if (!doc) return;
+    if (doc === '返利说明') {
+      wx.navigateTo({ url: '/pages/sub/sub?type=rules' });
+      return;
+    }
+    wx.navigateTo({ url: '/pages/sub/sub?type=settings&doc=' + encodeURIComponent(doc) });
+  },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 领券省钱 · 自购返现' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 领券省钱 · 自购返现' }); }
 });

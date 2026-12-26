@@ -11,8 +11,11 @@ const crypto = require('node:crypto');
 const { decryptField, encryptField } = require('../security/crypto');
 const { getAdapter, resolveEndpoint, describeAdapter } = require('./channelAdapters');
 const jutuikeSync = require('./jutuikeSync');
+const { productSortWeight } = require('../util');
 
 const SYSTEM_ACTOR = { type: 'system', id: 'channel_sync', name: '渠道订单同步', role: 'system' };
+
+function clip(v, max = 160) { return String(v === undefined || v === null ? '' : v).trim().slice(0, max); }
 
 /** 解密渠道配置里的密文字段（密钥字段为 v1:iv:tag:data） */
 function plainChannelConfig(ctx, channel) {
@@ -381,10 +384,13 @@ async function progressOrder(ctx, orderId, norm, key, now) {
   }
   if (norm.status === 'pending_settle' || norm.status === 'settled') {
     // 以渠道订单同步返回的实际佣金作为分润基数回写订单；
-    // 实际佣金缺失/为 0 时，若实付金额发生变化，按最新实付金额重算预估佣金（避免继续用页面价估算金豆）
+    // 实际佣金缺失时保留预估逻辑；已回写 actual 的订单若上游修正为 0 佣金，必须按 0 覆盖避免错佣结算
+    const hasCommissionValue = norm.commissionCents !== undefined && norm.commissionCents !== null && norm.commissionCents !== '';
     const actualCommission = Number(norm.commissionCents);
-    const hasActualCommission = Number.isFinite(actualCommission) && actualCommission > 0;
-    if (hasActualCommission) {
+    const hasActualCommission = hasCommissionValue && Number.isFinite(actualCommission) && actualCommission > 0;
+    const zeroActualCorrection = hasCommissionValue && Number.isFinite(actualCommission) && actualCommission === 0
+      && fresh.commissionSource === 'actual' && Number(fresh.netCCents) > 0;
+    if (hasActualCommission || zeroActualCorrection) {
       // 渠道真实佣金回写（入账唯一依据）
       await ordersSvc.applyActualCommission(ctx, fresh.id, {
         cGrossCents: actualCommission, feeRateBps: 0, otherDeductCents: 0, netCCents: actualCommission
@@ -827,7 +833,7 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
         couponCents: Math.max(0, Number(norm.couponCents) || 0),
         cGrossCents: commissionCents, feeRateBps: 0, otherDeductCents: 0, netCCents: commissionCents,
         imageUrl: norm.imageUrl || '', category: norm.category || '', sold: norm.sold || '',
-        brand: norm.brand || '', storeName: norm.storeName || '', rating: norm.rating || '',
+        brand: norm.brand || '', storeId: clip(norm.storeId || '', 80), storeName: norm.storeName || '', rating: norm.rating || '',
         images: Array.isArray(norm.images) ? norm.images.slice(0, 8) : [],
         categoryPath: Array.isArray(norm.categoryPath) ? norm.categoryPath.slice(0, 4) : [],
         shopName: norm.shopName || norm.storeName || '',
@@ -839,12 +845,19 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
         purchasePriceCents: Number(norm.purchasePriceCents) || 0,
         thresholdPriceCents: Number(norm.thresholdPriceCents) || 0,
         commissionRate: Number(norm.commissionRate) || 0,
+        sortWeight: (norm.sortWeight !== undefined && norm.sortWeight !== null && Number.isFinite(Number(norm.sortWeight)))
+          ? Number(norm.sortWeight)
+          : productSortWeight(norm.commissionRate, norm.sold),
         materialUrl: norm.materialUrl || '', itemId: norm.itemId || '', skuId: norm.skuId || '',
         tags: Array.isArray(norm.tags) ? norm.tags.slice(0, 4) : [],
         validity: norm.validity || '', pkgSpec: norm.pkgSpec || '',
         availablePoiNum: Number(norm.availablePoiNum) || 0,
         availablePoiCityNum: Number(norm.availablePoiCityNum) || 0,
         city: norm.city || meta.city || '',
+        district: clip(norm.district || '', 30),
+        street: clip(norm.street || '', 30),
+        community: clip(norm.community || '', 30),
+        storeAddr: clip(norm.address || norm.storeAddr || '', 120),
         // 距离仅在按用户真实坐标同步的附近网格中展示；城市中心同步得到的距离仅用于同城筛选，不展示给用户，避免与美团小程序定位距离不一致
         distanceKm: opts.nearbyGrid ? (norm.distanceKm == null ? null : Number(norm.distanceKm)) : null,
         distanceText: opts.nearbyGrid ? (norm.distanceText || '') : '',
@@ -913,6 +926,7 @@ async function applyProductWrites(ctx, items, batchSize = 300, opts = {}) {
           && ex.origPriceCents === patch.origPriceCents && ex.couponCents === patch.couponCents
           && ex.cGrossCents === patch.cGrossCents && ex.sold === patch.sold
           && ex.imageUrl === patch.imageUrl && ex.rating === patch.rating
+          && ex.sortWeight === patch.sortWeight
           && ex.distanceKm === patch.distanceKm && ex.city === patch.city,
         lockExisting: false
       });

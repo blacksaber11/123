@@ -1,0 +1,29 @@
+.tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: auto;
+  min-height: calc(112rpx + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: stretch;
+  background: #fff;
+  border-top: 1rpx solid #EEF1F5;
+  padding-bottom: env(safe-area-inset-bottom);
+  z-index: 40;
+}
+.tb {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6rpx;
+  font-size: 20rpx;
+  color: #99A0AE;
+  position: relative;
+}
+.tb.on {
+  color: #FF5A1F;
+  font-weight: 600;
+}

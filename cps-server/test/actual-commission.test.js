@@ -175,3 +175,27 @@ test('历史 0 佣金已完结订单在渠道真实佣金回传后可重新核�
   assert.equal(revived.status, 'credited');
   assert.equal(revived.commissionSnapshot.netCCents, 1200);
 });
+
+test('渠道真实佣金后续修正为 0 时必须覆盖历史 actual 金额，不得按旧金额结算', async (t) => {
+  const { app, base } = await createTestApp(t);
+  const ctx = app.ctx;
+  const buyer = await loginUser(base, 'actual_buyer_zero_fix');
+  const cid = 'click_actual_zero_fix';
+  await insertClick(ctx, cid, buyer.id, 'p5');
+  const wh = await postWebhook(base, app, {
+    eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'ACT-UP-ZEROFIX', clickToken: cid, productId: 'p5',
+    cGrossCents: 1000, feeRateBps: 0, otherDeductCents: 0, netCCents: 1000
+  });
+  assert.equal(wh.status, 200, wh.text);
+  const order = (await ctx.store.findBy('orders', 'channelOrder', ['meituan', 'ACT-UP-ZEROFIX']))[0];
+  assert.equal(order.commissionSource, 'actual');
+  assert.equal(order.netCCents, 1000);
+  const channelSync = require('../src/integrations/channelSync');
+  await channelSync.progressOrder(ctx, order.id, {
+    status: 'settled', commissionCents: 0, orderSn: 'ACT-UP-ZEROFIX',
+    payCents: order.payAmountCents, orderCents: order.payAmountCents
+  }, 'meituan', Date.now());
+  const after = await ctx.store.get('orders', order.id);
+  assert.equal(after.netCCents, 0, '上游明确回传 0 佣金时应覆盖历史 actual 金额');
+  assert.notEqual(after.status, 'credited', '0 佣金不得继续入账');
+});

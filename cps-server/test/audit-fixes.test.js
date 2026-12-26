@@ -172,6 +172,13 @@ test('回调链路：失败可重投并回收死信，实付归一化、部分�
   const afterPartial = await ctx.store.get('orders', created.id);
   assert.equal(afterPartial.status, 'credited', '部分退款不应将订单整单冲正');
   assert.equal(afterPartial.partialRefundedCents, 500);
+  const secondPartial = await postWebhook(base, app, 'meituan', {
+    eventType: 'order_refund', status: 'PARTIAL_REFUNDED', upstreamOrderId: 'WH-AUDIT-1', refundCents: 400, reason: '第二笔部分退款'
+  });
+  assert.equal(secondPartial.status, 200, secondPartial.text);
+  assert.equal(secondPartial.data.duplicate, undefined, '不同金额的部分退款不得被幂等键吞掉');
+  const afterSecondPartial = await ctx.store.get('orders', created.id);
+  assert.equal(afterSecondPartial.partialRefundedCents, 900);
 
   // 5) 无 refundCents 的退款按全额冲正剩余金额
   const full = await postWebhook(base, app, 'meituan', {
@@ -181,4 +188,34 @@ test('回调链路：失败可重投并回收死信，实付归一化、部分�
   const afterFull = await ctx.store.get('orders', created.id);
   assert.equal(afterFull.status, 'reversed');
   assert.equal(afterFull.partialRefundedCents, 1500);
+});
+
+test('入账前部分退款不得按全额退款冲正，转人工核对并保留原订单', async (t) => {
+  const { app, base } = await createTestApp(t);
+  const ctx = app.ctx;
+  const u1 = await loginUser(base, 'audit_precredit_buyer', '入账前退款买家');
+  const clickId = 'audit_click_precredit';
+  await insertClick(ctx, clickId, u1.user.id, Date.now() - 1000);
+  const paid = await postWebhook(base, app, 'meituan', {
+    eventType: 'order_paid', status: 'PAID', upstreamOrderId: 'WH-PRECREDIT-1',
+    clickToken: clickId, productId: 'p5', payCents: 2000,
+    cGrossCents: 1000, feeRateBps: 0, otherDeductCents: 0, netCCents: 1000
+  });
+  assert.equal(paid.status, 200, paid.text);
+  const order = (await ctx.store.findBy('orders', 'channelOrder', ['meituan', 'WH-PRECREDIT-1']))[0];
+  assert.ok(order);
+  assert.equal(order.status, 'paid');
+
+  const partial = await postWebhook(base, app, 'meituan', {
+    eventType: 'order_refund', status: 'PARTIAL_REFUNDED', upstreamOrderId: 'WH-PRECREDIT-1',
+    refundCents: 500, reason: '入账前部分退款'
+  });
+  assert.equal(partial.status, 200, partial.text);
+  assert.equal(partial.data.action, 'refund_review', partial.text);
+  const after = await ctx.store.get('orders', order.id);
+  assert.equal(after.status, 'paid', '入账前部分退款不得整单冲正');
+  assert.equal(after.netCCents, 1000, '不得清空待结算佣金');
+  assert.equal(after.riskFlag, 'partial_refund_pre_credit');
+  const alerts = await ctx.store.list('alerts', (a) => a && a.refId === order.id && /入账前部分退款/.test(a.title || ''));
+  assert.ok(alerts.length >= 1, '应生成人工核对告警');
 });

@@ -86,5 +86,4 @@
     </view>
   </view>
 
-  <tabbar active="orders"></tabbar>
 </view>

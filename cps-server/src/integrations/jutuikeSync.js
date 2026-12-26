@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { decryptField } = require('../security/crypto');
 const jutuike = require('./jutuike');
 const highValue = require('../domain/highValue');
+const { productSortWeight } = require('../util');
 
 const SCENE_RULES = [
   ['instant', /闪购|买药|超市|便利店|小时达|淘宝闪购|京东秒送/],
@@ -95,6 +96,7 @@ function normalizeEcommerceProduct(g, source, catName, now) {
     otherDeductCents: 0,
     netCCents: commissionCents,
     commissionRate,
+    sortWeight: productSortWeight(commissionRate, g.sales_tip),
     imageUrl: imageUrl.slice(0, 500),
     images: imageUrl ? [imageUrl.slice(0, 500)] : [],
     category: String(catName || '').slice(0, 30),
@@ -862,8 +864,9 @@ async function findFallbackClick(ctx, norm, orderMs) {
     const before = ordered.filter((c) => Number(c.createdAt) <= ts + 60000);
     const pool = before.length ? before : ordered;
     const latest = pool[0];
+    // 最近点击前 30 分钟内出现多个不同用户点击同一活动时归属不明确，转人工避免串户
     const nearUsers = new Set(pool
-      .filter((c) => Number(latest.createdAt || 0) - Number(c.createdAt || 0) <= 10 * 60000)
+      .filter((c) => Number(latest.createdAt || 0) - Number(c.createdAt || 0) <= 30 * 60000)
       .map((c) => c.userId));
     if (nearUsers.size > 1) return null;
     return latest;
@@ -871,11 +874,10 @@ async function findFallbackClick(ctx, norm, orderMs) {
   const actId = norm && norm.actId ? `jutuike_${norm.actId}` : '';
   if (actId) {
     const actClicks = clicks.filter((c) => c.activityId === actId || c.productId === actId);
-    if (actClicks.length) {
-      const byAct = pickNearestForActivity(actClicks);
-      if (byAct) return byAct;
-      return null;
-    }
+    // 订单已带明确活动 ID 时只允许按同活动点击归因；该活动无点击记录直接转待归因，绝不跨活动/跨平台兜底
+    if (!actClicks.length) return null;
+    const byAct = pickNearestForActivity(actClicks);
+    return byAct || null;
   }
   const text = `${(norm && norm.actName) || ''} ${(norm && norm.title) || ''}`;
   const hints = ['美团', '饿了么', '京东', '淘宝', '拼多多', '唯品会', '抖音', '肯德基', '麦当劳', '瑞幸', '星巴克', '高德', '滴滴', '猫眼'];
@@ -1043,8 +1045,13 @@ async function progressOrder(ctx, orderId, norm, now) {
   }
   if (norm.status === 2 || norm.status === 3) {
     // 以渠道订单同步返回的实际佣金（jtk_share_fee）作为分润基数回写订单；缺失时保留商品页预估但标记 estimated
+    // 已回写过 actual 的订单若上游修正为 0 佣金，也必须按 0 覆盖，避免继续按历史金额错佣结算
+    const hasCommissionValue = norm.commissionCents !== undefined && norm.commissionCents !== null && norm.commissionCents !== '';
     const actualCommission = Number(norm.commissionCents);
-    if (Number.isFinite(actualCommission) && actualCommission > 0) {
+    const positiveActual = hasCommissionValue && Number.isFinite(actualCommission) && actualCommission > 0;
+    const zeroActualCorrection = hasCommissionValue && Number.isFinite(actualCommission) && actualCommission === 0
+      && fresh.commissionSource === 'actual' && Number(fresh.netCCents) > 0;
+    if (positiveActual || zeroActualCorrection) {
       await ordersSvc.applyActualCommission(ctx, fresh.id, {
         cGrossCents: actualCommission, feeRateBps: 0, otherDeductCents: 0, netCCents: actualCommission
       }, { source: 'jutuike_sync', ref: norm.orderSn, nowMs: now });

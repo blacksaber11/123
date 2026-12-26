@@ -10,7 +10,7 @@
 const channelAdapters = require('./channelAdapters');
 const { decryptField } = require('../security/crypto');
 
-const PERMISSION_CACHE_MS = 10 * 60 * 1000;
+const PERMISSION_CACHE_MS = 60 * 60 * 1000;
 const PRODUCT_CACHE_MS = 10 * 60 * 1000;
 const permissionCache = new Map();
 
@@ -28,9 +28,12 @@ function decryptChannelConfig(ctx, channel) {
   return out;
 }
 
+const unionCache = new Map();
+
 /** 测试或权限变更后清理负缓存 */
 function resetLiveResolveCache() {
   permissionCache.clear();
+  unionCache.clear();
 }
 
 function buildLiveProductDoc(key, channel, adapter, norm, now) {
@@ -106,7 +109,7 @@ function buildLiveProductDoc(key, channel, adapter, norm, now) {
  * 按平台 + 商品 ID 实时查询商品，并在命中后写入商品库。
  * 返回 { status: 'resolved' | 'permission_denied' | 'not_configured' | 'not_found' | 'unsupported' | 'invalid' | 'error', product?, reason? }
  */
-async function resolveProductByItemId(ctx, { platformKey, itemId, channel } = {}) {
+async function resolveProductByItemId(ctx, { platformKey, itemId, channel, timeoutMs } = {}) {
   const key = String(platformKey || '').trim();
   const id = String(itemId || '').trim();
   if (!key || !id) return { status: 'unsupported' };
@@ -128,7 +131,7 @@ async function resolveProductByItemId(ctx, { platformKey, itemId, channel } = {}
     res = await channelAdapters.fetchChannelProductByItemId(key, {
       config, itemId: id,
       fetchImpl: ctx.fetchImpl,
-      timeoutMs: Math.min(Number(ctx.liveResolveTimeoutMs) || 6000, 12000)
+      timeoutMs: Math.min(Number(timeoutMs) || Number(ctx.liveResolveTimeoutMs) || 6000, 12000)
     });
   } catch (e) {
     const msg = String((e && e.message) || e || '');
@@ -168,8 +171,41 @@ async function resolveProductByItemId(ctx, { platformKey, itemId, channel } = {}
   return { status: 'resolved', product: doc, source: res.source || '' };
 }
 
+/**
+ * 全网链接识别（香折联盟 v2 open/union）：用户粘贴纯链接/口令且本地未命中时，
+ * 尝试解析出商品标题、价格、图片，用于回查本地返利目录或给出“已识别但未收录”的明确提示。
+ * 失败结果短时缓存 60 秒，成功缓存 10 分钟，避免同一链接反复请求上游。
+ */
+async function resolveUnionText(ctx, { text, channel, timeoutMs } = {}) {
+  const raw = String(text || '').trim().slice(0, 300);
+  if (!raw) return null;
+  const hit = unionCache.get(raw);
+  if (hit && hit.exp > Date.now()) return hit.val;
+  const adapter = channelAdapters.getAdapter('haojingke');
+  if (!adapter || typeof adapter.parseUnionText !== 'function') return null;
+  if (!channel || channel.status !== 'connected' || channel.guideOnly) return null;
+  const config = decryptChannelConfig(ctx, channel);
+  if (!config.apiKey) return null;
+  let val = null;
+  try {
+    const res = await adapter.parseUnionText.call(adapter, {
+      config, text: raw, extendId: config.extendId,
+      fetchImpl: ctx.fetchImpl,
+      timeoutMs: Math.min(Number(timeoutMs) || 4500, 6000)
+    });
+    if (res && res.ok) {
+      const okEntry = (res.entries || []).find(x => x.status === 'ok' && x.title);
+      if (okEntry) val = okEntry;
+    }
+  } catch (e) { val = null; }
+  unionCache.set(raw, { val, exp: Date.now() + (val ? 10 * 60 * 1000 : 60 * 1000) });
+  if (unionCache.size > 300) unionCache.delete(unionCache.keys().next().value);
+  return val;
+}
+
 module.exports = {
   resolveProductByItemId,
+  resolveUnionText,
   buildLiveProductDoc,
   resetLiveResolveCache
 };

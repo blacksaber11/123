@@ -1,4 +1,6 @@
 const API = require('../../utils/api');
+const share = require('../../utils/share');
+const legalDocs = require('../../utils/legalDocs');
 const pageCache = require('../../utils/pageCache');
 const nav = require('../../utils/nav');
 function promoterKey() { return 'promoter:' + String((API.user && API.user.id) || 'guest'); }
@@ -59,7 +61,7 @@ Page({
     settledShareBeans: 0,
     promoCount: 0,
     directInvites: 0,
-    docSheet: false,
+    docSheet: null,
     teamSheet: null,
     acting: false,
     benefits: [
@@ -78,16 +80,20 @@ Page({
     }
   },
   onLoad(query) {
+    share.init(this, query);
     this._autoOpen = !!(query && query.open === '1');
     this._autoOpened = false;
     // 先用上次快照秒开推客中心，再后台刷新最新状态，避免每次进入都闪“正在加载推客中心…”
     const cached = pageCache.get(promoterKey());
     if (cached) {
       this._hasView = true;
-      this.setData(Object.assign({}, cached, { loading: false, acting: false, docSheet: false, teamSheet: null }));
+      this.setData(Object.assign({}, cached, { loading: false, acting: false, docSheet: null, teamSheet: null }));
     }
   },
   onShow() {
+    if (typeof this.getTabBar === 'function' && this.getTabBar()) this.getTabBar().setData({ active: 'promoter' });
+    const pending = nav.consumePendingQuery('/pages/promoter/promoter');
+    if (pending && pending.open === '1') { this._autoOpen = true; this._autoOpened = false; }
     this.refresh().then(() => {
       if (this._autoOpen && !this._autoOpened && !this.data.opened) {
         this._autoOpened = true;
@@ -178,7 +184,7 @@ Page({
         promoCount: list.length,
         directInvites: Number(pov.directInvitees || pov.validInvitees || 0)
       });
-      const snap = Object.assign({}, this.data, { loading: false, acting: false, docSheet: false, teamSheet: null });
+      const snap = Object.assign({}, this.data, { loading: false, acting: false, docSheet: null, teamSheet: null });
       this._hasView = true;
       pageCache.set(promoterKey(), snap);
     } catch (e) {
@@ -274,8 +280,12 @@ Page({
       this.setData({ acting: false });
     }
   },
-  openAgreement() { this.setData({ docSheet: true }); },
-  closeDoc() { this.setData({ docSheet: false }); },
+  openAgreement(e) {
+    const name = String((e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.name) || '推客协议');
+    const paragraphs = legalDocs.DOCS[name] || legalDocs.DOCS['推客协议'] || [];
+    this.setData({ docSheet: { name, paragraphs } });
+  },
+  closeDoc() { this.setData({ docSheet: null }); },
   // 复制专属邀请码
   copyInviteCode() {
     const code = String(this.data.inviteCode || '');
@@ -332,9 +342,14 @@ Page({
   },
   onShareAppMessage() {
     const code = String(this.data.inviteCode || '') || API.myShareCode();
-    return {
-      title: '算利聚合 · 领券省钱 · 自购返现',
+    const title = '算利聚合 · 0元开通推客，分享赚金豆';
+    return share.friend(this, {
+      title,
       path: code ? ('/pages/index/index?inviteCode=' + encodeURIComponent(code)) : '/pages/index/index'
-    };
+    });
+  },
+  onShareTimeline() {
+    const code = String(this.data.inviteCode || '') || API.myShareCode();
+    return share.timeline(this, { title: '算利聚合 · 0元开通推客，分享赚金豆', code });
   }
 });

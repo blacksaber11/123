@@ -13,6 +13,7 @@
  */
 const crypto = require('node:crypto');
 const meituanClient = require('./meituan');
+const locationDictionary = require('../services/locationDictionary');
 // 淘宝商品页链接短期缓存（30 分钟），减少点单时的开放平台查询次数
 const taobaoItemUrlCache = new Map();
 
@@ -270,6 +271,153 @@ function mapStatus(value, table, text) {
  * 各渠道适配器
  * ============================================================ */
 const ADAPTERS = {
+  /**
+   * 香折联盟（haojingke.com）开放 API：免费聚合渠道。
+   * 已接入拼多多商品列表（按佣金排序）+ 转链（getunionurl）；订单接口待对接。
+   */
+  haojingke: {
+    key: 'haojingke',
+    name: '香折联盟',
+    endpoint: 'https://api-gw.haojingke.com/index.php/v1/api',
+    endpointEnv: '',
+    requiredFields: ['apiKey'],
+    amountUnit: 'yuan',
+    statusLabels: {},
+    note: '香折联盟免费开放API：拼多多商品列表 + 转链（getunionurl）；商品同步按佣金排序，转链返回拼多多小程序信息；订单接口待对接',
+    async fetchOrders() {
+      return { items: [], hasMore: false, raw: { orderSyncPending: true } };
+    },
+    async probeConnection({ config, endpoint, fetchImpl, timeoutMs }) {
+      const res = await this.fetchProducts({ config, page: 1, pageSize: 1, endpoint, fetchImpl, timeoutMs });
+      return { items: res.items || [], hasMore: false, raw: res.raw };
+    },
+    normalizeOrder() {
+      return null;
+    },
+    async fetchProducts({ config, page = 1, pageSize = 20, endpoint, fetchImpl, timeoutMs }) {
+      const base = String(endpoint || this.endpoint).replace(/\/+$/, '');
+      const qs = new URLSearchParams({
+        apikey: String(config.apiKey || ''),
+        page: String(page),
+        page_size: String(Math.max(1, Math.min(100, Number(pageSize) || 20))),
+        sort_type: '14'
+      });
+      const json = await requestJson({ url: `${base}/pdd/goodslist?${qs.toString()}`, method: 'GET', fetchImpl, timeoutMs });
+      if (Number(json.status_code) !== 200) throw new Error(`香折联盟接口错误：${clip(json.message || '请求失败', 180)}`);
+      const data = json.data && typeof json.data === 'object' ? json.data : {};
+      const items = Array.isArray(data.goods_list) ? data.goods_list : [];
+      const total = Number(data.total);
+      return { items, hasMore: Number.isFinite(total) ? page * pageSize < total : items.length >= pageSize, raw: json };
+    },
+    normalizeProduct(raw) {
+      const goodsId = clip(raw && raw.goods_id, 80);
+      if (!goodsId) return null;
+      const yuanToCents = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : 0;
+      };
+      const priceCents = yuanToCents(firstValid(raw.price_after, raw.price_pg, raw.price));
+      const orig = yuanToCents(firstValid(raw.price, raw.price_pg, raw.price_after));
+      const couponCents = yuanToCents(raw.discount);
+      const commissionCents = yuanToCents(raw.commission);
+      let imageUrl = clip(raw.picurl || (Array.isArray(raw.picurls) ? raw.picurls[0] : '') || '', 500);
+      if (/^http:\/\//i.test(imageUrl)) imageUrl = imageUrl.replace(/^http:\/\//i, 'https://');
+      const title = clip(raw.goods_name, 160);
+      if (!title) return null;
+      const goodsSign = clip(raw.goods_sign, 160);
+      return {
+        externalId: goodsId,
+        itemId: goodsSign,
+        title,
+        spec: clip(raw.shopname || raw.goods_short_name || '拼多多精选', 80),
+        priceCents,
+        origPriceCents: Math.max(priceCents, orig),
+        couponCents,
+        commissionCents,
+        commissionRate: Number(raw.commissionshare) || 0,
+        imageUrl,
+        category: clip(raw.opt_name || raw.pf_cname || '', 60),
+        sold: clip(raw.sales || '', 40),
+        shopName: clip(raw.shopname || '', 80),
+        storeName: clip(raw.shopname || '', 80),
+        tags: ['拼多多', '香折精选'],
+        materialUrl: clip(raw.materiaurl || '', 300)
+      };
+    },
+    productPlatform: '拼多多',
+    productScene: 'ec',
+    /**
+     * 全网转链/链接识别（香折 v2 open/union）：输入用户粘贴的链接、口令或分享文案，
+     * 自动识别京东 / 拼多多 / 淘宝天猫 / 唯品会 / 美团等平台并返回商品名、价格、图片与推广链接。
+     * 失败（权限不足、链接失效、平台限制）时返回空结果，由调用方降级到本地商品库匹配。
+     */
+    async parseUnionText({ config, text, extendId, endpoint, fetchImpl, timeoutMs }) {
+      const rawEndpoint = String(endpoint || this.endpoint).replace(/\/+$/, '');
+      const unionUrl = /api-gw\.haojingke\.com/i.test(rawEndpoint)
+        ? 'https://api-gw.haojingke.com/index.php/v2/api/open/union'
+        : `${rawEndpoint}/open/union`;
+      const qs = new URLSearchParams({ apikey: String(config.apiKey || ''), text: String(text || '').slice(0, 500) });
+      const ext = String(extendId || config.extendId || '').trim();
+      if (ext) qs.set('extend_id', ext.slice(0, 64));
+      let json;
+      try {
+        json = await requestJson({ url: `${unionUrl}?${qs.toString()}`, method: 'GET', fetchImpl, timeoutMs });
+      } catch (e) {
+        return { ok: false, error: (e && e.message) || '请求失败', entries: [] };
+      }
+      const code = Number(json && (json.status_code != null ? json.status_code : json.code));
+      if (code !== 200) {
+        return { ok: false, error: clip((json && (json.msg || json.message)) || '转链失败', 160), entries: [] };
+      }
+      const arr = Array.isArray(json.data) ? json.data : (json.data ? [json.data] : []);
+      const entries = arr.map((d) => {
+        const goods = (d && d.goods && typeof d.goods === 'object') ? d.goods : {};
+        const weApp = d && d.we_app_info && typeof d.we_app_info === 'object' ? d.we_app_info : null;
+        return {
+          platformCode: clip(d && d.pf, 8),
+          status: clip(d && d.status, 16),
+          title: clip(goods.goods_name || goods.name || d && d.wenan, 160),
+          priceText: clip(goods.goods_price, 24),
+          image: clip(goods.goods_pic, 500),
+          url: clip(d && (d.url || d.shorturl || d.wenan), 500),
+          tkl: clip(d && d.tkl, 200),
+          command: clip(d && d.command, 200),
+          weAppInfo: weApp,
+          error: clip(d && d.errmsg, 120)
+        };
+      });
+      return { ok: entries.some(x => x.status === 'ok' && x.title), entries };
+    },
+    async generateLink({ config, product, clickToken, endpoint, fetchImpl, timeoutMs }) {
+      const base = String(endpoint || this.endpoint).replace(/\/+$/, '');
+      const goodsSign = clip(product && (product.itemId || product.platformItemId), 160);
+      const goodsId = clip(product && (product.externalId || product.platformItemId || product.goodsId), 80);
+      if (!goodsSign && !goodsId) throw new Error('商品缺少拼多多 goods_sign / goods_id');
+      const qs = new URLSearchParams({
+        apikey: String(config.apiKey || ''),
+        positionid: JSON.stringify({ uid: clip(clickToken || 'suanli', 32), sid: 'suanli' })
+      });
+      if (goodsSign) qs.set('goods_sign', goodsSign);
+      if (goodsId) qs.set('goods_id', goodsId);
+      const json = await requestJson({ url: `${base}/pdd/getunionurl?${qs.toString()}`, method: 'GET', fetchImpl, timeoutMs });
+      if (Number(json.status_code) !== 200) throw new Error(`香折联盟转链失败：${clip(json.message || '请求失败', 180)}`);
+      const data = json.data && typeof json.data === 'object' ? json.data : {};
+      const alldata = data.alldata && typeof data.alldata === 'object' ? data.alldata : {};
+      const url = pickText(data.data, alldata.short_url, alldata.mobile_short_url, alldata.mobile_url, alldata.url);
+      const rawWeApp = alldata.we_app_info || data.we_app_info || null;
+      const PDD_MINI_APP_ID = 'wxa918198f16869201';
+      const weAppInfo = rawWeApp && typeof rawWeApp === 'object'
+        ? Object.assign({ app_id: PDD_MINI_APP_ID }, rawWeApp, { app_id: rawWeApp.app_id || rawWeApp.appId || PDD_MINI_APP_ID })
+        : null;
+      if (!url && !weAppInfo) throw new Error('香折联盟未返回可用拼多多推广链接');
+      return {
+        linkMode: weAppInfo ? 'mini_program' : 'h5',
+        weAppInfo, targetAppId: weAppInfo ? PDD_MINI_APP_ID : '',
+        url: url || '', h5: url || '', deeplink: '', raw: json
+      };
+    }
+  },
+
   pdd: {
     key: 'pdd',
     name: '拼多多（多多进宝）',
@@ -498,25 +646,44 @@ const ADAPTERS = {
       const platformNum = Number(pickText(detail.platform, raw.platform, meta.platform) || 0);
       const bizLineNum = Number(pickText(detail.bizLine, raw.bizLine, meta.bizLine) || 0);
       const bizNames = { 1: '到餐', 2: '到综', 3: '酒店', 4: '门票' };
-      // 到家平台：bizLine 1 为外卖；bizLine 2/3/4/5 为闪购 / 超市便利等即时零售（接口实际返回 bizLine=2、category=购物）
+      const storeName = clip(pickText(poi.poiName, raw.poiName), 120);
+      const storeId = clip(pickText(poi.poiId, raw.poiId, raw.storeId), 80);
+      const brandName = clip(pickText(brand.brandName, storeName), 80);
+      // 到家平台：bizLine 1 为外卖；bizLine 5 为闪购医药（美团联盟到家仅开放外卖/医药业务线）
       const isInstantBiz = platformNum === 1 && (bizLineNum === 2 || bizLineNum === 3 || bizLineNum === 4 || bizLineNum === 5);
-      const category = platformNum === 1 ? (isInstantBiz ? '闪购' : '外卖') : (bizNames[bizLineNum] || '到店');
+      // 闪购以超市为主：美团到综零售门店（categoryName=购物：大润发/永辉/十足便利/屈臣氏等）及生鲜零食连锁门店的券
+      // 归入闪购即时零售（平台仅到家医药可直接直出，超市便利/生鲜/日用供给来自到店零售门店搜索）
+      const retailCategory = String(pickText(detail.categoryName, raw.categoryName) || '').trim();
+      const retailStore = /鲜丰水果|百果园|钱大妈|好想来|零食很忙|赵一鸣|良品铺子|来伊份|三只松鼠|零食有鸣|恰货铺子|零食很能嗨|爱婴岛|孩子王|爱婴室|红孩子|果缤纷|水果熟了|生鲜传奇|谊品生鲜|锅圈食汇|十足便利店|便利蜂|美宜佳|罗森|全家|7-11|711|见福|天福|之上|每一天|唐久|金虎|快客|好德|可的|喜士多|联华|华联|物美|超市发|京客隆|大润发|永辉|盒马|沃尔玛|华润万家|山姆|麦德龙|开市客|屈臣氏|名创优品/.test(storeName + ' ' + brandName);
+      const isRetailVoucher = platformNum === 2 && (
+        (bizLineNum === 2 && retailCategory === '购物')
+        || ((bizLineNum === 1 || bizLineNum === 2) && retailStore)
+      );
+      const category = platformNum === 1 ? (isInstantBiz ? '闪购' : '外卖') : (isRetailVoucher ? '闪购' : (bizNames[bizLineNum] || '到店'));
       let scene = meta.scene || '';
       if (!scene) {
         if (platformNum === 1) scene = isInstantBiz ? 'instant' : 'waimai';
-        else if (platformNum === 2) scene = bizLineNum === 3 ? 'hotel' : (bizLineNum === 4 ? 'ticket' : 'groupbuy');
+        else if (platformNum === 2) scene = bizLineNum === 3 ? 'hotel' : (bizLineNum === 4 ? 'ticket' : (isRetailVoucher ? 'instant' : 'groupbuy'));
         else scene = 'groupbuy';
       }
-      const storeName = clip(pickText(poi.poiName, raw.poiName), 120);
-      // 距离：外卖接口单位为公里；到店/酒店/门票及闪购医药为米；超过 50km 视为跨城配送 / 快递发货，不展示距离
+      // 区域标签：优先取接口返回的门店地址 / 商圈，按内置行政区划解析区县与街道，用于区县 / 街道级推荐兜底
+      const storeAddress = clip(pickText(poi.poiAddress, poi.address, raw.poiAddress, raw.address), 120);
+      const admin = locationDictionary.parseAdmin(storeAddress, meta.city || '');
+      // 行政区优先取地址解析出的区县（poiAreaName 实际是商圈名，不能当行政区用于区县推荐匹配）
+      const district = clip(pickText(admin.district, poi.districtName, poi.district, poi.areaName, poi.poiAreaName), 30);
+      const street = clip(pickText(admin.street, poi.streetName, poi.street), 30);
+      // 距离：到家外卖接口单位为公里；到店（含闪购超市零售门店）/酒店/门票为米；到家闪购医药为米，按数值量级归一；超过 50km 视为跨城配送 / 快递发货，不展示距离
       const rawDist = Number(poi.deliveryDistance);
       let distanceKm = null;
       if (Number.isFinite(rawDist) && rawDist > 0) {
-        distanceKm = Math.round((scene === 'waimai' ? rawDist : rawDist / 1000) * 100) / 100;
+        const km = platformNum === 1
+          ? (scene === 'instant' ? (rawDist < 20 ? rawDist : rawDist / 1000) : rawDist)
+          : rawDist / 1000;
+        distanceKm = Math.round(km * 100) / 100;
         if (scene === 'instant' && distanceKm > 50) distanceKm = null;
       }
       const distanceText = distanceKm == null ? '' : (distanceKm < 1 ? `${Math.round(distanceKm * 1000)}m` : `${distanceKm.toFixed(1)}km`);
-      const isDelivery = scene === 'waimai' || scene === 'instant';
+      const isDelivery = platformNum === 1 && (scene === 'waimai' || scene === 'instant');
       const feeRaw = Number(poi.distributionCost);
       const deliveryFeeCents = isDelivery && Number.isFinite(feeRaw) && feeRaw >= 0 ? Math.round(feeRaw * 100) : 0;
       const durationRaw = Number(poi.deliveryDuration);
@@ -532,6 +699,9 @@ const ADAPTERS = {
         platformNum: platformNum || undefined,
         bizLineNum: bizLineNum || undefined,
         city: meta.city || '',
+        district,
+        street,
+        storeAddress,
         title: clip(pickText(detail.name, raw.name, brand.brandName), 160),
         spec: clip(pickText(brand.brandName, detail.specification, category), 80),
         priceCents: price,
@@ -541,8 +711,10 @@ const ADAPTERS = {
         imageUrl: clip(pickText(detail.headUrl, brand.brandLogoUrl), 500),
         category,
         sold: clip(pickText(detail.saleVolume, raw.saleVolume), 40),
-        brand: clip(pickText(brand.brandName, storeName), 80),
+        brand: brandName,
+        storeId,
         storeName,
+        address: storeAddress,
         rating: clip(pickText(label.dianPingRankLabel, raw.rating), 40),
         validity: clip(validityText, 80),
         pkgSpec: clip(pickText(detail.specification), 120),

@@ -55,13 +55,30 @@
         <view class="card" bindtap="toggleAgree">
           <view class="row gap">
             <icon name="{{agreed ? 'check' : 'info'}}" color="{{agreed ? 'brand' : 'gray'}}" size="{{34}}" />
-            <text class="small">我已阅读并同意《团规》与《信息授权》，确认加入「{{card.teamName}}」。</text>
+            <text class="small">我已阅读并同意<text style="color:#FF6A1F;font-weight:700" data-name="团规" catchtap="openDoc">《团规》</text>与<text style="color:#FF6A1F;font-weight:700" data-name="信息授权" catchtap="openDoc">《信息授权》</text>，确认加入「{{card.teamName}}」。</text>
           </view>
         </view>
+        <view class="small muted" style="line-height:1.7;margin:0 4rpx 16rpx">温馨提示：加入团队不收取任何费用；团长仅可查看脱敏昵称、等级、订单数与团员佣金合计，不查看您的手机号、实名信息与个人订单明细；平台不设多级分销、不按人头计酬。</view>
         <view class="tip orange" wx:if="{{message}}"><icon name="info" color="brand" size="{{26}}" /><text>{{message}}</text></view>
         <button class="btn block" bindtap="join" loading="{{acting}}" disabled="{{acting}}">{{acting ? '处理中…' : '同意并加入团队'}}</button>
         <button class="btn ghost block" style="margin-top:12rpx" bindtap="goHome">暂不加入</button>
       </block>
     </block>
+  </view>
+
+  <!-- 协议弹层：团规 / 信息授权，支持点击切换完整阅读 -->
+  <view class="sheet-mask" wx:if="{{docSheet}}" bindtap="closeDoc"></view>
+  <view class="sheet" wx:if="{{docSheet}}">
+    <view class="sheet-title">{{docSheet.name}}</view>
+    <view class="sheet-sub">请完整阅读以下条款，点击下方可切换查看相关协议</view>
+    <scroll-view scroll-y class="doc-scroll">
+      <view class="doc-p" wx:for="{{docSheet.paragraphs}}" wx:key="index">{{item}}</view>
+    </scroll-view>
+    <view class="small muted" style="text-align:center;padding:8rpx 24rpx">
+      相关文档：
+      <text style="color:#FF6A1F;font-weight:700" data-name="团规" catchtap="openDoc">《团规》</text> ·
+      <text style="color:#FF6A1F;font-weight:700" data-name="信息授权" catchtap="openDoc">《信息授权》</text>
+    </view>
+    <view class="sheet-actions"><button class="btn ghost" bindtap="closeDoc">关闭</button></view>
   </view>
 </view>

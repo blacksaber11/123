@@ -129,6 +129,7 @@ const PLATFORM_MINI_ROUTES = [
   { name: '美团优选', match: /^美团优选/, appId: 'wx77af438b3505c00e', path: '' },
   { name: '美团', match: /^美团/, appId: MEITUAN_MINI_APP_ID, path: '' },
   { name: '京东', match: /^京东(?!快递)/, appId: 'wx91d27dbf599dff74', path: '' },
+  { name: '拼多多', match: /^拼多多/, appId: 'wxa918198f16869201', path: '' },
   { name: '滴滴出行', match: /^滴滴/, appId: 'wxaf35009675aa0b2a', path: '' },
   { name: '高德打车', match: /^高德/, appId: 'wxbc0cf9b963bd3550', path: '' },
   { name: '花小猪打车', match: /^花小猪/, appId: 'wxd98a20e429ce834b', path: '' },

@@ -161,8 +161,15 @@ async function patrolChannel(ctx, channel, opts, result, now) {
       const cityInfo = cityCatalog.findCity(p.city);
       if (!cityInfo) { stat.errors.push(`${p.id}: 缺少城市信息`); continue; }
       const scene = p.scene || 'groupbuy';
-      const platform = (scene === 'waimai' || scene === 'instant') ? 1 : 2;
-      const bizLine = scene === 'hotel' ? 3 : (scene === 'ticket' ? 4 : (scene === 'instant' ? 5 : undefined));
+      let platform = (scene === 'waimai' || scene === 'instant') ? 1 : 2;
+      // 闪购以超市便利为主：药品走到家医药（bizLine=5）；超市/生鲜/零食日用来自美团到店零售门店搜索（按原平台回查）
+      const instantDrug = scene === 'instant' && /药店|买药|药房|医药|药品|感冒|维生素|胶囊|创可贴|退烧|止咳|消炎|眼药水|肠胃药|止痛|膏药|碘伏|体温计|血压计|计生|避孕|医疗器械/.test(
+        [p.title, p.brand, p.storeName, p.spec, p.category].filter(Boolean).join(' ')
+      );
+      let bizLine = scene === 'hotel' ? 3 : (scene === 'ticket' ? 4 : (scene === 'instant' && instantDrug ? 5 : undefined));
+      if (scene === 'instant' && !instantDrug) {
+        platform = Number(p.mirrorPlatform) === 1 ? 1 : 2;
+      }
       const idPrefix = cityCatalog.cityIdPrefix(cityInfo.name);
       const searchText = String(opts.meituanSearchText || p.brand || p.title || '').slice(0, 20);
       try {

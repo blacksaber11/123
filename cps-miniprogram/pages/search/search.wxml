@@ -1,13 +1,32 @@
 <view class="page {{bounce ? 'lm-bounce' : ''}}">
+  <!-- 拼多多式吸顶搜索框：固定在顶部，随时点击进入编辑；边输入边联想常用搜索 -->
+  <view class="search-sticky">
+    <view class="sw-bar">
+      <view class="sw-back" bindtap="goBack"><icon name="back" color="ink" size="{{34}}" /></view>
+      <view class="sw-box">
+        <picker class="sw-cat-pick" mode="selector" range="{{tabLabels}}" value="{{tabIndex}}" bindchange="onTabPick">
+          <view class="sw-cat">{{tabLabel}}<text class="sw-cat-arrow">▾</text></view>
+        </picker>
+        <input class="sw-input" placeholder="搜{{tabLabel}}：店名 / 商品 / 品牌" value="{{kw}}" focus="{{focusInput}}" bindinput="onInput" bindfocus="onSearchFocus" bindblur="onSearchBlur" bindconfirm="onConfirm" confirm-type="search" />
+        <view class="sw-clear" wx:if="{{kw}}" catchtap="clearSearchInput">×</view>
+      </view>
+      <view class="sw-search-btn" bindtap="onConfirm">搜索</view>
+    </view>
+    <view class="suggest-panel" wx:if="{{suggestOpen}}">
+      <view class="suggest-head">{{kw ? '搜索建议' : '热门搜索'}}</view>
+      <scroll-view class="suggest-scroll" scroll-y="{{true}}" wx:if="{{suggestList.length}}">
+        <view class="suggest-item" wx:for="{{suggestList}}" wx:key="text" data-kw="{{item.text}}" catchtap="selectSuggestion">
+          <text class="suggest-text"><text wx:for="{{item.segs}}" wx:for-item="seg" class="suggest-seg {{seg.h ? 'sg-hl' : ''}}">{{seg.t}}</text></text>
+          <text class="suggest-badge history" wx:if="{{item.type === 'history'}}">历史</text>
+          <text class="suggest-badge hot" wx:elif="{{item.type === 'hot'}}">热门</text>
+        </view>
+      </scroll-view>
+      <view class="suggest-empty" wx:if="{{kw && !suggestList.length}}">暂无联想词，点击右上角「搜索」查找「{{kw}}」</view>
+      <view class="suggest-empty" wx:if="{{!kw && !suggestList.length}}">输入关键词开始搜索</view>
+    </view>
+  </view>
   <view class="container">
-    <view class="search-line">
-      <input class="input" placeholder="{{isEmployee ? '搜' + tabLabel + '：商品 / 品牌 / 关键词' : '搜' + tabLabel + '：商品 / 品牌 / 关键词'}}" value="{{kw}}" bindinput="onInput" bindconfirm="onConfirm" confirm-type="search" focus="{{true}}" />
-      <button class="btn sm orange" bindtap="onConfirm">搜索</button>
-    </view>
-    <!-- 先选分类再搜索：团购 / 外卖 / 电商（默认团购），只查对应分类，搜索更快 -->
-    <view class="tab-row">
-      <view class="tab-item {{tabIndex === index ? 'on' : ''}}" wx:for="{{tabs}}" wx:key="key" data-idx="{{index}}" bindtap="tapTab">{{item.label}}</view>
-    </view>
+    <block wx:if="{{!suggestOpen}}">
     <!-- 未搜索时展示历史搜索（最多 6 条），类京东搜索框 -->
     <view class="hist-wrap" wx:if="{{!searched && history.length}}">
       <view class="hist-head">
@@ -18,33 +37,66 @@
         <view class="hist-tag" wx:for="{{history}}" wx:key="*this" data-kw="{{item}}" bindtap="tapHistory">{{item}}</view>
       </view>
     </view>
-    <view class="loading" wx:if="{{loading || (searched && searching && !results.length && !stores.length)}}">正在加载商品…</view>
+    <view class="loading" wx:if="{{loading || (searched && searching && !results.length)}}">正在加载商品…</view>
     <block wx:elif="{{searched}}">
-      <view class="sec-head"><b>{{platform && platform !== '全部' ? platform + ' · ' : tabLabel + ' · '}}「{{kw}}」搜索结果</b><text wx:if="{{storeMode}}">{{storeTotal}} 家门店 · {{resultTotal}} 个套餐</text><text wx:else>{{resultTotal}} 件</text></view>
-      <view class="small muted" wx:if="{{searching && results.length}}" style="padding:0 4rpx 12rpx">已先展示本地结果，正在联网加载更全的商品…</view>
+      <view class="sec-head"><b>{{platform && platform !== '全部' ? platform + ' · ' : tabLabel + ' · '}}「{{kw}}」搜索结果</b><text>{{resultTotal}} 件</text></view>
+      <view class="small muted" wx:if="{{searching && results.length}}" style="padding:0 4rpx 12rpx">已先展示部分结果，正在继续加载更多商品…</view>
       <view class="small muted" wx:if="{{fuzzyHint}}" style="padding:0 4rpx 12rpx">{{fuzzyHint}}</view>
-      <!-- 筛选条件 + 排序一行 -->
-      <view class="filter-row">
-        <picker class="filter-pick" mode="selector" range="{{platforms}}" value="{{platformIndex}}" bindchange="onPlatformPick">
-          <view class="filter-pill">平台：{{platform || '全部'}} ▾</view>
-        </picker>
-        <picker class="filter-pick" mode="selector" range="{{priceBands}}" value="{{priceIndex}}" bindchange="onPricePick">
-          <view class="filter-pill {{priceBand !== '不限' ? 'on' : ''}}">价格：{{priceBand}} ▾</view>
-        </picker>
-        <picker class="filter-pick" mode="selector" range="{{sortOptions}}" value="{{sortIndex}}" bindchange="onSortPick">
-          <view class="filter-pill {{sort !== '综合' ? 'on' : ''}}">排序：{{sort}} ▾</view>
-        </picker>
-      </view>
-      <block wx:if="{{storeMode}}">
-        <!-- 本地生活 / 外卖：先选门店，卡片内套餐横滑预览；点门店进店，点套餐进套餐详情 -->
-        <store-card wx:for="{{stores}}" wx:key="rid" store="{{item}}" scene="{{scene}}" bind:storetap="openStore" bind:pkgtap="openPkgFromStore" />
-        <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{stores.length && hasMore}}">
-          <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
-          <text wx:else>上拉加载更多门店</text>
+      <!-- 拼多多式筛选栏：综合▾ / 销量 / 价格⇅ / 筛选（平台与价格区间在筛选面板内） -->
+      <view class="pdd-wrap">
+        <view class="pdd-bar">
+          <view class="pdd-tab {{pddComprehensiveActive ? 'on' : ''}} {{sortMenuOpen ? 'open' : ''}}" bindtap="toggleSortMenu">
+            <text>综合</text>
+            <view class="pdd-caret {{sortMenuOpen ? 'up' : ''}}"></view>
+          </view>
+          <view class="pdd-tab {{pddSoldActive ? 'on' : ''}}" bindtap="pddSortSold"><text>销量</text></view>
+          <view class="pdd-tab {{pddPriceDir ? 'on' : ''}}" bindtap="pddSortPrice">
+            <text>价格</text>
+            <view class="pdd-price-arrows">
+              <view class="pdd-arr up {{pddPriceDir === 'asc' ? 'active' : ''}}"></view>
+              <view class="pdd-arr down {{pddPriceDir === 'desc' ? 'active' : ''}}"></view>
+            </view>
+          </view>
+          <view class="pdd-tab pdd-tab-filter {{pddActiveFilterCount ? 'on' : ''}}" bindtap="openFilterDrawer">
+            <text>筛选</text>
+            <view class="pdd-filter-ic"><view class="l1"></view><view class="l2"></view><view class="l3"></view></view>
+            <text class="pdd-filter-num" wx:if="{{pddActiveFilterCount}}">{{pddActiveFilterCount}}</text>
+          </view>
         </view>
-        <view class="end-note" wx:elif="{{stores.length && !hasMore}}">— 已展示全部 {{storeTotal}} 家门店 / {{resultTotal}} 个套餐，下面为你推荐 —</view>
+        <view class="pdd-menu" wx:if="{{sortMenuOpen}}">
+          <view class="pdd-menu-item {{item.key === pddCurrentSortKey ? 'on' : ''}}" wx:for="{{pddSortMenuOptions}}" wx:key="key" data-value="{{item.key}}" bindtap="pickSortOption">{{item.label}}</view>
+        </view>
+        <view class="pdd-chips" wx:if="{{pddActiveFilterCount}}">
+          <view class="pdd-chip" wx:if="{{pddPlatformLabel}}" data-value="全部" bindtap="setPddPlatform">{{pddPlatformLabel}} ×</view>
+          <view class="pdd-chip" wx:if="{{pddPriceBandLabel}}" data-value="不限" bindtap="setPddPriceBand">{{pddPriceBandLabel}} ×</view>
+        </view>
+        <view class="pdd-mask" wx:if="{{sortMenuOpen}}" bindtap="closePddMenus"></view>
+      </view>
+      <!-- 门店套餐聚合：搜到一家店时直接展示该店全部套餐，按预计到手价从低到高排序 -->
+      <block wx:if="{{storeGroups.length}}">
+        <view class="sec-head"><b>门店套餐 · 按预计到手价从低到高</b><text>{{storeGroups.length}} 家门店</text></view>
+        <view class="store-group" wx:for="{{storeGroups}}" wx:key="key">
+          <view class="sg-head">
+            <view class="flex1">
+              <view class="sg-name">{{item.storeName}}</view>
+              <view class="sg-addr" wx:if="{{item.storeAddr}}">{{item.storeAddr}}</view>
+            </view>
+            <text class="badge orange">最低到手 ¥{{item.lowestFinalPrice}}</text>
+          </view>
+          <view class="sg-pkg" wx:for="{{item.packages}}" wx:for-item="pkg" wx:key="id" data-id="{{pkg.id}}" bindtap="openProduct">
+            <view class="flex1">
+              <view class="pt">{{pkg.title}}</view>
+              <view class="sg-sub">{{pkg.spec || pkg.subText}}</view>
+              <view class="bean-line" wx:if="{{pkg.beansText}}"><text class="bean-tag">{{pkg.beansText}}</text></view>
+            </view>
+            <view class="sg-price">
+              <text class="price">¥{{pkg.price}}</text>
+              <text class="sg-final">到手约 ¥{{pkg.finalPrice}}</text>
+            </view>
+          </view>
+        </view>
+        <view class="small muted" style="padding:0 4rpx 14rpx">预计到手价=售价-预计返现金豆，实际价格与优惠以美团页面为准</view>
       </block>
-      <block wx:else>
       <view class="prod-card" wx:for="{{results}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
         <view class="prod-pic" style="background:{{item.bg}}">
           <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
@@ -60,6 +112,7 @@
             <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
             <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
           </view>
+          <view class="small muted" wx:if="{{item.finalText}}" style="margin-bottom:4rpx">{{item.finalText}} · 实际以页面为准</view>
           <view class="prod-bottom">
             <view class="price-line"><text class="price">¥{{item.price}}</text><text class="price-ori">¥{{item.origPrice}}</text></view>
             <button class="btn xs orange" catchtap="openProduct" data-id="{{item.id}}">去看看</button>
@@ -68,21 +121,15 @@
       </view>
       <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{results.length && hasMore}}">
         <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
-        <text wx:else>上拉加载更多</text>
+        <text wx:else>上拉或点击加载更多</text>
       </view>
-      <view class="end-note" wx:elif="{{results.length && !hasMore}}">— 已展示全部 {{resultTotal}} 件，下面为你推荐 —</view>
-      </block>
-      <!-- 搜索结果只展示当前搜索词匹配的商品，不混入泛电商猜你喜欢 -->
-      <view wx:if="{{!results.length && !stores.length && !searching}}" class="card">
-        <view class="empty">
-          <view class="empty-ic"><icon name="search" color="brand" size="{{46}}" /></view>
-          <view class="empty-title">没找到「{{kw}}」相关优惠</view>
-          <view class="empty-desc">换个关键词试试，或直接去频道领券</view>
-          <button class="btn block" bindtap="goEc">去电商隐藏券领券</button>
-          <button wx:if="{{activityId}}" class="btn soft block" style="margin-top:14rpx" bindtap="goActivity">查看领券活动：{{activityTitle}}</button>
-        </view>
+      <view class="end-note" wx:elif="{{results.length && !hasMore}}">— 已展示全部匹配结果，继续下滑为你推荐相近商品 —</view>
+      <!-- 搜索无结果不直接显示“没了”：先用同场景/同类相近商品填充，底部继续无尽推荐 -->
+      <view wx:if="{{!results.length && !searching}}" class="tip orange" style="margin-bottom:12rpx">
+        <icon name="info" color="brand" size="{{26}}" />
+        <text>没有完全匹配「{{kw}}」的结果，已为你用相近商品继续填充，下滑查看更多</text>
       </view>
-      <block wx:if="{{!results.length && !stores.length && !searching && nearbyList.length}}">
+      <block wx:if="{{!results.length && !searching && nearbyList.length}}">
         <view class="sec-head"><b>{{nearbyTitle || (tabLabel + ' · 同类/附近推荐')}}</b><text>{{nearbySub || '当前城市及附近可下单'}}</text></view>
         <view class="prod-card" wx:for="{{nearbyList}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
           <view class="prod-pic" style="background:{{item.bg}}">
@@ -97,22 +144,13 @@
           </view>
         </view>
       </block>
-      <!-- 搜索结果全部展示完后：按当前分类（不跨电商/本地生活）补同类其他商品；无结果时上方已展示同类/附近推荐 -->
-      <ec-reco wx:if="{{(results.length || stores.length) && !hasMore}}" id="reco" page-key="search" seed="{{recoSeed}}"
+      <!-- 匹配结果展示完后 / 完全没有命中时：持续补充最相近商品，无限下滑不结束 -->
+      <ec-reco wx:if="{{!searching && ((results.length && !hasMore) || !results.length)}}" id="reco" page-key="search" seed="{{recoSeed}}"
         mode="scene" scene="{{scene}}" platform="{{platform !== '全部' ? platform : ''}}" category="全部" exclude-ids="{{recoExcludeIds}}" />
     </block>
     <block wx:else>
       <!-- 未搜索时：当前分类的精选列表，下方不留白 -->
-      <view class="sec-head"><b>{{idleTitle}}</b><text wx:if="{{storeMode}}">{{idleStoreTotal}} 家门店 · {{idleTotal}} 个套餐</text><text wx:else>{{idleTotal}} 件</text></view>
-      <block wx:if="{{storeMode}}">
-        <store-card wx:for="{{idleStores}}" wx:key="rid" store="{{item}}" scene="{{scene}}" bind:storetap="openStore" bind:pkgtap="openPkgFromStore" />
-        <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{idleStores.length && idleStores.length < idleStoreTotal}}">
-          <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
-          <text wx:else>上拉加载更多门店</text>
-        </view>
-        <view class="end-note" wx:elif="{{idleStores.length && idleStores.length >= idleStoreTotal}}">— 已展示全部 {{idleStoreTotal}} 家门店 / {{idleTotal}} 个套餐 —</view>
-      </block>
-      <block wx:else>
+      <view class="sec-head"><b>{{idleTitle}}</b><text>{{idleTotal}} 件</text></view>
       <view class="prod-card" wx:for="{{idleList}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
         <view class="prod-pic" style="background:{{item.bg}}">
           <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
@@ -128,6 +166,7 @@
             <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
             <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
           </view>
+          <view class="small muted" wx:if="{{item.finalText}}" style="margin-bottom:4rpx">{{item.finalText}} · 实际以页面为准</view>
           <view class="prod-bottom">
             <view class="price-line"><text class="price">¥{{item.price}}</text><text class="price-ori">¥{{item.origPrice}}</text></view>
             <button class="btn xs orange" catchtap="openProduct" data-id="{{item.id}}">去看看</button>
@@ -139,13 +178,42 @@
         <text wx:else>上拉加载更多</text>
       </view>
       <view class="end-note" wx:elif="{{idleList.length && idleList.length >= idleTotal}}">— 已展示全部 {{idleTotal}} 件 —</view>
-      </block>
-      <view wx:if="{{!idleList.length && !idleStores.length}}" class="card">
+      <view wx:if="{{!idleList.length}}" class="card">
         <view class="empty">
           <view class="empty-title">暂时没有可展示的{{tabLabel}}商品</view>
           <view class="empty-desc">可以先在上方输入关键词搜索，或切换其他分类</view>
         </view>
       </view>
     </block>
+    </block>
   </view>
+
+  <!-- 拼多多式筛选面板：平台 / 价格区间 -->
+  <block wx:if="{{filterDrawerOpen}}">
+    <view class="pdd-drawer-mask" bindtap="closeFilterDrawer"></view>
+    <view class="pdd-drawer">
+      <view class="pdd-drawer-h">
+        <text class="pdd-drawer-title">筛选</text>
+        <view class="pdd-drawer-close" bindtap="closeFilterDrawer">×</view>
+      </view>
+      <scroll-view class="pdd-drawer-body" scroll-y="{{true}}">
+        <view class="pdd-sec" wx:if="{{pddPlatformOptions.length > 1}}">
+          <view class="pdd-sec-t">平台</view>
+          <view class="pdd-opts">
+            <view class="pdd-opt {{platform === item ? 'on' : ''}}" wx:for="{{pddPlatformOptions}}" wx:key="*this" data-value="{{item}}" bindtap="setPddPlatform">{{item}}</view>
+          </view>
+        </view>
+        <view class="pdd-sec">
+          <view class="pdd-sec-t">价格区间</view>
+          <view class="pdd-opts">
+            <view class="pdd-opt {{priceBand === item ? 'on' : ''}}" wx:for="{{priceBands}}" wx:key="*this" data-value="{{item}}" bindtap="setPddPriceBand">{{item}}</view>
+          </view>
+        </view>
+      </scroll-view>
+      <view class="pdd-drawer-foot">
+        <view class="pdd-btn ghost" bindtap="resetPddFilters">重置</view>
+        <view class="pdd-btn primary" bindtap="closeFilterDrawer">确定{{pddActiveFilterCount ? '（已选 ' + pddActiveFilterCount + ' 项）' : ''}}</view>
+      </view>
+    </view>
+  </block>
 </view>

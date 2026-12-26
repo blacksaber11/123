@@ -1,4 +1,5 @@
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 const nav = require('../../utils/nav');
 
 function money(cents) {
@@ -22,7 +23,7 @@ Page({
     agentExpireText: '',
     pendingCount: 0
   },
-  onLoad() { this.load(); },
+  onLoad() { share.init(this); this.load(); },
   onShow() { if (this._loaded) this.load(); },
   onPullDownRefresh() { this.load().then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); }); },
   async load() {
@@ -91,5 +92,7 @@ Page({
     if (this.data.isEmployee) { wx.showToast({ title: '员工账号不展示推广与收益', icon: 'none' }); return; }
     wx.navigateTo({ url: '/pages/role-status/role-status' });
   },
-  retry() { this.load(); }
+  retry() { this.load(); },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 推客 / 团长 / 区域代理招募' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 推客 / 团长 / 区域代理招募' }); }
 });

@@ -32,6 +32,34 @@ async function createAlert(storeOrTx, { level = 'warn', title, detail, refId }) 
   await storeOrTx.insert('alerts', newId('alt'), { level, title, detail: detail || '', refId: refId || null, status: 'open', createdAt: Date.now() });
 }
 
+/** 同一订单同一队列如已有未解决死信则复用，避免定时入账失败时每轮重复堆积死信 */
+async function ensureDeadLetterOnce(storeOrTx, { queue, refId, payload, error }) {
+  try {
+    const list = (await storeOrTx.list('dead_letters', d => d && d.refId === refId)) || [];
+    const existing = list.find(d => d && d.queue === queue && ['pending', 'retrying'].includes(d.status));
+    if (existing) return existing;
+  } catch (e) { /* 查询失败按新建处理 */ }
+  await createDeadLetter(storeOrTx, { queue, refId, payload, error });
+  return null;
+}
+
+/** 同一订单同标题如已有未处理告警则复用，避免重复告警刷屏 */
+async function ensureAlertOnce(storeOrTx, { level = 'warn', title, detail, refId }) {
+  try {
+    const list = (await storeOrTx.list('alerts', a => a && a.refId === refId)) || [];
+    if (list.some(a => a && a.status === 'open' && a.title === title)) return;
+  } catch (e) { /* 查询失败按新建处理 */ }
+  await createAlert(storeOrTx, { level, title, detail, refId });
+}
+
+function fmtDateCn(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n + 8 * 3600000);
+  const p = v => String(v).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+}
+
 function computeNetC(product, channel) {
   const cGross = product.cGrossCents != null ? product.cGrossCents : product.netCCents;
   const feeBps = product.feeRateBps != null ? product.feeRateBps : (channel && channel.feeRateBps) || 0;
@@ -216,7 +244,10 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
       } catch {}
       const idemPatch = { status: 'done', response: null, updatedAt: Date.now() };
       await tx.update('idempotency_keys', idemId, idemPatch);
-      const response = { order: userOrderView(order, buyer), orderId: order.id, orderNo: order.orderNo };
+      const response = {
+        order: userOrderView(order, buyer), orderId: order.id, orderNo: order.orderNo,
+        message: order.requiresVerify ? '下单成功，请到店核销' : '下单成功，等待渠道确认后进入售后期'
+      };
       await tx.update('idempotency_keys', idemId, { response });
       return response;
     });
@@ -310,6 +341,25 @@ async function applyActualCommission(ctx, orderId, fields = {}, opts = {}) {
     const ref = opts.ref ? String(opts.ref).slice(0, 120) : null;
     // 渠道真实佣金（actual）与按实付金额估算（estimated）严格区分：estimated 不改变最终入账依据
     const commissionSource = opts.estimated === true ? 'estimated' : 'actual';
+    // 佣金预估/实际差异审计：首次收到渠道真实佣金时，与下单时的预估净佣金比对；差异过大记录告警并对商品降权
+    let commissionDiff = null;
+    let estimatedBase = null;
+    if (commissionSource === 'actual') {
+      const commAudit = require('./commissionAudit');
+      estimatedBase = Number(order.commissionBaselineNetCCents != null ? order.commissionBaselineNetCCents : before.netCCents) || 0;
+      commissionDiff = commAudit.evaluateCommissionDiff({ estimatedNetCents: estimatedBase, actualNetCents: next.netCCents });
+      if (commissionDiff.level === 'severe' || commissionDiff.level === 'notice') {
+        try {
+          await createAlert(tx, {
+            level: commissionDiff.severe ? 'error' : 'warn',
+            title: commissionDiff.severe ? '佣金预估与实际差异过大' : '佣金预估与实际存在差异',
+            detail: `${order.orderNo}: 预估净佣金 ${estimatedBase} 分，渠道实际 ${next.netCCents} 分，差额 ${commissionDiff.diffCents} 分（${Math.round(commissionDiff.ratio * 100)}%），来源 ${source}${ref ? ' / ' + ref : ''}`,
+            refId: order.id
+          });
+        } catch (e) { /* 告警失败不阻断佣金回写 */ }
+        try { await commAudit.flagProductCommissionRisk(tx, order.productId, commissionDiff); } catch (e) { /* 降权失败不阻断佣金回写 */ }
+      }
+    }
     let reviveZeroCompleted = false;
     if (['credited', 'completed', 'refunded', 'reversed'].includes(order.status)) {
       // 历史零佣金已完结订单（渠道延迟结算导致先按 0 佣金完结）：真实佣金回传后重新打开并按真实佣金核算/入账
@@ -372,6 +422,7 @@ async function applyActualCommission(ctx, orderId, fields = {}, opts = {}) {
         orderType: snap.orderType, teamId: snap.teamId || null, leaderId: snap.leaderId || null,
         commissionSnapshot: snap, configVersion: snap.configVersion,
         commissionSource,
+        ...(commissionSource === 'actual' ? { commissionBaselineNetCCents: estimatedBase, commissionDiff } : {}),
         chainTotalCents: snap.chainTotalCents, platformRetentionCents: snap.platformRetentionCents,
         commissionRevisedAt: now,
         timeline: [...(order.timeline || []), timelineEntry(STATUS.PENDING_REVIEW, reviveZeroCompleted ? '渠道真实佣金回传，重新核算分润' : '订单结算信息已更新', now)],
@@ -387,7 +438,9 @@ async function applyActualCommission(ctx, orderId, fields = {}, opts = {}) {
       return { ok: true, changed: true, recalculated: true, netCCents: next.netCCents, snapshot: snap, order: updated };
     }
     await tx.update('orders', order.id, {
-      ...next, commissionSource, updatedAt: now,
+      ...next, commissionSource,
+      ...(commissionSource === 'actual' ? { commissionBaselineNetCCents: estimatedBase, commissionDiff } : {}),
+      updatedAt: now,
       timeline: [...(order.timeline || []), timelineEntry(order.status, commissionSource === 'actual' ? '渠道真实佣金已同步' : '按实付金额更新预估佣金', now)]
     }, { expectedVersion: order._v });
     await audit(tx, {
@@ -498,8 +551,10 @@ async function settleOrderInternal(ctx, orderId, opts = {}) {
         throw conflict('渠道实际佣金未回传，暂不发放金豆（待渠道真实佣金同步后自动入账）');
       }
       if (order.commissionSnapshot && order.commissionSnapshot.checks && order.commissionSnapshot.checks.ok === false) {
-        await createDeadLetter(tx, { queue: 'order_credit', refId: order.id, payload: { orderId }, error: 'INVALID_SNAPSHOT' });
-        throw conflict('快照校验不通过，已进入死信');
+        // 注意：必须在事务内正常 return（不能 throw 回滚），否则写入的死信/告警会随事务一起被回滚
+        await ensureDeadLetterOnce(tx, { queue: 'order_credit', refId: order.id, payload: { orderId: order.id }, error: 'INVALID_SNAPSHOT' });
+        await ensureAlertOnce(tx, { level: 'error', title: '订单入账快照校验失败', detail: `${order.orderNo || order.id}: 分润快照校验未通过，已进入死信`, refId: order.id });
+        return { ok: false, skipped: true, reason: '快照校验不通过，已进入死信', error: '快照校验不通过，已进入死信' };
       }
       const snap = order.commissionSnapshot || { roles: [], chainTotalCents: 0 };
       const roles = snap.roles || [];
@@ -539,8 +594,8 @@ async function settleOrderInternal(ctx, orderId, opts = {}) {
     // 入账异常落死信与告警，供补偿任务重试
     try {
       await store.transaction(async (tx) => {
-        await createDeadLetter(tx, { queue: 'order_credit', refId: orderId, payload: { orderId }, error: e.message });
-        await createAlert(tx, { level: 'error', title: '订单入账失败', detail: `${orderId}: ${e.message}`, refId: orderId });
+        await ensureDeadLetterOnce(tx, { queue: 'order_credit', refId: orderId, payload: { orderId }, error: e.message });
+        await ensureAlertOnce(tx, { level: 'error', title: '订单入账失败', detail: `${orderId}: ${e.message}`, refId: orderId });
       });
     } catch {}
     return { ok: false, error: e.message };
@@ -557,16 +612,44 @@ async function settleOrderInternal(ctx, orderId, opts = {}) {
 
 async function settleDueOrders(ctx, { nowMs = Date.now(), limit = 500 } = {}) {
   const { store } = ctx;
+  // 只取「售后期已满 + 渠道结算款已到账 + 真实佣金已回传」的可入账订单：
+  // 避免长期等待渠道到账/真实佣金的订单占满 limit，导致后续到期订单被饿死而延迟发放金豆。
   const due = await store.query('orders', {
-    where: { status: STATUS.PENDING_REVIEW },
-    range: { settleAt: { gte: 1, lte: nowMs } },
+    where: { status: STATUS.PENDING_REVIEW, commissionSource: 'actual' },
+    range: { settleAt: { gte: 1, lte: nowMs }, channelReceivedAt: { gte: 1 } },
     orderBy: 'settleAt', orderDir: 'asc', limit: Math.min(1000, Math.max(1, limit)), offset: 0
   });
   const results = [];
   for (const o of due.items) {
-    results.push({ orderId: o.id, ...(await settleOrderInternal(ctx, o.id, { nowMs })) });
+    results.push({ orderId: o.id, ...(await settleOrderInternal(ctx, o.id, { nowMs, requireActualCommission: true })) });
   }
-  return { processed: results.length, results };
+  let waitingChannelReceipt = 0;
+  try {
+    // 售后期已满但仍缺结算款/真实佣金的订单：不静默积压，统计并生成一次告警供运营跟进取数
+    const waitingRes = await store.query('orders', {
+      where: { status: STATUS.PENDING_REVIEW },
+      range: { settleAt: { gte: 1, lte: nowMs } },
+      orderBy: 'settleAt', orderDir: 'asc', limit: 100, offset: 0
+    });
+    const waiting = (waitingRes.items || []).filter(o => !(Number(o.channelReceivedAt) >= 1 && o.commissionSource === 'actual'));
+    waitingChannelReceipt = waiting.length;
+    for (const o of waiting.slice(0, 50)) {
+      const reason = o.commissionSource !== 'actual' ? '真实佣金未回传' : '渠道结算款未确认到账';
+      await ensureAlertOnce(store, {
+        level: 'warn', title: '售后期已满但暂不能发放金豆',
+        detail: `${o.orderNo || o.id} 售后期已满，但${reason}，暂不发放金豆；请跟进渠道结算后确认到账`,
+        refId: o.id
+      });
+    }
+  } catch (e) { /* 等待项扫描失败不影响已处理入账结果 */ }
+  return {
+    processed: results.length,
+    credited: results.filter(r => r && r.ok && ['credited', 'completed'].includes(r.status)).length,
+    skipped: results.filter(r => r && r.skipped).length,
+    failed: results.filter(r => r && !r.ok && !r.skipped).length,
+    waitingChannelReceipt,
+    results
+  };
 }
 
 async function adminSettleOrder(ctx, actor, orderId, input, meta = {}) {
@@ -720,8 +803,17 @@ async function reverseOrderCommissionsScaled(tx, order, partialCents, payCents, 
     const revKey = `${order.channelKey}:${order.upstreamOrderId}:reversal:${flow.id}:partial:${seq}`;
     try { await tx.reserve('flow_reversal', revKey, order.id); }
     catch (e) { if (e.code === 'CONFLICT') continue; throw e; }
-    const revAmount = Math.floor((flow.amountCents * partialCents) / payCents);
-    const revBeans = Math.floor((flow.beans * partialCents) / payCents);
+    const totalRefunded = Math.min(payCents, Math.max(0, Number(order.partialRefundedCents) || 0) + partialCents);
+    const priorTargetRefunded = Math.min(payCents, Math.max(0, Number(order.partialRefundedCents) || 0));
+    const totalTargetAmount = totalRefunded >= payCents ? flow.amountCents : Math.floor((flow.amountCents * totalRefunded) / payCents);
+    const priorTargetAmount = Math.floor((flow.amountCents * priorTargetRefunded) / payCents);
+    const totalTargetBeans = totalRefunded >= payCents ? flow.beans : Math.floor((flow.beans * totalRefunded) / payCents);
+    const priorTargetBeans = Math.floor((flow.beans * priorTargetRefunded) / payCents);
+    const alreadyReversed = (await tx.findBy('profit_flows', 'reversalOf', flow.id))
+      .filter(f => f.status === 'settled')
+      .reduce((acc, f) => ({ amount: acc.amount - (Number(f.amountCents) || 0), beans: acc.beans - (Number(f.beans) || 0) }), { amount: 0, beans: 0 });
+    const revAmount = Math.max(0, totalTargetAmount - Math.max(priorTargetAmount, alreadyReversed.amount));
+    const revBeans = Math.max(0, totalTargetBeans - Math.max(priorTargetBeans, alreadyReversed.beans));
     if (revBeans <= 0) continue;
     const { beans, cash } = await ensureAccounts(tx, flow.userId, nowMs);
     const before = beans.availableBeans || 0;
@@ -776,11 +868,42 @@ function userOrderView(order, user, opts = {}) {
   } else {
     rewardBeans = Number(opts.rewardBeans) || 0;
   }
+  const settleAt = Number(order.settleAt) || 0;
+  const settleAtText = fmtDateCn(settleAt);
+  const rewardName = buyerView ? '自购返现' : (opts.rewardLabel || '奖励');
+  const stage = (() => {
+    switch (order.status) {
+      case 'paid':
+        return {
+          label: order.requiresVerify ? '已下单 · 待核销' : '已下单 · 待渠道确认',
+          nextStep: order.requiresVerify ? '请到店核销，核销后进入售后期' : '等待渠道确认订单，确认后进入售后期'
+        };
+      case 'pending_review':
+        return {
+          label: '售后期中',
+          nextStep: `订单已确认，售后期${settleAtText ? '至 ' + settleAtText : '中'}；期满且平台确认结算后自动发放${rewardName}`
+        };
+      case 'credited':
+        return { label: '奖励已发放', nextStep: `${rewardName}已入账，可在金豆余额中查看` };
+      case 'completed':
+        return { label: '已完成', nextStep: '订单已完成' };
+      case 'refunded':
+        return { label: '已退款', nextStep: '订单已退款，不再发放奖励' };
+      case 'reversed':
+        return { label: '已冲正', nextStep: '订单已退款/冲正，相关奖励已按规则撤销' };
+      case 'suspended':
+        return { label: '平台核实中', nextStep: '订单分润校验异常，平台核实后处理' };
+      default:
+        return { label: STATUS_LABEL[order.status] || order.status, nextStep: '请留意订单状态更新' };
+    }
+  })();
   const base = {
     id: order.id,
     orderNo: order.orderNo,
     status: order.status,
     statusLabel: STATUS_LABEL[order.status] || order.status,
+    settlementStage: stage.label,
+    nextStep: stage.nextStep,
     kind: buyerView ? 'self' : (opts.kind || 'share'),
     orderTypeLabel: buyerView ? '自购' : (opts.orderTypeLabel || '分享单'),
     productId: order.productId,
@@ -790,8 +913,12 @@ function userOrderView(order, user, opts = {}) {
     payAmount: yuan(order.payAmountCents),
     requiresVerify: !!order.requiresVerify,
     couponCode: order.requiresVerify ? order.couponCode : undefined,
+    settleAt: settleAt || undefined,
+    settleAtText: settleAtText || undefined,
+    creditedAt: order.creditedAt || undefined,
     createdAt: order.createdAt,
-    timeline: (order.timeline || []).map(t => ({ status: t.status, label: t.label, at: t.at, note: t.note || undefined })),
+    // 用户端仅下发可公开的节点标签与时间；不下发包含上游渠道名、上游单号、结算凭证等内部备注
+    timeline: (order.timeline || []).map(t => ({ status: t.status, label: t.label, at: t.at })),
     refundedAt: order.refundedAt || undefined,
     refundReason: order.refundReason || undefined
   };
@@ -806,11 +933,23 @@ function userOrderView(order, user, opts = {}) {
     base.rewardYuan = yuan(base.rewardBeans);
     base.rewardStatus = rewardStatus;
     base.rewardLabel = buyerView ? '自购返现' : (opts.rewardLabel || '本单分享佣金');
+    // 明确区分“预计返现”与“按渠道实际佣金核算”，避免用户把预估值当成固定承诺
+    base.commissionSource = order.commissionSource || 'estimated';
+    base.rewardBasis = order.commissionSource === 'actual' ? 'actual' : 'estimated';
+    base.rewardNote = order.commissionSource === 'actual' ? '按渠道实际佣金结算' : '预计返现，以最终结算为准';
+    if (order.commissionDiff) base.commissionDiffLevel = order.commissionDiff.level;
   }
   return base;
 }
 
 function adminOrderView(order) {
+  const roles = (order.commissionSnapshot && order.commissionSnapshot.roles) || [];
+  const sumType = t => roles.filter(r => r.type === t).reduce((s, r) => s + (Number(r.amountCents) || 0), 0);
+  const buyerSelfCents = sumType('buyer_self');
+  const shareCents = sumType('share');
+  const leaderCents = sumType('leader_award');
+  const regionalCents = sumType('regional_award');
+  const totalCommissionCents = buyerSelfCents + shareCents + leaderCents + regionalCents + sumType('employee_order') + sumType('employee_expand');
   return {
     id: order.id,
     orderNo: order.orderNo,
@@ -844,7 +983,9 @@ function adminOrderView(order) {
     netC: yuan(order.netCCents),
     netCCents: order.netCCents,
     commissionRevisedAt: order.commissionRevisedAt || null,
-    chainTotalCents: (order.commissionSnapshot && order.commissionSnapshot.chainTotalCents) || 0,
+    chainTotalCents: (order.commissionSnapshot && order.commissionSnapshot.chainTotalCents) || order.chainTotalCents || 0,
+    buyerSelfCents, shareCents, leaderCents, regionalCents, totalCommissionCents,
+    buyerSelfYuan: yuan(buyerSelfCents), shareYuan: yuan(shareCents), leaderYuan: yuan(leaderCents), regionalYuan: yuan(regionalCents), totalCommissionYuan: yuan(totalCommissionCents),
     channelReceivedAt: order.channelReceivedAt || null,
     channelReceivedCents: order.channelReceivedCents != null ? order.channelReceivedCents : null,
     channelSettleRef: order.channelSettleRef || null,
@@ -884,8 +1025,11 @@ async function getUserOrder(ctx, user, orderId) {
       rewardBeans: snap ? (snap.sharerCommissionCents || 0) : 0
     });
   }
-  const isLeader = !!(user.isLeader && (order.leaderId === user.id || (order.teamId && user.leaderTeamId === order.teamId)));
-  const leaderCanView = isLeader && snap && ['pending_review', 'credited', 'completed', 'reversed'].includes(order.status) && order.leaderId === user.id;
+  // 团长仅可查看自己当前有效团长身份下的本团订单，且仅见团长管理奖口径；过期/冻结/已撤销团长不可查看
+  const viewer = await ctx.store.get('users', user.id).catch(() => null) || user;
+  const leaderExpired = !!(viewer.roleExpireAt && Number(viewer.roleExpireAt) <= Date.now());
+  const leaderActive = !!(viewer.isLeader && viewer.leaderStatus === 'active' && !viewer.leaderFrozen && !leaderExpired);
+  const leaderCanView = leaderActive && snap && ['pending_review', 'credited', 'completed', 'reversed'].includes(order.status) && order.leaderId === viewer.id;
   if (leaderCanView) {
     return userOrderView(order, user, {
       roleLabel: 'team', kind: 'team', orderTypeLabel: '团内订单', rewardLabel: '团长管理奖',
@@ -1020,6 +1164,41 @@ function partialRefundAmount(order, refundCents) {
 }
 
 /**
+ * 入账前部分退款识别：订单尚未入账（paid / pending_review）但渠道回传的退款金额小于实付金额。
+ * 这种情况不能按全额退款把订单整体冲正，应保留原单并标记人工核对，避免错误冲正已产生或待发的金豆。
+ */
+function preCreditPartialRefundCents(order, refundCents) {
+  if (!order || order.status === STATUS.CREDITED) return 0;
+  const cents = Math.max(0, Number(refundCents) || 0);
+  const pay = Number(order.payAmountCents) || 0;
+  if (!(cents > 0) || !(pay > 0) || cents >= pay) return 0;
+  return cents;
+}
+
+async function markPreCreditPartialRefund(ctx, order, cents, reason, source) {
+  const { store } = ctx;
+  const now = Date.now();
+  const fresh = await store.get('orders', order.id);
+  if (!fresh || ['refunded', 'reversed'].includes(fresh.status)) return null;
+  const updated = await store.update('orders', fresh.id, {
+    riskFlag: fresh.riskFlag || 'partial_refund_pre_credit',
+    timeline: [...(fresh.timeline || []), timelineEntry(fresh.status, '入账前部分退款待人工核对', now, `退款 ¥${yuan(cents)} / 实付 ¥${yuan(fresh.payAmountCents || 0)}${reason ? ' · ' + reason : ''}`)],
+    updatedAt: now
+  }, { expectedVersion: fresh._v });
+  try {
+    await store.transaction(async (tx) => {
+      await createAlert(tx, {
+        level: 'warn',
+        title: '入账前部分退款待人工核对',
+        detail: `${fresh.orderNo || fresh.id} 在入账前收到部分退款 ${cents} 分（${source || 'webhook'}），未按全额冲正，请人工核对退款与佣金`,
+        refId: fresh.id
+      });
+    });
+  } catch (e) { /* 告警失败不影响退款标记 */ }
+  return updated;
+}
+
+/**
  * 回调乱序兜底：先到的核销/退款/结算事件进入 webhook_pending，待订单创建或收货后按时间顺序补处理。
  */
 async function replayPendingEvents(ctx, channelKey, upstreamOrderId) {
@@ -1054,8 +1233,14 @@ async function replayPendingEvents(ctx, channelKey, upstreamOrderId) {
       } else if (p.eventType === 'order_refund') {
         if (['paid', 'pending_review', 'credited', 'completed'].includes(order.status)) {
           const curOrder = (await store.get('orders', order.id)) || order;
-          const partial = partialRefundAmount(curOrder, p.refundCents !== undefined ? p.refundCents : input.refundCents);
-          await refundOrder(ctx, { orderId: order.id, actor: systemActor, allowAny: true, partialAmountCents: partial, reason: String(input.reason || '渠道退款回调').slice(0, 200) }, {});
+          const refundRaw = p.refundCents !== undefined ? p.refundCents : input.refundCents;
+          const preCreditPartial = preCreditPartialRefundCents(curOrder, refundRaw);
+          if (preCreditPartial > 0) {
+            await markPreCreditPartialRefund(ctx, curOrder, preCreditPartial, String(input.reason || '渠道退款回调').slice(0, 120), 'webhook_replay');
+          } else {
+            const partial = partialRefundAmount(curOrder, refundRaw);
+            await refundOrder(ctx, { orderId: order.id, actor: systemActor, allowAny: true, partialAmountCents: partial, reason: String(input.reason || '渠道退款回调').slice(0, 200) }, {});
+          }
         }
         await store.remove('webhook_pending', p.id); replayed += 1;
       } else if (p.eventType === 'order_settle') {
@@ -1133,6 +1318,7 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
   if (!timingSafeEqualStr(sign, expectWithRaw) && !timingSafeEqualStr(sign, expectWithBody)) throw forbidden('回调验签失败');
   const eventType = String(pick('eventField', 'eventType') || '');
   const upstreamOrderId = String(pick('orderIdField', 'upstreamOrderId') || '');
+  const channelEventId = String(pick('eventIdField', 'eventId') || '').trim().slice(0, 120);
   const ALLOWED_EVENTS = ['order_paid', 'order_create', 'order_receipt', 'order_refund', 'order_settle'];
   if (!ALLOWED_EVENTS.includes(eventType)) throw badRequest('不支持的渠道事件类型');
   if (!/^[A-Za-z0-9_.:\-]{1,80}$/.test(upstreamOrderId)) throw badRequest('上游订单号格式不合法');
@@ -1175,7 +1361,9 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
     throw e;
   }
   // 事件幂等：渠道 + 上游订单号 + 事件类型 + 状态（联合唯一，保留 7 天）
-  const eventKey = `${channelKey}:${upstreamOrderId}:${eventType}:${status}`;
+  // 退款事件必须把退款金额纳入幂等键，避免同订单同状态的多笔部分退款互相吞掉。
+  const eventIdentity = channelEventId || `${eventType}:${status}${eventType === 'order_refund' ? `:${cbRefund === undefined ? 'full' : cbRefund}` : ''}`;
+  const eventKey = `${channelKey}:${upstreamOrderId}:${eventIdentity}`;
   const eventId = 'wt_' + crypto.createHash('sha256').update(eventKey).digest('hex').slice(0, 40);
   try {
     await store.transaction(async (tx) => {
@@ -1198,6 +1386,13 @@ async function processChannelWebhook(ctx, channelKey, rawBody, headers, input, i
       }
       if (eventType === 'order_refund') {
         const curOrder = (await store.get('orders', existing.id)) || existing;
+        const preCreditPartial = preCreditPartialRefundCents(curOrder, cbRefund);
+        if (preCreditPartial > 0) {
+          // 入账前部分退款：不能按全额退款冲正，保留订单并标记人工核对
+          await markPreCreditPartialRefund(ctx, curOrder, preCreditPartial, String(input.reason || '渠道退款回调').slice(0, 120), 'webhook');
+          await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'partial_refund_pre_credit_review', orderId: existing.id, ip });
+          return { ok: true, action: 'refund_review', orderId: existing.id, reason: 'PARTIAL_REFUND_BEFORE_CREDIT' };
+        }
         const partial = partialRefundAmount(curOrder, cbRefund);
         await refundOrder(ctx, { orderId: existing.id, actor: systemActor, allowAny: true, partialAmountCents: partial, reason: String(input.reason || '渠道退款回调').slice(0, 200) }, {});
         await auditWebhook(ctx, { channelKey, upstreamOrderId, eventType, status, action: 'refund', orderId: existing.id, ip });
@@ -1370,20 +1565,42 @@ async function findOrderAcrossChannels(ctx, channelKey, upstreamOrderId) {
   return null;
 }
 
+const ORDER_ADMIN_SORT_FIELDS = {
+  createdAt: 1, payAmountCents: 1, netCCents: 1, status: 1, orderNo: 1, channelKey: 1,
+  cGrossCents: 1, chainTotalCents: 1, platformRetentionCents: 1,
+  buyerSelfCents: 1, shareCents: 1, leaderCents: 1, regionalCents: 1, totalCommissionCents: 1
+};
 async function listAdminOrders(ctx, query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
-  const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
+  const pageSize = Math.min(300, Math.max(1, Number(query.pageSize) || 20));
   const where = {};
   if (query.status) where.status = String(query.status).slice(0, 30);
   if (query.channelKey) where.channelKey = String(query.channelKey).slice(0, 30);
   if (query.orderType) where.orderType = String(query.orderType).slice(0, 20);
+  if (query.platform) where.platform = String(query.platform).slice(0, 40);
+  if (query.buyerId) where.buyerId = String(query.buyerId).slice(0, 80);
+  if (query.sharerId) where.sharerId = String(query.sharerId).slice(0, 80);
   const keyword = String(query.keyword || '').trim().slice(0, 80);
+  const search = keyword ? { keyword, fields: ['id', 'orderNo', 'upstreamOrderId', 'buyerId', 'sharerId', 'productTitle'] } : undefined;
+  const sortBy = ORDER_ADMIN_SORT_FIELDS[String(query.sortBy || '')] ? String(query.sortBy) : 'createdAt';
+  const sortDir = String(query.sortDir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+  const computed = ['cGrossCents', 'chainTotalCents', 'platformRetentionCents', 'buyerSelfCents', 'shareCents', 'leaderCents', 'regionalCents', 'totalCommissionCents'];
+  if (computed.includes(sortBy)) {
+    // 衍生佣金字段按内存排序（最多取最近 1500 笔），避免 MySQL JSON 字符串排序失真
+    const all = await ctx.store.query('orders', { where, search, orderBy: 'createdAt', orderDir: 'desc', limit: 1500, offset: 0 });
+    const views = all.items.map(adminOrderView);
+    views.sort((a, b) => {
+      const va = Number(a[sortBy]) || 0; const vb = Number(b[sortBy]) || 0;
+      if (va !== vb) return sortDir === 'asc' ? va - vb : vb - va;
+      return (b.createdAt || 0) - (a.createdAt || 0);
+    });
+    const start = (page - 1) * pageSize;
+    return { total: all.total, page, pageSize, sortBy, sortDir, items: views.slice(start, start + pageSize) };
+  }
   const res = await ctx.store.query('orders', {
-    where,
-    search: keyword ? { keyword, fields: ['id', 'orderNo', 'upstreamOrderId', 'buyerId', 'productTitle'] } : undefined,
-    orderBy: 'createdAt', orderDir: 'desc', limit: pageSize, offset: (page - 1) * pageSize
+    where, search, orderBy: sortBy, orderDir: sortDir, limit: pageSize, offset: (page - 1) * pageSize
   });
-  return { total: res.total, page, pageSize, items: res.items.map(adminOrderView) };
+  return { total: res.total, page, pageSize, sortBy, sortDir, items: res.items.map(adminOrderView) };
 }
 
 module.exports = {

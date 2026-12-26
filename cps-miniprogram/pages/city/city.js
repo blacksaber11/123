@@ -1,179 +1,253 @@
+/**
+ * 定位页（不申请微信位置权限）：
+ * 1) 省 / 市 / 区三级滚轮选择所在区县；
+ * 2) 手动填写详细地址（小区 / 商场 / 街道），输入后由服务端调用高德 Web 服务解析出精确坐标；
+ * 3) 点保存按解析出的位置生效，首页 / 场景页 / 搜索页据此推荐附近优惠。
+ * 地址解析失败时降级为所选区县 / 城市级保存（不携带坐标，不伪造距离）。
+ */
 const location = require('../../utils/location');
-const catalog = require('../../utils/catalog');
+const share = require('../../utils/share');
 
-const HOT_CITIES = [
-  '北京市', '上海市', '广州市', '深圳市', '杭州市', '成都市',
-  '重庆市', '武汉市', '西安市', '南京市', '苏州市', '天津市',
-  '郑州市', '长沙市', '青岛市', '合肥市'
-];
+const RESOLVE_DEBOUNCE = 600;
 
-function indexOfDistrict(list, name) {
-  const i = (list || []).indexOf(name);
-  return i >= 0 ? i : 0;
+function pickKey(pick, name) {
+  const p = pick || {};
+  return [p.province || '', p.city || '', p.district || '', name || ''].join('|');
+}
+
+function selectedText(pick) {
+  const p = pick || {};
+  return [p.province, p.city, p.district].filter(Boolean).join(' · ');
 }
 
 Page({
   data: {
-    currentLabel: '',
-    kw: '',
-    hits: [],
-    hotCities: [],
     provinces: [],
-    provinceIndex: 0,
     cities: [],
-    cityIndex: 0,
     districts: [],
-    districtIndex: 0,
+    ready: false,
+    pickerValue: [0, 0, 0],
     pick: { province: '', city: '', district: '' },
-    locating: false
+    pickedText: '',
+    manualName: '',
+    resolving: false,
+    resolveText: '',
+    resolveState: '', // '' | ok | fail
+    history: []
   },
   onLoad() {
-    const regions = location.REGIONS || [];
-    const provinces = regions.map(r => r.province);
+    share.init(this);
+    this.regions = location.REGIONS || [];
+    this._resolveSeq = 0;
+    this._timer = null;
+    this._resolved = null;
+    this._saving = false;
     const cur = location.current();
-    let provinceIndex = regions.findIndex(r => (r.cities || []).some(c => c.city === cur.city));
-    if (provinceIndex < 0) provinceIndex = 0;
-    const reg = regions[provinceIndex] || { cities: [] };
-    const cities = reg.cities || [];
-    let cityIndex = cities.findIndex(c => c.city === cur.city);
-    if (cityIndex < 0) cityIndex = 0;
-    const cityObj = cities[cityIndex] || { city: '', districts: [] };
-    const districts = cityObj.districts || [];
-    const districtIndex = indexOfDistrict(districts, cur.district);
-    this.regions = regions;
-    this.setData({
-      provinces,
-      provinceIndex,
-      cities,
-      cityIndex,
-      districts,
-      districtIndex,
-      pick: {
-        province: provinces[provinceIndex] || '',
-        city: cityObj.city || '',
-        district: districts[districtIndex] || ''
-      },
-      hotCities: HOT_CITIES.map(name => {
-        const m = location.cityMeta(name);
-        return m ? { city: name, supported: !!m.supported } : null;
-      }).filter(Boolean),
-      currentLabel: cur.label || cur.city || ''
-    });
-  },
-  onShow() {
-    const c = location.current();
-    this.setData({ currentLabel: c.label || c.city || '' });
-  },
-  onKwInput(e) {
-    const kw = String((e.detail && e.detail.value) || '').trim();
-    if (!kw) { this.setData({ kw: '', hits: [] }); return; }
-    const k = kw.toLowerCase();
-    const hits = [];
-    (this.regions || []).forEach(reg => {
-      (reg.cities || []).forEach(ct => {
-        const cityHit = (reg.province + ct.city).toLowerCase().indexOf(k) >= 0;
-        if (cityHit) {
-          hits.push({ key: reg.province + '|' + ct.city, province: reg.province, city: ct.city, district: '', label: ct.city, supported: !!ct.supported });
-        }
-        (ct.districts || []).forEach(d => {
-          const full = (reg.province + ct.city + d).toLowerCase();
-          if (full.indexOf(k) >= 0) {
-            hits.push({ key: reg.province + '|' + ct.city + '|' + d, province: reg.province, city: ct.city, district: d, label: ct.city + ' · ' + d, supported: !!ct.supported });
-          }
-        });
-      });
-    });
-    this.setData({ kw, hits: hits.slice(0, 60) });
-  },
-  clearKw() { this.setData({ kw: '', hits: [] }); },
-  selectProvince(e) {
-    const idx = Number(e.currentTarget.dataset.index) || 0;
-    const reg = (this.regions || [])[idx] || { cities: [] };
-    const cities = reg.cities || [];
-    const cityObj = cities[0] || { city: '', districts: [] };
-    const districts = cityObj.districts || [];
-    this.setData({
-      provinceIndex: idx, cities, cityIndex: 0, districts, districtIndex: 0,
-      pick: { province: reg.province || '', city: cityObj.city || '', district: districts[0] || '' }
-    });
-  },
-  selectCity(e) {
-    const idx = Number(e.currentTarget.dataset.index) || 0;
-    const cities = this.data.cities || [];
-    if (!cities[idx]) return;
-    const districts = cities[idx].districts || [];
-    this.setData({
-      cityIndex: idx, districts, districtIndex: 0,
-      pick: { province: this.data.provinces[this.data.provinceIndex] || '', city: cities[idx].city || '', district: districts[0] || '' }
-    });
-  },
-  selectDistrict(e) {
-    const idx = Number(e.currentTarget.dataset.index) || 0;
-    const districts = this.data.districts || [];
-    const d = districts[idx] || '';
-    this.setData({
-      districtIndex: idx,
-      pick: { province: this.data.pick.province || '', city: this.data.pick.city || '', district: d }
-    });
-  },
-  confirmPick() {
-    const p = this.data.pick || {};
-    if (!p.city) return;
-    const meta = location.cityMeta(p.city);
-    if (meta && !meta.supported) {
-      const loc = location.setManual({ province: p.province, city: p.city, district: p.district });
-      wx.showToast({ title: '该城市暂未开通，已为你匹配就近城市：' + loc.city, icon: 'none', duration: 2400 });
-      this.finish(loc);
-      return;
+    this.initPicker(cur);
+    this.loadHistory();
+    const detail = String((cur && (cur.community || cur.street)) || '').trim().slice(0, 48);
+    if (detail) {
+      this.setData({ manualName: detail }, () => this.scheduleResolve());
     }
-    const loc = location.setManual({ province: p.province, city: p.city, district: p.district });
-    this.finish(loc);
   },
-  pickHit(e) {
-    const idx = Number(e.currentTarget.dataset.index) || 0;
-    const hit = (this.data.hits || [])[idx];
-    if (!hit) return;
-    const meta = location.cityMeta(hit.city);
-    if (meta && !meta.supported) {
-      const loc = location.setManual({ province: hit.province, city: hit.city, district: hit.district });
-      wx.showToast({ title: '该城市暂未开通，已为你匹配就近城市：' + loc.city, icon: 'none', duration: 2400 });
-      this.finish(loc);
-      return;
-    }
-    const loc = location.setManual({ province: hit.province, city: hit.city, district: hit.district });
-    this.finish(loc);
+  loadHistory() {
+    let list = [];
+    try { list = location.history() || []; } catch (e) { list = []; }
+    this.setData({ history: list });
   },
-  pickHot(e) {
-    const city = e.currentTarget.dataset.city;
-    if (!city) return;
-    const meta = location.cityMeta(city);
-    const loc = location.setManual({ province: (meta && meta.province) || '', city, district: '' });
-    this.finish(loc);
-  },
-  /* 使用当前定位（自动匹配最近城市 / 街道） */
-  async useCurrentLocation() {
-    if (this.data.locating) return;
-    this.setData({ locating: true });
-    wx.showLoading({ title: '正在定位…', mask: true });
+  /** 点击历史定位记录：直接切换为该地址并返回上一页 */
+  pickHistory(e) {
+    const idx = Number(e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.index);
+    const item = (this.data.history || [])[idx];
+    if (!item) return;
+    const loc = location.applyHistory(item);
+    wx.showToast({
+      title: '已切换到：' + String(loc.shortLabel || loc.label || loc.city || '').slice(0, 18),
+      icon: 'none',
+      duration: 1800
+    });
     try {
-      const loc = await location.locate(true).catch(() => null);
-      if (!loc || !loc.city || loc.denied || loc.source === 'fallback') {
-        wx.showToast({ title: '未能自动定位，请手动选择城市', icon: 'none' });
-        return;
-      }
-      const where = loc.street || loc.district || loc.city;
-      wx.showToast({ title: loc.precise ? ('已定位到' + where) : ('已定位到' + loc.city), icon: 'none' });
-      this.finish(loc);
-    } catch (e) {
-      wx.showToast({ title: '定位失败，请稍后重试或手动选择城市', icon: 'none' });
-    } finally {
-      wx.hideLoading();
-      this.setData({ locating: false });
+      const pages = getCurrentPages();
+      const prev = pages.length > 1 ? pages[pages.length - 2] : null;
+      if (prev && typeof prev.syncLocLabel === 'function') prev.syncLocLabel();
+      if (prev && typeof prev.refresh === 'function') prev.refresh(true);
+    } catch (err) { /* 忽略 */ }
+    wx.navigateBack({ fail: () => wx.reLaunch({ url: '/pages/index/index' }) });
+  },
+  onUnload() {
+    this._resolveSeq = (this._resolveSeq || 0) + 1;
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+  },
+  initPicker(loc) {
+    const cur = loc || {};
+    const regions = this.regions || [];
+    const provinces = regions.map(r => r.province);
+    // 优先按省份 + 城市同时匹配，避免只按城市名/默认索引导致省份滚轮停在北京市
+    let pIdx = -1;
+    if (cur.province) {
+      pIdx = regions.findIndex(r => r.province === cur.province && (r.cities || []).some(c => c.city === cur.city));
+    }
+    if (pIdx < 0) pIdx = regions.findIndex(r => (r.cities || []).some(c => c.city === cur.city));
+    if (pIdx < 0 && cur.province) pIdx = regions.findIndex(r => r.province === cur.province);
+    if (pIdx < 0) pIdx = 0;
+    const reg = regions[pIdx] || { cities: [] };
+    const cities = reg.cities || [];
+    let cIdx = cities.findIndex(c => c.city === cur.city);
+    if (cIdx < 0) cIdx = 0;
+    const cityObj = cities[cIdx] || { city: '', districts: [] };
+    const districts = cityObj.districts || [];
+    const dIdx = Math.max(0, districts.indexOf(cur.district || ''));
+    const pick = {
+      province: reg.province || '',
+      city: cityObj.city || '',
+      district: districts[dIdx] || ''
+    };
+    // 先关闭滚轮、写入完整地区数组与索引后再挂载 picker-view，避免首帧滚轮停在第一项（北京）
+    this.setData({
+      ready: false,
+      provinces, cities, districts,
+      pickerValue: [pIdx, cIdx, dIdx],
+      pick,
+      pickedText: selectedText(pick)
+    }, () => {
+      this.setData({ ready: true });
+    });
+  },
+  bindPickerChange(e) {
+    const val = (e && e.detail && e.detail.value) || [];
+    const regions = this.regions || [];
+    let pIdx = Number(val[0]) || 0;
+    if (pIdx < 0 || pIdx >= regions.length) pIdx = 0;
+    const reg = regions[pIdx] || { cities: [] };
+    const cities = reg.cities || [];
+    let cIdx = Number(val[1]) || 0;
+    if (cIdx < 0 || cIdx >= cities.length) cIdx = 0;
+    const cityObj = cities[cIdx] || { city: '', districts: [] };
+    const districts = cityObj.districts || [];
+    let dIdx = Number(val[2]) || 0;
+    if (dIdx < 0 || dIdx >= districts.length) dIdx = 0;
+    const pick = {
+      province: reg.province || '',
+      city: cityObj.city || '',
+      district: districts[dIdx] || ''
+    };
+    this.invalidateResolved();
+    this.setData({
+      cities,
+      districts,
+      pickerValue: [pIdx, cIdx, dIdx],
+      pick,
+      pickedText: selectedText(pick)
+    }, () => this.scheduleResolve());
+  },
+  /** 地址或区县变化后作废已解析结果并停止在途请求 */
+  invalidateResolved() {
+    this._resolveSeq = (this._resolveSeq || 0) + 1;
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    this._resolved = null;
+    if (this.data.resolving || this.data.resolveText) {
+      this.setData({ resolving: false, resolveText: '', resolveState: '' });
     }
   },
-  finish(loc) {
-    const c = loc || location.current();
-    this.setData({ currentLabel: c.label || c.city || '' });
+  onManualInput(e) {
+    const manualName = String((e && e.detail && e.detail.value) || '').slice(0, 48);
+    this.invalidateResolved();
+    this.setData({ manualName }, () => this.scheduleResolve());
+  },
+  onManualConfirm() {
+    this.resolveNow();
+  },
+  /** 输入停顿后自动预解析，保存前已能看到解析出的位置 */
+  scheduleResolve() {
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    const name = String(this.data.manualName || '').trim();
+    const p = this.data.pick || {};
+    if (!p.city || name.length < 2) {
+      this.invalidateResolved();
+      return;
+    }
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      this.resolveNow();
+    }, RESOLVE_DEBOUNCE);
+  },
+  /** 调服务端高德解析详细地址坐标；同一地址复用结果 */
+  async resolveNow() {
+    const name = String(this.data.manualName || '').trim();
+    const p = this.data.pick || {};
+    if (!p.city || !name) return null;
+    const key = pickKey(p, name);
+    if (this._resolved && this._resolved.key === key) return this._resolved.data;
+    const seq = ++this._resolveSeq;
+    this.setData({ resolving: true, resolveText: '', resolveState: '' });
+    let data = null;
+    try { data = await location.resolveAddress(name, p.city); } catch (err) { data = null; }
+    if (seq !== this._resolveSeq) return null;
+    if (!data) {
+      this._resolved = null;
+      this.setData({
+        resolving: false,
+        resolveState: 'fail',
+        resolveText: '暂未解析到该地址，保存时将按所选区县定位'
+      });
+      return null;
+    }
+    this._resolved = { key, data };
+    this.setData({
+      resolving: false,
+      resolveState: 'ok',
+      resolveText: '已定位：' + (data.label || [data.city, data.district, data.community].filter(Boolean).join(' · '))
+    });
+    return data;
+  },
+  async saveLocation() {
+    if (this._saving) return;
+    const p = this.data.pick || {};
+    if (!p.city) {
+      wx.showToast({ title: '请先选择省市区', icon: 'none' });
+      return;
+    }
+    const name = String(this.data.manualName || '').trim();
+    if (!name) {
+      wx.showToast({ title: '请填写详细地址，例如小区、商场或街道', icon: 'none' });
+      return;
+    }
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    this._saving = true;
+    let resolved = null;
+    try { resolved = await this.resolveNow(); } catch (err) { resolved = null; }
+    this._saving = false;
+    let loc = null;
+    if (resolved) {
+      loc = location.setManual({
+        province: resolved.province || p.province,
+        city: resolved.city || p.city,
+        district: resolved.district || p.district,
+        keepDistrict: true,
+        name: resolved.community || name,
+        community: resolved.community || name,
+        address: resolved.address || '',
+        lat: resolved.lat,
+        lng: resolved.lng,
+        accuracy: resolved.accuracy || 'poi',
+        source: 'manual_poi'
+      });
+    } else {
+      loc = location.setManual({
+        province: p.province,
+        city: p.city,
+        district: p.district,
+        keepDistrict: true,
+        name,
+        community: name,
+        accuracy: p.district ? 'district' : 'city',
+        source: p.district ? 'manual_district' : 'manual_city'
+      });
+    }
+    const title = resolved
+      ? ('已定位：' + (loc.community || loc.street || loc.district || loc.city))
+      : ('地址未解析，已按' + (loc.district || loc.city) + '保存');
+    wx.showToast({ title, icon: 'none', duration: 2000 });
     try {
       const pages = getCurrentPages();
       const prev = pages.length > 1 ? pages[pages.length - 2] : null;
@@ -181,5 +255,7 @@ Page({
       if (prev && typeof prev.refresh === 'function') prev.refresh(true);
     } catch (e) { /* 忽略 */ }
     wx.navigateBack({ fail: () => wx.reLaunch({ url: '/pages/index/index' }) });
-  }
+  },
+  onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 选择所在城市' }); },
+  onShareTimeline() { return share.timeline(this, { title: '算利聚合 · 选择所在城市' }); }
 });

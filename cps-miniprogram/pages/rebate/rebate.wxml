@@ -5,14 +5,14 @@
   </view>
 
   <view class="card rebate-box">
-    <textarea class="textarea rebate-input" placeholder="粘贴京东 / 淘宝 / 美团商品链接，或商品分享文案" value="{{text}}" bindinput="onInput" maxlength="500" auto-height="{{true}}" />
+    <textarea class="textarea rebate-input" placeholder="粘贴京东 / 淘宝 / 拼多多 / 美团商品链接，或商品分享文案" value="{{text}}" bindinput="onInput" maxlength="500" auto-height="{{true}}" />
     <view class="rebate-actions">
       <button class="btn soft rebate-paste" bindtap="onPaste">
         <icon name="clipboard" color="brand" size="{{26}}" /> 粘贴并查询
       </button>
       <button class="btn orange rebate-go" bindtap="onQuery" loading="{{loading}}" disabled="{{loading}}">立即查询</button>
     </view>
-    <view class="rebate-hint">已接入可查：{{supportedText}}；仅查询本平台已收录商品及本平台生成的口令 / 购买链接；拼多多、抖音团购、唯品会、飞猪等暂未接入。返利金额与优惠以商品页及订单结算为准。</view>
+    <view class="rebate-hint">已接入可查：{{supportedText}}；支持粘贴商品链接、淘口令、商品分享文案，以及本平台商品页生成的口令 / 购买链接。未收录商品会提示暂未查到；返利金额与优惠以商品页及订单结算为准。</view>
   </view>
 
   <view class="tip orange" wx:if="{{error}}">
@@ -96,10 +96,12 @@
   <block wx:else>
     <view class="card rebate-guide">
       <view class="rg-title">怎么查返利？</view>
-      <view class="rg-step"><text class="rg-no">1</text><text>在本平台电商 / 本地生活板块点开商品，复制生成的口令或购买链接；也可从京东 / 淘宝 / 美团复制商品链接或分享文案</text></view>
+      <view class="rg-step"><text class="rg-no">1</text><text>在本平台电商 / 本地生活板块点开商品，复制生成的口令或购买链接；也可从京东 / 淘宝 / 拼多多 / 美团复制商品链接或分享文案</text></view>
       <view class="rg-step"><text class="rg-no">2</text><text>回到这里点「粘贴并查询」，自动识别商品并告诉你有没有返利、预计返多少金豆</text></view>
       <view class="rg-step"><text class="rg-no">3</text><text>点开商品详情领券，再跳转对应平台下单，订单会自动同步并返金豆</text></view>
-      <view class="rg-tip">提示：只粘贴纯链接时，如果商品未收录可能查不到；把商品分享文案（带标题）一起粘贴，或直接粘贴本平台商品页复制的口令 / 链接，匹配更准。</view>
+      <view class="rg-tip">提示：只粘贴纯链接时，如果该商品尚未收录可能查不到返利；把商品分享文案（带标题）一起粘贴，或直接粘贴本平台商品页复制的口令 / 链接，匹配更准。</view>
     </view>
   </block>
+
+  <ec-reco id="ecReco" page-key="rebate"></ec-reco>
 </view>

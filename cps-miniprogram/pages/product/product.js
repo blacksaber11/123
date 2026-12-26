@@ -1,5 +1,6 @@
 const catalog = require('../../utils/catalog');
 const API = require('../../utils/api');
+const share = require('../../utils/share');
 const pageCache = require('../../utils/pageCache');
 const reco = require('../../utils/reco');
 const prefs = require('../../utils/prefs');
@@ -54,6 +55,7 @@ Page({
     recoSeed: 0
   },
   onLoad(query) {
+    share.init(this, query);
     this._query = query || {};
     this._id = String((query && query.id) || '');
     this._requestedPlatform = String((query && query.platform) || '');
@@ -66,6 +68,7 @@ Page({
       this._p = cached.p;
       this.setData(Object.assign({}, cached.data, { loading: false, error: '', placing: false, linkPanel: null, id: this._id }));
       wx.setNavigationBarTitle({ title: cached.p.title || '商品详情' });
+      this.prefetchDirectLink(cached.p);
     }
     this.loadProduct();
   },
@@ -106,6 +109,8 @@ Page({
       return;
     }
     this._p = p;
+    // 尽早预取购买入口（在读取领券缓存之前开始），点击底部按钮可直接跳转小程序
+    this.prefetchDirectLink(p);
     // 记录用户点击行为，用于首页“猜你喜欢”排序（点过的商品 / 同类商品优先）
     reco.trackClick(p);
     // 本地偏好：只在本页首次打开时记录一次浏览，供下次推荐优先展示同口味/相似口味（如火锅→麻辣烫）
@@ -145,30 +150,67 @@ Page({
     this._claimedKeys = keys;
     return keys;
   },
+  prefetchDirectLink(p) {
+    if (!p || !p.id || p.purchaseAvailable === false) return;
+    const platform = p.platform || '';
+    const key = p.id + '|' + platform;
+    if (this._linkPrefetch && this._linkPrefetch.key === key && Date.now() - this._linkPrefetch.at < 120000) return;
+    if (this._linkPrefetching === key) return;
+    this._linkPrefetching = key;
+    const payload = {};
+    if (p.scene === 'waimai' || p.scene === 'ec') payload.platform = platform;
+    if (this._ct) payload.clickToken = this._ct;
+    const promise = Promise.resolve()
+      .then(() => API.ensureLogin())
+      .then(() => API.productLink(p.id, payload))
+      .then((link) => {
+        if (link) this._linkPrefetch = { key, platform, at: Date.now(), link };
+        return link || null;
+      });
+    this._linkPrefetchPromise = promise;
+    promise.catch(() => null).then(() => {
+      if (this._linkPrefetching === key) this._linkPrefetching = '';
+      if (this._linkPrefetchPromise === promise) this._linkPrefetchPromise = null;
+    });
+  },
+  /** 预取入口可用时直接跳小程序（同步调用，无需确认弹层） */
+  openCachedDirectLink(platform) {
+    const cached = this._linkPrefetch;
+    if (!cached || cached.platform !== platform || !cached.link || Date.now() - cached.at > 120000) return false;
+    const link = cached.link;
+    const mini = link.miniProgram || (link.targetAppId ? { appId: link.targetAppId, path: link.miniPath || '' } : null);
+    const appId = String((mini && mini.appId) || '');
+    const miniPath = String((mini && mini.path) || '').replace(/^\/+/, '');
+    if (mini && config.isAllowedTargetAppId(appId) && config.isSafeMiniPath(miniPath)) {
+      this.openMiniProgram(mini, platform, link, false);
+      return true;
+    }
+    return false;
+  },
   async tryJumpForCoupon(productId, platform) {
     const p = this._p;
     if (!p || !productId) return false;
-    this.setData({ placing: true });
     let link = null;
-    try {
-      const payload = {};
-      if (p.scene === 'waimai' || p.scene === 'ec') payload.platform = platform;
-      if (this._ct) payload.clickToken = this._ct;
-      link = await API.productLink(productId, payload);
-    } catch (e) { link = null; }
-    this.setData({ placing: false });
+    const cached = this._linkPrefetch;
+    if (cached && cached.platform === platform && cached.link && Date.now() - cached.at < 120000) link = cached.link;
+    if (!link) {
+      this.setData({ placing: true });
+      try {
+        const payload = {};
+        if (p.scene === 'waimai' || p.scene === 'ec') payload.platform = platform;
+        if (this._ct) payload.clickToken = this._ct;
+        link = await API.productLink(productId, payload);
+        if (link) this._linkPrefetch = { key: p.id + '|' + (p.platform || ''), platform, at: Date.now(), link };
+      } catch (e) { link = null; }
+      this.setData({ placing: false });
+    }
     if (!link) return false;
     const mini = link.miniProgram || (link.targetAppId ? { appId: link.targetAppId, path: link.miniPath || '' } : null);
     const appId = String((mini && mini.appId) || '');
     const miniPath = String((mini && mini.path) || '').replace(/^\/+/, '');
     if (mini && config.isAllowedTargetAppId(appId) && config.isSafeMiniPath(miniPath)) {
-      wx.showModal({
-        title: '已领券，去' + platform + '下单使用',
-        content: '将打开' + platform + '小程序商品页，在页面内领取并使用优惠券下单；订单会自动同步回本平台' + (this.data.hideReward ? '。' : '，结算后返金豆。'),
-        confirmText: '去' + platform,
-        cancelText: '稍后',
-        success: (res) => { if (res.confirm) this.openMiniProgram(mini, platform, link, false); }
-      });
+      // 直接跳转小程序下单；若异步回调失去点击手势，openMiniProgram 内会兜底一次确认
+      this.openMiniProgram(mini, platform, link, false);
       return true;
     }
     const code = String(link.copyCode || link.copyText || link.exclusiveCode || '').trim();
@@ -308,6 +350,7 @@ Page({
     const noRebateNote = excl.excluded ? (excl.label + '，本商品仅提供优惠信息，具体以下单页为准。') : '';
     const selfBeans = hideReward ? 0 : catalog.beansNum(p.estimateBeans);
     const selfBeansYuan = selfBeans > 0 ? (selfBeans / 100).toFixed(2) : '';
+    const finalPriceText = selfBeans > 0 ? Math.max(0, Number(effectivePrice) - selfBeans / 100).toFixed(2) : '';
     const shareOpened = hideReward ? false : (p.shareOpened === true);
     const shareBeans = hideReward ? 0 : (shareOpened ? catalog.beansNum(p.shareEstimateBeans) : catalog.beansNum(p.sharePreviewBeans));
     const shareBeansYuan = shareBeans > 0 ? (shareBeans / 100).toFixed(2) : '';
@@ -339,6 +382,7 @@ Page({
       },
       priceText: money(effectivePrice),
       origPriceText: money(effectiveOrig),
+      finalPriceText,
       couponClaimable,
       selfBeans,
       selfBeansYuan,
@@ -376,15 +420,17 @@ Page({
       });
       return;
     }
-    // 已领取：不再重复发券，直接引导去下单使用
+    // 已领取：不再重复发券，直接跳转下单（预取入口就绪时同步跳小程序，不再弹确认框）
     if (cp.claimed) {
-      wx.showModal({
-        title: '该券已领取',
-        content: '无需重复领取，是否现在去' + platform + '下单使用？' + (cp.discountText ? ('「¥' + cp.discountText + '」优惠券将在下单时抵扣。') : ''),
-        confirmText: '去下单',
-        cancelText: '稍后再用',
-        success: (res) => { if (res.confirm) this.doAction(); }
-      });
+      this.doAction();
+      return;
+    }
+    // 预取入口已就绪：领取记录后台写入，同时同步跳转目标小程序，避免等待与二次点击
+    if (this.openCachedDirectLink(platform)) {
+      API.claimCoupon(productId, { link: cp.link }).catch(() => null);
+      this.persistClaimedCoupon(productId, cp.link);
+      const nextListFast = list.map((c, i) => (i === idx ? Object.assign({}, c, { claimed: true }) : c));
+      this.setData({ p: Object.assign({}, this.data.p, { couponList: nextListFast }) });
       return;
     }
     // 记录到「我的领券」：服务端按用户+商品+券幂等，重复点击不会重复入账
@@ -398,13 +444,7 @@ Page({
     this.setData({ p: Object.assign({}, this.data.p, { couponList: nextList }) });
     // 服务端判定已领取（换设备 / 清缓存 / 并发点击）：不再重复发券，直接引导使用
     if (alreadyClaimed) {
-      wx.showModal({
-        title: '该券已领取',
-        content: '无需重复领取，是否现在去' + platform + '下单使用？' + (cp.discountText ? ('「¥' + cp.discountText + '」优惠券将在下单时抵扣。') : ''),
-        confirmText: '去下单',
-        cancelText: '稍后再用',
-        success: (res) => { if (res.confirm) this.doAction(); }
-      });
+      this.doAction();
       return;
     }
     // 能转跳优先转跳（平台小程序），没有小程序能力的改为页面内直接展示可点击链接
@@ -476,14 +516,29 @@ Page({
       return;
     }
     const platform = this.data.selectedPlatform;
+    const prefetchKey = p.id + '|' + (p.platform || '');
+    // 预取已完成：在用户点击事件内同步跳转目标小程序（不再弹确认框/二次点击）
+    const cached = this._linkPrefetch;
+    if (cached && cached.key === prefetchKey && cached.platform === platform && cached.link && Date.now() - cached.at < 120000) {
+      prefs.trackJump(p);
+      this.handleLink(cached.link);
+      return;
+    }
     this.setData({ placing: true });
     try {
       await API.ensureLogin();
-      const payload = {};
-      if (p.scene === 'waimai' || p.scene === 'ec') payload.platform = platform;
-      if (this._ct) payload.clickToken = this._ct;
-      // 所有商品（含本地示例商品）统一走服务端转链并记录归因，前端不再本地伪造口令 / 绕过归因
-      const link = await API.productLink(p.id, payload);
+      let link = null;
+      if (this._linkPrefetching === prefetchKey && this._linkPrefetchPromise) {
+        link = await this._linkPrefetchPromise.catch(() => null);
+      }
+      if (!link) {
+        const payload = {};
+        if (p.scene === 'waimai' || p.scene === 'ec') payload.platform = platform;
+        if (this._ct) payload.clickToken = this._ct;
+        // 所有商品（含本地示例商品）统一走服务端转链并记录归因，前端不再本地伪造口令 / 绕过归因
+        link = await API.productLink(p.id, payload);
+        if (link) this._linkPrefetch = { key: prefetchKey, platform, at: Date.now(), link };
+      }
       // 点击转跳/去下单权重更高：记录到本地偏好（下次推荐优先同类及相似口味）
       prefs.trackJump(p);
       this.handleLink(link || {});
@@ -709,10 +764,10 @@ Page({
   onShareAppMessage() {
     const p = this._p;
     const platform = this.data.selectedPlatform;
+    const title = p ? ('算利聚合 · ' + p.title) : '算利聚合 · 领券省钱';
     let path = p ? ('/pages/product/product?id=' + encodeURIComponent(p.id)) : '/pages/index/index';
     if (p && platform && platform !== p.platform) path += '&platform=' + encodeURIComponent(platform);
-    path = API.sharePath(path);
-    const base = { title: p ? ('算利聚合 · ' + p.title) : '算利聚合 · 领券省钱', path };
+    const base = share.friend(this, { title, path });
     // 已开通推客分享：生成带归因的分享链接，好友下单后分享人可获得金豆；失败回退普通分享
     if (!p || !(API.user && API.user.opened)) return base;
     const extra = platform && platform !== p.platform ? ('&platform=' + encodeURIComponent(platform)) : '';
@@ -720,11 +775,18 @@ Page({
       promise: API.promoterLinks(p.id).then((res) => {
         const ct = (res && res.clickToken) || '';
         if (!ct) return base;
-        return {
-          title: base.title,
-          path: API.sharePath('/pages/product/product?id=' + encodeURIComponent(p.id) + '&ct=' + encodeURIComponent(ct) + extra)
-        };
+        return share.friend(this, {
+          title,
+          path: '/pages/product/product?id=' + encodeURIComponent(p.id) + '&ct=' + encodeURIComponent(ct) + extra
+        });
       }).catch(() => base)
     });
+  },
+  onShareTimeline() {
+    const p = this._p;
+    const platform = this.data.selectedPlatform;
+    const title = p ? ('算利聚合 · ' + p.title) : '算利聚合 · 领券省钱';
+    const query = p ? { id: p.id, platform: platform && platform !== p.platform ? platform : '' } : {};
+    return share.timeline(this, { title, query, replaceQuery: true });
   }
 });
