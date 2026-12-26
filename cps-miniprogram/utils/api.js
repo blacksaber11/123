@@ -472,7 +472,7 @@ API.productsPage = function (opts) {
 /** 首页信息（用户、活动、公告） */
 API.home = function (loc) {
   const q = locQuery(loc).replace(/^&/, '?');
-  return API.request('GET', '/api/home' + q);
+  return API.request('GET', '/api/home' + q, undefined, { timeoutMs: 15000 });
 };
 
 /**
@@ -488,7 +488,7 @@ API.syncCatalog = function (loc, opts) {
   if (opts.v) parts.push('v=' + encodeURIComponent(String(opts.v)));
   if (opts.light) parts.push('light=1');
   if (opts.bootstrap) parts.push('bootstrap=1');
-  return API.request('GET', '/api/catalog/sync?' + parts.join('&'), undefined, { timeoutMs: 30000 });
+  return API.request('GET', '/api/catalog/sync?' + parts.join('&'), undefined, { timeoutMs: Number(opts.timeoutMs) || 30000 });
 };
 
 /** 粘贴商品链接 / 淘口令 / 分享文案识别查券（后端解析平台与商品） */

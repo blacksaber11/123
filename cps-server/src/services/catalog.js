@@ -1521,7 +1521,6 @@ function regionalFallbackCities(city, cityName) {
 }
 async function supplementRegionalSupply(ctx, city, cityName, items, opt = {}) {
   const base = items || [];
-  if (!cityName) return base;
   const localCounts = {};
   for (const p of base) {
     if (!p || !LOCAL_SCENE_SET.has(p.scene) || p.recommendation) continue;
@@ -1785,8 +1784,8 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     return { local: localFinal, brand: brandFinal, hasNearby };
   };
   const loadRawData = () => {
-    // 城市目录仍在分批落库时只做极短缓存：客户端后台重试能立刻看到新写入的当地商品
-    const rawTtl = citySyncingNow ? 400 : (bootstrap ? 30000 : 180000);
+    // 城市目录仍在分批落库时做短缓存（约 1~2.5 秒）：既能挡住高频重试重复大查询，也不会挡住后续批次
+    const rawTtl = citySyncingNow ? (bootstrap ? 900 : 2500) : (bootstrap ? 30000 : 180000);
     const rawStale = citySyncingNow ? 0 : (bootstrap ? 60000 : 360000);
     const loadL2AndCompute = async () => {
       if (!citySyncingNow && l2Cache) {
@@ -1892,10 +1891,14 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   };
   // 未登录用户的全量目录响应按城市缓存 25 秒（管理员改配置/商品时会清理 catalog:* 前缀），
   // 高并发下同一城市不必每个请求重复构造 1000+ 商品视图
-  const guestCacheable = fullMode && !user && light && !citySyncingNow && (!nearby || nearby.ready !== false);
+  // 城市同步进行中也做短缓存：否则每个客户端重试都会重新构造 4000+ 商品视图，打满 CPU 拖慢所有请求；
+  // 未同步完时只缓存 1.2~3 秒，既挡住风暴又能让客户端下一次静默重试看到新落库商品。
+  const guestCacheable = fullMode && !user && light && (!nearby || nearby.ready !== false);
   if (guestCacheable) {
     const guestKey = `catalog:sync:guest:v${SYNC_CATALOG_VERSION}:${bootstrap ? 'b' : 'l'}:${cityName}:${nearby ? `${nearby.gridKey}:${nearby.ready === true ? 1 : 0}` : 'city'}:${policyFingerprint(policy)}:${sellableTag}:cc${clientConfigTag}`;
-    return syncGuestCache.getOrSet(guestKey, bootstrap ? 15000 : 25000, buildSyncResult, { staleMs: bootstrap ? 20000 : 40000 });
+    const guestTtl = citySyncingNow ? (bootstrap ? 1200 : 3000) : (bootstrap ? 15000 : 25000);
+    const guestStale = citySyncingNow ? 0 : (bootstrap ? 20000 : 40000);
+    return syncGuestCache.getOrSet(guestKey, guestTtl, buildSyncResult, { staleMs: guestStale });
   }
   return buildSyncResult();
 }
@@ -2656,8 +2659,8 @@ async function getHomeCatalog(ctx, user, query = {}) {
   const cityName = city ? city.name : cityCatalog.normalizeCityInput(cityInput);
   let nearbyTag = '';
   if (city) {
-    // 首页接口不等待同城/附近同步，已有数据立即响应，同步在后台继续
-    await warmCityCatalog(ctx, city);
+    // 首页接口只等极短时间（300ms），有数据立即返回，剩余城市同步在后台继续
+    await warmCityCatalog(ctx, city, { waitMs: 300 });
     if (coords) {
       const nb = await resolveNearbyFast(ctx, city, query);
       if (nb) nearbyTag = `${nb.gridKey}:${nb.radiusKm}`;
@@ -2712,6 +2715,23 @@ async function getHomeCatalog(ctx, user, query = {}) {
         }
       }
     }
+    // 首页兜底无论坑位有没有配置都补充大牌代表券：即使客户端目录同步失败/超时，首页大牌与外卖也不会整块空白
+    try {
+      const sellableKeys = sellableChannelKeys(channels);
+      const brandItems = await getBrandShowcaseForCity(ctx, sellableKeys, cityName, 2);
+      const seenBrandIds = new Set(products.map(x => x.id));
+      const brandViews = [];
+      for (const bp of (brandItems || [])) {
+        if (!bp || seenBrandIds.has(bp.id)) continue;
+        const view = userProductView(bp, { user: enrichedUser, config, channels, policy, nowMs: Date.now() });
+        if (view && !view.pending && view.price != null && view.recommendable !== false) {
+          seenBrandIds.add(bp.id);
+          brandViews.push(view);
+          if (brandViews.length >= 12) break;
+        }
+      }
+      if (brandViews.length) products.unshift(...brandViews);
+    } catch (e) { /* 大牌兜底失败不影响首页主流程 */ }
     const rawActivities = await listActivities(ctx, { publicOnly: true });
     // 会员卡券：上游存在多个同名同平台的「会员卡券活动」，只保留一个卡片
     const softwareActSeen = new Set();

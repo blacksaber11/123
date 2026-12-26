@@ -13,7 +13,9 @@ const storeIndex = require('./storeIndex');
 const SYNC_TTL_MS = 24 * 60 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 60 * 1000;
 const FEED_CONCURRENCY = 5;
-const CITY_CONCURRENCY = 2;
+// 每个 worker 同时只跑 1 个城市同步（2 workers 合计 2 个）：避免多城市快同步同时抢占上游/数据库把接口拖到 20 秒；
+// 排队中的城市首屏先返回全国/周边兜底商品，同步完成后客户端增量补齐。
+const CITY_CONCURRENCY = Math.max(1, Number(process.env.CITY_SYNC_CONCURRENCY || 1));
 // 搜索接口单页上限 40 条（实测超过 40 会被美团拒绝），按 hasNext 翻页直到结果耗尽
 const SEARCH_PAGE_SIZE = 40;
 // 单关键词最多翻 3 页（120 条）：实测热门词可翻到 1040 条但每词耗时约 12 秒；
@@ -294,13 +296,18 @@ function resolveServiceCity(input) {
   if (!inputCity) return null;
   const direct = findCity(inputCity);
   if (direct) return { city: direct, mapped: false, inputCity: direct.name };
-  const parentName = COUNTY_PARENT.get(inputCity) || '';
-  const parent = parentName ? findCity(parentName) : null;
-  if (parent) return { city: parent, mapped: true, inputCity };
-  const province = CITY_PROVINCE.get(inputCity) || '';
-  const hubName = province ? (PROVINCE_HUB[province] || '') : '';
-  const hub = hubName ? findCity(hubName) : null;
-  if (hub) return { city: hub, mapped: true, inputCity };
+  // 兼容不带「市」后缀的县级市（仙桃/义乌/昆山）：按补全「市」后的名字查归属地/省份
+  const lookups = [inputCity];
+  if (!/(市|自治州|地区|盟|特别行政区|县|区|旗)$/.test(inputCity)) lookups.push(inputCity + '市');
+  for (const name of lookups) {
+    const parentName = COUNTY_PARENT.get(name) || '';
+    const parent = parentName ? findCity(parentName) : null;
+    if (parent) return { city: parent, mapped: true, inputCity };
+    const province = CITY_PROVINCE.get(name) || '';
+    const hubName = province ? (PROVINCE_HUB[province] || '') : '';
+    const hub = hubName ? findCity(hubName) : null;
+    if (hub) return { city: hub, mapped: true, inputCity };
+  }
   return { city: null, mapped: false, inputCity };
 }
 

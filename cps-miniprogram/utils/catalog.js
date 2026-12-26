@@ -1349,7 +1349,8 @@ async function doLoad(force) {
     // 快速返回少量商品先展示，随后再静默拉取完整城市目录；有缓存时直接秒开+后台增量
     const needBootstrap = state.products.length === 0;
     const bootReq = needBootstrap
-      ? API.syncCatalog(loc, { since: 0, v: Number(meta && meta.catalogVersion) || 8, light: 1, bootstrap: 1 }).catch(() => null)
+      // bootstrap 单独给 8 秒超时：即使服务端繁忙也不让首页一直等 30 秒，超时后交给首页接口兜底
+      ? API.syncCatalog(loc, { since: 0, v: Number(meta && meta.catalogVersion) || 8, light: 1, bootstrap: 1, timeoutMs: 8000 }).catch(() => null)
       : null;
     // 目录同步最多等待登录 220ms（拿到登录身份金豆预估），首屏展示不等登录、也不等完整目录
     const loginGate = loginSettled ? Promise.resolve() : Promise.race([
@@ -1490,7 +1491,28 @@ async function doLoad(force) {
         if (!deltaOk) writeCache(scopeKey, cacheMetaObj, products);
       } else {
         writeCache(scopeKey, cacheMetaObj, products);
-        if (products.length) writeCityBootCache(loc.city, products.slice(0, 280));
+        // 首屏快照不能直接取全量前 280 条（容易混入大量电商、缺少酒店/景点/外卖/大牌）：
+        // 按“大牌代表券 + 各本地场景均衡取样 + 其余补齐”生成，保证下次切回该城市或断网时各分组都能快速填满
+        if (products.length) {
+          const snap = [];
+          const seenSnap = new Set();
+          const addSnap = (p) => {
+            if (!p || !p.id || seenSnap.has(p.id) || snap.length >= 280) return false;
+            seenSnap.add(p.id);
+            snap.push(p);
+            return true;
+          };
+          products.forEach((p) => { if (snap.length < 60 && inHomeCategory(p, 'brand')) addSnap(p); });
+          ['groupbuy', 'waimai', 'hotel', 'ticket', 'instant'].forEach((sc) => {
+            let n = 0;
+            for (const p of products) {
+              if (n >= 48) break;
+              if (p && p.scene === sc && addSnap(p)) n += 1;
+            }
+          });
+          for (const p of products) { if (snap.length >= 280) break; addSnap(p); }
+          writeCityBootCache(loc.city, snap);
+        }
       }
       const near = syncRes.nearby || null;
       if (near && near.ready === false) {
