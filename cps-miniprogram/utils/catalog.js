@@ -495,14 +495,20 @@ function writeCache(scopeKey, metaObj, products) {
 /* ===== 按城市保存首屏快照：换城市/再次切回该城市时，先用当地首批商品秒开，再后台增量补齐 ===== */
 const CITY_BOOT_PREFIX = 'cps_mp_city_boot_v1_';
 const CITY_BOOT_INDEX_KEY = 'cps_mp_city_boot_index_v1';
-const CITY_BOOT_MAX_CITIES = 4;
+// 保留最近访问的 8 个城市首屏快照：切回用户之前选过的城市时直接用当地快照秒开，不再整页重新加载
+const CITY_BOOT_MAX_CITIES = 8;
+const CITY_BOOT_ITEMS = 360;
+const CITY_BOOT_FRESH_MS = 2 * 60 * 1000;
 function readCityBootCache(city) {
   const key = normalizeCityName(city);
   if (!key) return null;
   const raw = parseJson(cacheGet(CITY_BOOT_PREFIX + key), null);
   if (!raw || !Array.isArray(raw.items) || !raw.items.length) return null;
   if (raw.savedAt && Date.now() - Number(raw.savedAt) > 24 * 60 * 60 * 1000) return null;
-  return raw.items;
+  const items = raw.items;
+  // 挂上保存时间，供调用方判断快照是否足够新（足够新时先展示快照、延后完整同步）
+  items.savedAt = Number(raw.savedAt) || 0;
+  return items;
 }
 function writeCityBootCache(city, items) {
   const key = normalizeCityName(city);
@@ -513,7 +519,7 @@ function writeCityBootCache(city, items) {
     idx = idx.filter(x => x && x !== key);
     idx.unshift(key);
     for (const old of idx.slice(CITY_BOOT_MAX_CITIES)) cacheRemove(CITY_BOOT_PREFIX + old);
-    const payload = JSON.stringify({ city: key, savedAt: Date.now(), items: items.slice(0, 280) });
+    const payload = JSON.stringify({ city: key, savedAt: Date.now(), items: items.slice(0, CITY_BOOT_ITEMS) });
     if (cacheSet(CITY_BOOT_PREFIX + key, payload)) {
       cacheSet(CITY_BOOT_INDEX_KEY, JSON.stringify(idx.slice(0, CITY_BOOT_MAX_CITIES)));
     }
@@ -1283,16 +1289,43 @@ async function doLoad(force) {
     const scopeKey = scopeKeyOf(loc);
     const meta = readCacheMeta();
     const sameScope = !!(meta && meta.scopeKey === scopeKey && Number(meta.cacheVersion) === CACHE_VERSION);
+    // 缓存元信息是否属于当前城市（同城换小区/街道时坐标变化但城市没变，可继续复用同城目录走增量）
+    const metaCitySame = !!(meta && Number(meta.cacheVersion) === CACHE_VERSION && Number(meta.syncedAt) > 0
+      && meta.city && normalizeCityName(meta.city) === normalizeCityName(loc.city));
+    let bootFresh = false;
+    let citySameRefresh = false;
+    const fromBootCache = state.cacheMode === 'city-boot-cache';
     if (state.cacheScope && state.cacheScope !== scopeKey) {
-      const prevCity = String(state.cacheScope).split('|')[0];
-      const nextCity = String(scopeKey).split('|')[0];
+      const prevCity = normalizeCityName(String(state.cacheScope).split('|')[0]);
+      const nextCity = normalizeCityName(String(scopeKey).split('|')[0]);
       if (prevCity !== nextCity) {
-        // 切换城市时清空旧城市商品，避免短暂展示错城市数据；立即通知页面展示加载进度
-        state.products = [];
+        // 切换城市：若该城市之前访问过，直接用当地首屏快照秒开，不再先清空整页等网络
+        const bootArr = readCityBootCache(loc.city);
+        const bootCached = bootArr ? filterCityProducts(bootArr.map(p => normalizeProduct(p)).filter(Boolean), loc) : [];
         state.activities = [];
-        notifyUpdate();
+        if (bootCached.length) {
+          state.products = bootCached;
+          applyLocationScope(loc);
+          state.loaded = true;
+          state.fromCache = true;
+          state.cacheMode = 'city-boot-cache';
+          state.updatedAt = Date.now();
+          state.bootSavedAt = Number(bootArr.savedAt) || 0;
+          bootFresh = !!(bootArr.savedAt && Date.now() - Number(bootArr.savedAt) < CITY_BOOT_FRESH_MS);
+          notifyUpdate();
+        } else {
+          state.products = [];
+          state.bootSavedAt = 0;
+          notifyUpdate();
+        }
+      } else {
+        // 同城细化/切换位置：保留当前同城商品先展示；旧网格带距离的附近商品去掉距离（不伪造距离），
+        // 随后由 nearbyOnly 轻量请求把新网格附近商品叠加进来，不再整城重新加载
+        state.products = (state.products || []).map(p => (p && p.distanceKm !== null && p.distanceKm !== undefined)
+          ? Object.assign({}, p, { distanceKm: null, distanceText: '' }) : p);
+        citySameRefresh = true;
+        bootFresh = !!(fromBootCache && state.bootSavedAt && Date.now() - Number(state.bootSavedAt) < CITY_BOOT_FRESH_MS);
       }
-      // 仅同城补充/细化定位坐标时保留当前商品先展示，待附近商品同步完成后原地替换并按距离重排
       state.needsFull = false;
     }
     state.cacheScope = scopeKey;
@@ -1326,6 +1359,8 @@ async function doLoad(force) {
           state.updatedAt = Date.now();
           state.cacheMode = 'city-boot-cache';
           state.fromCache = true;
+          state.bootSavedAt = Number(cityBootItems.savedAt) || 0;
+          bootFresh = !!(cityBootItems.savedAt && Date.now() - Number(cityBootItems.savedAt) < CITY_BOOT_FRESH_MS);
           notifyUpdate();
         }
       }
@@ -1358,18 +1393,27 @@ async function doLoad(force) {
     ]);
     let uTag = userCacheTag();
     // 3) 网络：目录同步（light=1 只拉列表所需字段并限额采样，首屏下载量从十几 MB 降到几百 KB）
-    // 本地已有同城缓存时优先走增量同步（不因登录身份标签变化而重新全量下载整城商品）
-    const canDelta = sameScope && meta && Number(meta.syncedAt) > 0 && !state.needsFull && state.products.length > 0;
+    // 本地已有同城缓存（同坐标或同城换小区/街道）时走增量同步，不再重新全量下载整城商品
+    const canDelta = (sameScope || metaCitySame) && meta && Number(meta.syncedAt) > 0 && !state.needsFull && state.products.length > 0;
     const since = canDelta ? Number(meta.syncedAt) : 0;
     // v 传服务端目录协议版本（首次无缓存用 8，之后沿用服务端返回的 catalogVersion），
     // 不能用本地缓存 CACHE_VERSION，否则服务端永远判定版本不一致而每次全量下发 2.7MB
     const syncVersion = Number(meta && meta.catalogVersion) || 8;
-    const syncReq = loginGate
-      .then(() => {
-        uTag = userCacheTag();
-        return API.syncCatalog(loc, { since, v: syncVersion, light: 1 });
-      })
-      .catch((e) => { syncErr = e; return null; });
+    // 同城切换小区/街道：主目录走增量（或首屏快照），附近商品单独走轻量 nearbyOnly 叠加当前网格，不再整城重新加载
+    const hasCoords = !!(loc && loc.precise !== false && loc.lat !== null && loc.lat !== undefined && loc.lng !== null && loc.lng !== undefined);
+    const needNearOnly = !!(citySameRefresh && hasCoords && (metaCitySame ? canDelta : true));
+    const nearOnlyReq = needNearOnly
+      ? API.syncCatalog(loc, { since: 0, v: syncVersion, light: 1, nearbyOnly: 1, timeoutMs: 8000 }).catch(() => null)
+      : null;
+    // 切回刚访问过的城市（首屏快照 2 分钟内足够新）：先秒开快照，完整同步延后到下次进入/下拉刷新，避免重复整页加载
+    const syncReq = bootFresh
+      ? Promise.resolve(null)
+      : loginGate
+        .then(() => {
+          uTag = userCacheTag();
+          return API.syncCatalog(loc, { since, v: syncVersion, light: 1 });
+        })
+        .catch((e) => { syncErr = e; return null; });
     let homeApplied = false;
     let bootApplied = false;
     const applyHomeOnce = (home) => {
@@ -1432,11 +1476,15 @@ async function doLoad(force) {
     }
     const syncRes = await syncReq;
     if (!isCurrentLoad(scopeKey, generation)) return state;
-    if (!home && !syncRes) throw new Error((syncErr && syncErr.message) || (homeErr && homeErr.message) || '网络异常');
-    if (!syncRes && home) {
+    const skippedSync = !syncRes && bootFresh;
+    if (!home && !syncRes && !skippedSync) throw new Error((syncErr && syncErr.message) || (homeErr && homeErr.message) || '网络异常');
+    if (!syncRes && home && !skippedSync) {
       state.syncFailed = true;
       state.syncError = (syncErr && syncErr.message) || '目录同步失败';
     }
+    const nearOnlyRes = nearOnlyReq ? await nearOnlyReq : null;
+    if (!isCurrentLoad(scopeKey, generation)) return state;
+    const nearItems = filterCityProducts(((nearOnlyRes && nearOnlyRes.items) || []).map(p => normalizeProduct(p)).filter(Boolean), loc);
 
     if (syncRes) {
       state.syncFailed = false;
@@ -1451,14 +1499,15 @@ async function doLoad(force) {
         const byId = new Map();
         state.products.forEach(p => { if (p && p.id) byId.set(p.id, p); });
         incoming.forEach(p => byId.set(p.id, p));
+        nearItems.forEach(p => byId.set(p.id, p));
         (syncRes.removedIds || []).forEach(id => byId.delete(String(id)));
         products = Array.from(byId.values());
         // 增量包已带 removedIds 处理下架；delta 的 total 不含全国直连精选等取样差异，不能拿它和本地合并数量比较，
         // 否则每次增量都会被误判为“数量不一致”而触发全量下载，失去增量缓存意义。
         state.needsFull = false;
-        state.deltaCount = incoming.length;
+        state.deltaCount = incoming.length + nearItems.length;
       } else {
-        products = incoming;
+        products = incoming.concat(nearItems.filter(n => !incoming.some(x => x.id === n.id)));
         // 无缓存首次打开/切换城市时 bootstrap 已先展示了首批商品：若全量同步刚好在分批落库空窗期返回空，保留已有商品不闪空
         if (!products.length && state.products.length && cityStillSyncing) {
           products = state.products;
@@ -1466,7 +1515,7 @@ async function doLoad(force) {
         } else {
           state.needsFull = false;
         }
-        state.deltaCount = incoming.length;
+        state.deltaCount = products.length;
       }
       state.products = products;
       applyLocationScope(loc);
@@ -1477,6 +1526,7 @@ async function doLoad(force) {
       state.syncedAt = Math.max(0, serverTime - 1500);
       state.cacheMode = syncRes.mode || (isDelta ? 'delta' : 'full');
       state.fromCache = false;
+      state.bootSavedAt = 0;
       state.loaded = true;
       const cacheMetaObj = {
         catalogVersion: Number(syncRes.catalogVersion) || CACHE_VERSION,
@@ -1487,7 +1537,7 @@ async function doLoad(force) {
       };
       // 增量更新只落“有变化的商品 + 下架 id”，基础缓存分片不整包重写；累计过多时退回全量重写
       if (isDelta) {
-        const deltaOk = writeCacheDelta(scopeKey, cacheMetaObj, incoming, syncRes.removedIds || []);
+        const deltaOk = writeCacheDelta(scopeKey, cacheMetaObj, incoming.concat(nearItems), syncRes.removedIds || []);
         if (!deltaOk) writeCache(scopeKey, cacheMetaObj, products);
       } else {
         writeCache(scopeKey, cacheMetaObj, products);
@@ -1497,7 +1547,7 @@ async function doLoad(force) {
           const snap = [];
           const seenSnap = new Set();
           const addSnap = (p) => {
-            if (!p || !p.id || seenSnap.has(p.id) || snap.length >= 280) return false;
+            if (!p || !p.id || seenSnap.has(p.id) || snap.length >= CITY_BOOT_ITEMS) return false;
             seenSnap.add(p.id);
             snap.push(p);
             return true;
@@ -1506,11 +1556,11 @@ async function doLoad(force) {
           ['groupbuy', 'waimai', 'hotel', 'ticket', 'instant'].forEach((sc) => {
             let n = 0;
             for (const p of products) {
-              if (n >= 48) break;
+              if (n >= 60) break;
               if (p && p.scene === sc && addSnap(p)) n += 1;
             }
           });
-          for (const p of products) { if (snap.length >= 280) break; addSnap(p); }
+          for (const p of products) { if (snap.length >= CITY_BOOT_ITEMS) break; addSnap(p); }
           writeCityBootCache(loc.city, snap);
         }
       }
@@ -1529,6 +1579,29 @@ async function doLoad(force) {
       state.citySyncing = needCityRetry;
       if (needCityRetry) scheduleCityRetry(scopeKey);
       else resetCityRetry(scopeKey);
+    } else if (nearItems.length && state.products.length) {
+      // 主目录请求失败/跳过时，附近商品仍可叠加到现有同城目录上
+      const byId = new Map();
+      state.products.forEach(p => { if (p && p.id) byId.set(p.id, p); });
+      nearItems.forEach(p => byId.set(p.id, p));
+      state.products = Array.from(byId.values());
+      state.cacheScope = scopeKey;
+      state.cacheMode = 'nearby-merge';
+      state.fromCache = false;
+      state.bootSavedAt = 0;
+      state.loaded = true;
+      applyLocationScope(loc);
+      const nearTime = Number(nearOnlyRes && nearOnlyRes.serverTime);
+      if (nearTime) state.syncedAt = Math.max(0, nearTime - 1500);
+      try {
+        writeCache(scopeKey, {
+          catalogVersion: syncVersion,
+          syncedAt: state.syncedAt || Date.now(),
+          userTag: uTag,
+          city: loc.city || '',
+          nearby: (nearOnlyRes && nearOnlyRes.nearby) || null
+        }, state.products);
+      } catch (e) { /* 缓存写入失败不影响展示 */ }
     } else if (home && Array.isArray(home.products) && home.products.length && state.products.length === 0) {
       // 目录同步失败时的兜底：先用首页接口返回的商品渲染，下次加载自动全量补齐
       state.products = filterCityProducts(home.products.map(p => normalizeProduct(p)).filter(Boolean), loc);
@@ -1637,7 +1710,8 @@ function byScene(sceneKey) {
     const sc = state.locationScope;
     if (sc && sc.active && sc.scope) {
       const matched = list.filter(p => !!productRegionMatchLevel(p, sc.scope));
-      if (matched.length) list = matched;
+      // 只有当前场景本身命中足够多时才收窄到区域优先：避免其他场景命中很多、本场景只命中 1 个时把整城列表裁成 1 条
+      if (matched.length >= REGION_MIN_MATCH || (matched.length >= 3 && matched.length * 2 >= list.length)) list = matched;
     }
   }
   return list;

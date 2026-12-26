@@ -20,6 +20,9 @@ const HOME_MAX_PREVIEW = 60;
 const HOME_BRAND_PREVIEW = 12;
 const HOME_BRAND_LOAD_STEP = 8;
 const HOME_BRAND_MAX = 28;
+// 首页分组轮换（换一批）持久化：同一自然日内每次重新打开首页自动换到下一批人气美食，
+// 用户也可随时点分组右上角「换一批」立即看到新商品，不再固定只展示同样的 12 个
+const HOME_ROTATE_KEY = 'cps_home_rotate_v1';
 function sameCityName(a, b) {
   const x = String(a || '').replace(/市$/, '').trim();
   const y = String(b || '').replace(/市$/, '').trim();
@@ -89,6 +92,8 @@ Page({
     share.init(this, query);
     // 本地列表稳定打散 seed：页面生命周期内固定，避免每次重绘顺序乱闪
     this._localSeed = Math.floor(Math.random() * 997) + 1;
+    // 首页分组轮换：读取上次轮换进度，并自动把「人气美食」切到下一批
+    this._rotate = this.loadHomeRotate();
     const app0 = getApp();
     const ipPending0 = !!(app0 && app0.globalData && app0.globalData.ipPending);
     this._feedCity = ipPending0 ? '' : ((location.current() || {}).city || '');
@@ -137,6 +142,14 @@ Page({
     if (this.data.showProfile) tabbar.setHidden(this, true);
     const app = getApp();
     if (app && app.globalData) app.globalData.homeSeq = (app.globalData.homeSeq || 0) + 1;
+    // 离开首页超过 10 分钟再回来时自动换一批人气美食，避免长期只看到同一批商品
+    const nowShow = Date.now();
+    if (this._lastHomeShowAt && nowShow - this._lastHomeShowAt > 10 * 60 * 1000 && this._rotate) {
+      this._rotate.food = (Number(this._rotate.food) || 0) + 1;
+      this.saveHomeRotate();
+      this.setData({ homeExpand: 1 });
+    }
+    this._lastHomeShowAt = nowShow;
     // 启动时正在按 IP 识别城市：首页先显示「定位中」，绝不先渲染南京或旧城市
     if (app && app.globalData && app.globalData.ipPending && app.globalData.ipReady) {
       this.setData({ city: '定位中…', cityName: '', locating: true, loading: true, loadingText: '正在识别所在城市…', groups: [], platforms: [], platform: '' });
@@ -404,6 +417,35 @@ Page({
     const c = this.selectComponent('#ecReco');
     if (c && c.loadMore) c.loadMore();
   },
+  /** 首页分组轮换状态（按自然日保存），每次冷启动自动把人氣美食切到下一批 */
+  loadHomeRotate() {
+    const d = new Date();
+    const day = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+    let saved = null;
+    try { saved = wx.getStorageSync(HOME_ROTATE_KEY); } catch (e) { saved = null; }
+    const map = (saved && typeof saved === 'object' && saved.day === day && saved.map && typeof saved.map === 'object')
+      ? Object.assign({}, saved.map) : {};
+    map.food = (Number(map.food) || 0) + 1;
+    try { wx.setStorageSync(HOME_ROTATE_KEY, { day, map }); } catch (e) { /* 忽略 */ }
+    return map;
+  },
+  saveHomeRotate() {
+    const d = new Date();
+    const day = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+    try { wx.setStorageSync(HOME_ROTATE_KEY, { day, map: this._rotate || {} }); } catch (e) { /* 忽略 */ }
+  },
+  /** 点「换一批」：当前分组切到下一批商品，重新从第一批展开 */
+  rotateGroup(e) {
+    const cat = String((e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.cat) || '');
+    if (!cat) return;
+    const grp = (this.data.groups || []).find(g => g && g.key === cat);
+    const batchCount = Math.max(1, Number(grp && grp.batchCount) || 1);
+    if (batchCount <= 1) return;
+    this._rotate = this._rotate || {};
+    this._rotate[cat] = ((Number(this._rotate[cat]) || 0) + 1) % batchCount;
+    this.saveHomeRotate();
+    this.setData({ homeExpand: 1 }, () => this.applyFeed());
+  },
   /**
    * 首页商品分组：
    * 1) 每次只展示一家 CPS 平台的内容（不与其它平台混放，不做跨平台比较）；
@@ -442,18 +484,24 @@ Page({
     const hist = reco.history();
     // 定位后附近商品已按距离排前，卡片直接展示距离信息，便于用户感知附近推荐
     const hideDist = false;
+    const rotMap = this._rotate || {};
     const groups = cats.map((c, idx) => {
       if (c.key === 'brand') {
         // 大牌推荐：只推荐本地生活商品，一个品牌一个窗口，高佣金大牌排前面
         const wins = catalog.homeBrands(platform);
         if (!wins.length) return null;
-        const top = wins.slice(0, brandLimit);
+        const wBatches = Math.max(1, Math.min(24, Math.floor(wins.length / HOME_BRAND_PREVIEW)));
+        const wRot = ((Number(rotMap.brand) || 0) % wBatches + wBatches) % wBatches;
+        const wStart = wRot * HOME_BRAND_PREVIEW;
+        const top = wins.slice(wStart, wStart + brandLimit);
+        const wHasMore = wStart + top.length < wins.length;
         return {
           key: c.key, name: c.name, platform, brandMode: true,
           brands: top,
           total: wins.length,
-          hasMore: wins.length > top.length,
-          canExpand: wins.length > top.length && top.length < HOME_BRAND_MAX,
+          hasMore: wHasMore,
+          canExpand: wHasMore && top.length < HOME_BRAND_MAX,
+          batchCount: wBatches, rotate: wRot + 1,
           best: 1e6 + (Number(top[0].bestBeans) || 0), idx
         };
       }
@@ -462,13 +510,19 @@ Page({
       // 各类别按本地销量高优先，销量相同再按用户点击习惯排序
       const ranked = reco.rank(raw, hist, { seed: this._localSeed || 1 });
       const best = ranked.length ? reco.interestScore(ranked[0], hist) : 0;
-      const shown = ranked.slice(0, previewLimit);
+      // 分组轮换：按每批 12 个切分，点「换一批」/重新打开首页时自动切到下一批，避免固定只展示同样的商品
+      const batches = Math.max(1, Math.min(24, Math.floor(ranked.length / HOME_PREVIEW)));
+      const rot = ((Number(rotMap[c.key]) || 0) % batches + batches) % batches;
+      const start = rot * HOME_PREVIEW;
+      const shown = ranked.slice(start, start + previewLimit);
+      const hasMore = start + shown.length < ranked.length;
       return {
         key: c.key, name: c.name, platform,
         items: shown.map(p => cardView(p, hideDist)),
         total: ranked.length,
-        hasMore: ranked.length > shown.length,
-        canExpand: ranked.length > shown.length && shown.length < HOME_MAX_PREVIEW,
+        hasMore,
+        canExpand: hasMore && shown.length < HOME_MAX_PREVIEW,
+        batchCount: batches, rotate: rot + 1,
         best, idx
       };
     }).filter(Boolean).sort((a, b) => a.idx - b.idx);
@@ -498,6 +552,12 @@ Page({
     wx.navigateTo({ url: '/pages/group/group?cat=brand&platform=' + encodeURIComponent(this.data.platform || '') + '&brand=' + encodeURIComponent(brand) });
   },
   onPullDownRefresh() {
+    // 下拉刷新同时换一批人气美食，让用户立即感知到内容有更新
+    if (this._rotate) {
+      this._rotate.food = (Number(this._rotate.food) || 0) + 1;
+      this.saveHomeRotate();
+      this.setData({ homeExpand: 1 });
+    }
     this.refresh(true).then(() => { if (wx.stopPullDownRefresh) wx.stopPullDownRefresh(); });
   },
   pickCity() {

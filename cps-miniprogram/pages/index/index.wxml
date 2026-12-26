@@ -86,7 +86,10 @@
             <text class="hgh-name">{{grp.name}}</text>
             <text class="hgh-count">{{grp.total}} 个可选</text>
           </view>
-          <text class="hgh-more" wx:if="{{grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" catchtap="tapGroupMore">{{grp.brandMode ? '查看更多 ›' : '查看全部 ›'}}</text>
+          <view class="hgh-r">
+            <text class="hgh-refresh" wx:if="{{grp.batchCount > 1}}" data-cat="{{grp.key}}" catchtap="rotateGroup">换一批</text>
+            <text class="hgh-more" wx:if="{{grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" catchtap="tapGroupMore">{{grp.brandMode ? '查看更多 ›' : '查看全部 ›'}}</text>
+          </view>
         </view>
         <!-- 大牌推荐：一个品牌一个合集窗口，点进去只展示该品牌全国连锁通用券 -->
         <view class="brand-tip" wx:if="{{grp.brandMode}}">{{isEmployee ? '全国连锁通用券 · 到手价低于直接购买' : '全国连锁通用券 · 到手价低于直接购买 · 下单再返金豆'}}</view>

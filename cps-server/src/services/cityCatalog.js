@@ -199,8 +199,9 @@ const CITY_FAST_FEEDS = [
 const FAST_VERSION = 2;
 const FAST_TTL_MS = 6 * 60 * 60 * 1000;
 
-/** 深度同步（重点城市/管理端触发）：与同城全量供给一致 */
-const CITY_DEEP_FEEDS = CITY_FEEDS;
+// 深度同步（每日刷新/重点城市/管理端触发）：控制在中等深度供给（约百来个 feed），
+// 不再跑 500+ feed 的整城全量（实测单城要 11 分钟，会把同步槽位占满，期间其他城市用户切城只能拿到残缺数据）
+const CITY_DEEP_FEEDS = CITY_WARM_FEEDS;
 
 // 本地场景 → 预热/补拉 feed 名称前缀（缺失品类巡检按场景定向补拉，避免整城全量重跑）
 const SCENE_FEED_PREFIXES = {
@@ -357,14 +358,18 @@ function nearbyCities(input, opts = {}) {
 const inflight = new Map();
 let runningCities = 0;
 const cityWaiters = [];
-function acquireCity() {
-  if (runningCities < CITY_CONCURRENCY) { runningCities += 1; return Promise.resolve(); }
-  return new Promise(resolve => cityWaiters.push(() => { runningCities += 1; resolve(); }));
+// 用户触发的按需快同步走优先通道（最多占 1 个保留槽位），避免被后台预热/每日刷新排在后面干等
+function acquireCity(priority) {
+  const cap = priority ? (CITY_CONCURRENCY + 1) : CITY_CONCURRENCY;
+  if (runningCities < cap) { runningCities += 1; return Promise.resolve(); }
+  return new Promise(resolve => cityWaiters.push({ priority: !!priority, resolve: () => { runningCities += 1; resolve(); } }));
 }
 function releaseCity() {
   runningCities = Math.max(0, runningCities - 1);
-  const next = cityWaiters.shift();
-  if (next) next();
+  // 优先叫醒等待中的用户快同步
+  const idx = cityWaiters.findIndex(w => w.priority);
+  const next = idx >= 0 ? cityWaiters.splice(idx, 1)[0] : cityWaiters.shift();
+  if (next) next.resolve();
 }
 
 function cityIdPrefix(cityName) {
@@ -389,7 +394,7 @@ async function syncCityCatalog(ctx, city, opts = {}) {
   const errors = [];
   const pendingMap = new Map();
   // 全量同步落库节流（毫秒）：避免持续写满云盘 IO 导致用户搜索变慢；按需快同步批量小、优先让首屏尽快有当地商品
-  const writePauseMs = opts.writePauseMs !== undefined ? Math.max(0, Number(opts.writePauseMs) || 0) : (usingFastFeeds ? 0 : 800);
+  const writePauseMs = opts.writePauseMs !== undefined ? Math.max(0, Number(opts.writePauseMs) || 0) : (usingFastFeeds ? 0 : 250);
   // 分批早写：不再等整城同步结束才落库，用户换城市时当地商品可以边同步边展示
   // 快同步更早落第一批数据（60 件 / 300ms），让客户端首批商品更快出现，其余批次边拉边写
   const flushThreshold = usingFastFeeds ? 60 : 800;
@@ -603,7 +608,7 @@ async function ensureCitySynced(ctx, cityInput, opts = {}) {
     if (callOpts.fast) callOpts.feeds = CITY_FAST_FEEDS;
   }
   const p = (async () => {
-    await acquireCity();
+    await acquireCity(!!opts.fast);
     try { return await syncCityCatalog(ctx, city, callOpts); }
     finally {
       releaseCity();

@@ -622,7 +622,8 @@ Page({
   async tapNearbyLocate() {
     const cur = location.cached() || location.current();
     if (cur && cur.precise && cur.lat != null && cur.lng != null) {
-      this.refresh(true);
+      // 已有精确位置时走非强制刷新：复用本地目录并只叠加新网格附近商品，不整页重载
+      this.refresh(false);
       return;
     }
     wx.navigateTo({ url: '/pages/city/city' });

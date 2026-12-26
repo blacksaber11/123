@@ -183,8 +183,9 @@ async function refreshLocalCities(ctx, opts = {}) {
     try {
       const res = await cityCatalog.ensureCitySynced(ctx, name, {
         force: true,
-        feeds: entry.rich ? undefined : cityCatalog.CITY_WARM_FEEDS,
-        writePauseMs: opts.writePauseMs !== undefined ? opts.writePauseMs : 500,
+        // 每日刷新统一使用中等深度供给：重点城市也不再跑 500+ feed 整城全量，避免长时间占住同步槽位拖慢用户切城首屏
+        feeds: cityCatalog.CITY_WARM_FEEDS,
+        writePauseMs: opts.writePauseMs !== undefined ? opts.writePauseMs : 200,
         fetchImpl: opts.fetchImpl,
         timeoutMs: opts.timeoutMs
       });

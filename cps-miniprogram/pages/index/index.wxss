@@ -8,7 +8,9 @@
 .home-group-head .hgh-l .hgh-name { font-size: 30rpx; font-weight: 750; color: #191D26; }
 .home-group-head .hgh-l .hgh-count { font-size: 21rpx; color: #8B93A1; }
 .home-group-head .hgh-platform { font-size: 20rpx; color: #A3A8B3; }
-.home-group-head .hgh-more { font-size: 22rpx; color: #E8430C; font-weight: 600; padding: 6rpx 0 6rpx 16rpx; }
+.home-group-head .hgh-r { display: flex; align-items: center; gap: 16rpx; }
+.home-group-head .hgh-refresh { font-size: 21rpx; color: #5B6472; font-weight: 600; padding: 6rpx 16rpx; background: #F3F5F8; border-radius: 999rpx; }
+.home-group-head .hgh-more { font-size: 22rpx; color: #E8430C; font-weight: 600; padding: 6rpx 0; }
 .feed-more { margin: 30rpx 0 4rpx; padding: 22rpx 0; background: #fff; border-radius: 24rpx; display: flex; flex-direction: column; align-items: center; gap: 6rpx; box-shadow: 0 6rpx 24rpx rgba(25, 32, 48, .04); }
 .feed-more .fm-main { font-size: 24rpx; font-weight: 650; color: #E8430C; }
 .feed-more .fm-cur { font-size: 19rpx; font-weight: 400; color: #A3A8B3; }

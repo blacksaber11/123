@@ -70,7 +70,8 @@ Page({
       const pages = getCurrentPages();
       const prev = pages.length > 1 ? pages[pages.length - 2] : null;
       if (prev && typeof prev.syncLocLabel === 'function') prev.syncLocLabel();
-      if (prev && typeof prev.refresh === 'function') prev.refresh(true);
+      // 切回已选过/已缓存的位置：不强制重新全量加载，直接复用本地城市快照并后台增量更新
+      if (prev && typeof prev.refresh === 'function') prev.refresh(false);
     } catch (err) { /* 忽略 */ }
     wx.navigateBack({ fail: () => wx.reLaunch({ url: '/pages/index/index' }) });
   },
@@ -252,7 +253,8 @@ Page({
       const pages = getCurrentPages();
       const prev = pages.length > 1 ? pages[pages.length - 2] : null;
       if (prev && typeof prev.syncLocLabel === 'function') prev.syncLocLabel();
-      if (prev && typeof prev.refresh === 'function') prev.refresh(true);
+      // 保存位置后走非强制刷新：同城复用已有目录走增量，已缓存城市用首屏快照秒开
+      if (prev && typeof prev.refresh === 'function') prev.refresh(false);
     } catch (e) { /* 忽略 */ }
     wx.navigateBack({ fail: () => wx.reLaunch({ url: '/pages/index/index' }) });
   },

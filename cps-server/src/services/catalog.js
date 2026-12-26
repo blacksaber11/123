@@ -1580,6 +1580,8 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const light = query.light === '1' || query.light === 1 || query.light === true;
   // 首屏快速目录：只取少量商品，先让首页/各功能秒开，随后客户端再静默拉取完整城市目录
   const bootstrap = query.bootstrap === '1' || query.bootstrap === 1 || query.bootstrap === true;
+  // 仅拉当前定位网格的附近商品：同城切换小区/街道时客户端在已有城市目录上叠加附近数据，避免整城 5MB 重新下载
+  const nearbyOnly = query.nearbyOnly === '1' || query.nearbyOnly === 1 || query.nearbyOnly === true;
   const localSceneLimits = bootstrap ? SYNC_BOOTSTRAP_LOCAL_LIMITS : (light ? SYNC_LIGHT_LOCAL_LIMITS : SYNC_LOCAL_SCENE_LIMITS);
   const capQuotaMap = bootstrap ? SYNC_BOOTSTRAP_QUOTA : SYNC_LIGHT_QUOTA;
   const serverTime = Date.now();
@@ -1605,8 +1607,15 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     // 已有同城目录立即返回（刷新放后台）；尚无同城数据时等首批当地商品落库（最多约 2.2 秒），
     // 反馈中带 citySyncing/localCityCount，客户端据此在后台自动增量刷新，做到边看边补齐
     // bootstrap 首屏不再等满 2.2 秒：最多等首批少量商品落库，其余批次由客户端后台增量补齐
-    cityWarm = await warmCityCatalog(ctx, city, bootstrap ? { waitMs: 700 } : undefined);
-    if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: bootstrap ? 0 : 6000 });
+    if (nearbyOnly) {
+      // 附近叠加模式下不再重复触发整城快同步，只解析当前网格（后台按需同步附近）
+      cityWarm = { count: 0, dataOk: true, syncing: false };
+      if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: 0 });
+    } else {
+      cityWarm = await warmCityCatalog(ctx, city, bootstrap ? { waitMs: 700 } : undefined);
+      // 附近首屏不再阻塞完整目录：最多等 1.2 秒，避免带坐标切换城市时全量同步被附近同步拖到 6 秒以上
+      if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: bootstrap ? 0 : 1200 });
+    }
   }
   const cityDataOk = !!(cityWarm && cityWarm.dataOk);
   const citySyncingNow = !!(city && (cityCatalog.isCitySyncing(city.name) || !cityDataOk));
@@ -1670,6 +1679,35 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     spec.orderDir = 'asc';
     return spec;
   };
+  // 附近叠加模式：只返回当前网格附近商品（轻量），客户端与已有城市目录合并
+  if (nearbyOnly) {
+    let nearbyItems = [];
+    if (nearby) {
+      try {
+        const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc =>
+          ctx.store.query('products', nearbySpec({ scene: sc }, 90)).then(r => (r && r.items) || []).catch(() => [])
+        ));
+        const seenN = new Set();
+        const mergedN = [];
+        for (const l of lists) for (const p of l) {
+          if (!p || seenN.has(p.id)) continue;
+          seenN.add(p.id);
+          mergedN.push(p);
+        }
+        const visibleN = mergedN.filter(p => p && !p.synthetic && !isHiddenProduct(p) && isPublicProductAllowed(p)
+          && !PUBLIC_BLOCKED_CHANNELS.has(p.channelKey) && p.status === 'active');
+        const pickedN = channelPriority.selectBestOffers(visibleN, channels);
+        const configN = await getCommissionConfig(ctx.store);
+        const enrichedN = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
+        const nowN = Date.now();
+        nearbyItems = pickedN
+          .map(p => userProductView(p, { user: enrichedN, config: configN, channels, policy, nowMs: nowN }))
+          .filter(v => !v.pending && v.price != null && v.recommendable !== false)
+          .map(slimSyncView);
+      } catch (e) { nearbyItems = []; }
+    }
+    return { ...baseView, mode: 'nearby', total: nearbyItems.length, items: nearbyItems, removedIds: [] };
+  }
   const sellableTag = (sellable || []).join(',');
   // 原始商品查询缓存：小容量独立缓存 + 2 分钟新鲜期 + 5 分钟 stale-while-revalidate，切城市/首屏不再重复大查询
   const rawKey = `${sellableTag}|${policyFingerprint(policy)}|${queryCityName}|${nearby ? `${nearby.gridKey}:${nearby.radiusKm}` : 'city'}|${bootstrap ? 'boot' : (light ? 1 : 0)}`;
