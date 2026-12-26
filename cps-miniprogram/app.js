@@ -53,9 +53,19 @@ App({
   syncUserProfile(user) {
     return syncUserProfile(user);
   },
-  /** 每次启动/回到前台都按请求 IP 刷新默认城市（不显示南京等硬编码默认城市，也不保留非 IP 的默认城市） */
+  /**
+   * 启动 / 回到前台定位：
+   * 已有上次保存的位置（定位过一次后）直接复用，不重新识别、不覆盖；
+   * 只有首次没有本地位置时才按请求 IP 识别所在城市。
+   */
   refreshIpLocation() {
     try {
+      const saved = location.cached();
+      if (saved && saved.city) {
+        this.globalData.ipPending = false;
+        this.globalData.ipReady = Promise.resolve(saved);
+        return this.globalData.ipReady;
+      }
       const p = location.refreshIpCity().catch(() => null);
       this.globalData.ipPending = location.isIpRefreshing();
       const tracked = p.finally(() => { this.globalData.ipPending = false; });
@@ -71,7 +81,7 @@ App({
     // 冷启动若已有本地 user 数据，先同步一次画像（登录/资料更新返回时会再次同步）
     if (API.user) syncUserProfile(API.user);
     flushInvite();
-    // 启动即按 IP 识别所在城市：页面先展示「定位中」，拿到 IP 城市后再加载当地商品
+    // 已有保存位置直接复用；首次无位置才按 IP 识别所在城市
     this.refreshIpLocation();
     try {
       wx.getNetworkType({
@@ -94,7 +104,7 @@ App({
   onShow(options) {
     captureInvite(options);
     flushInvite();
-    // 从分享卡片/后台重新打开时同样以当前请求 IP 刷新默认城市
+    // 回到前台复用上次位置（已有位置不重新定位）
     this.refreshIpLocation();
   }
 });

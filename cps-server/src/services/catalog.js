@@ -1322,8 +1322,9 @@ function lightNationwide(p) {
   return /全国|通用|通兑/.test(String(p.title || ''));
 }
 // 首页大牌推荐品牌池：按当前城市走生成列索引查询（限量），不再整表加载全部商品
-async function getLightBrandShowcase(ctx, sellable, cityName) {
+async function getLightBrandShowcase(ctx, sellable, cityName, maxPerBrand) {
   if (!cityName) return [];
+  const perBrandCap = Math.max(1, Math.min(4, Number(maxPerBrand) || 4));
   let all = [];
   try {
     // 按场景分别取样：单次 city 全场景 LIMIT 会被团购占满，外卖/闪购品牌几乎取不到
@@ -1351,7 +1352,7 @@ async function getLightBrandShowcase(ctx, sellable, cityName) {
     const b = lightBigBrandOf(p);
     if (!b || !lightNationwide(p)) continue;
     const arr = byBrand.get(b) || [];
-    if (arr.length >= 4) continue;
+    if (arr.length >= perBrandCap) continue;
     const price = Number(p.priceCents) || 0;
     const orig = Number(p.origPriceCents) || 0;
     if (price > 0 && orig > 0 && price > orig) continue;
@@ -1546,7 +1547,8 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   if (city) {
     // 已有同城目录立即返回（刷新放后台）；尚无同城数据时等首批当地商品落库（最多约 2.2 秒），
     // 反馈中带 citySyncing/localCityCount，客户端据此在后台自动增量刷新，做到边看边补齐
-    cityWarm = await warmCityCatalog(ctx, city);
+    // bootstrap 首屏不再等满 2.2 秒：最多等首批少量商品落库，其余批次由客户端后台增量补齐
+    cityWarm = await warmCityCatalog(ctx, city, bootstrap ? { waitMs: 700 } : undefined);
     if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: bootstrap ? 0 : 6000 });
   }
   const cityDataOk = !!(cityWarm && cityWarm.dataOk);
@@ -1686,9 +1688,10 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       }
       return items;
     })();
+    // 大牌窗口首屏即返回：bootstrap 也带少量每品牌代表券，避免用户进入首页很久仍看不到大牌推荐
     const [l, b] = await Promise.all([
       localPromise,
-      (!bootstrap && light) ? getLightBrandShowcase(ctx, sellable, cityName) : Promise.resolve([])
+      light ? getLightBrandShowcase(ctx, sellable, cityName, bootstrap ? 2 : 4) : Promise.resolve([])
     ]);
     // 低供给城市补足：当前城市某功能商品不足时，从周边/同省/热门城市补齐并打上推荐标记
     const localWithSupply = await supplementRegionalSupply(ctx, city, cityName, l || [], {
@@ -1762,7 +1765,11 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   // 活动优先：采样前先按活动力度排序，保证各场景限额名额优先给活动商品（同层净佣金高者在前）
   const promoOrdered = promotionPriority.sortByPromotion(channelPriority.selectBestOffers(visibleRawBase, channels));
   const sourceRaw = (light || bootstrap) ? capLightProducts(promoOrdered, capQuotaMap) : promoOrdered;
-  const picked = fullMode ? sourceRaw : sourceRaw.filter(p => Number(p.updatedAt || 0) >= since);
+  // 增量同步（delta）时大牌代表券始终随包下发：即使这些券本身没变更，也保证老缓存用户能立即补出首页大牌窗口
+  const brandIdSet = new Set((brandItems || []).map(p => p && p.id).filter(Boolean));
+  const picked = fullMode
+    ? sourceRaw
+    : sourceRaw.filter(p => brandIdSet.has(p.id) || Number(p.updatedAt || 0) >= since);
   const config = await getCommissionConfig(ctx.store);
   const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
   const nowMs = Date.now();

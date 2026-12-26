@@ -232,6 +232,11 @@ const CACHE_VERSION = 4;
 const CACHE_META_KEY = 'cps_catalog_meta_v1';
 const CACHE_CHUNK_PREFIX = 'cps_catalog_chunk_v1_';
 const CACHE_HOME_KEY = 'cps_catalog_home_v1';
+// 增量更新层：基础分片不动，只把 API 下发有变化的商品/下架 id 写入增量层，读取时在内存合并。
+// 累计变化过多时自动回落全量重写并清空增量层（控制体积与读取耗时）。
+const CACHE_DELTA_KEY = 'cps_catalog_delta_v1';
+const CACHE_DELTA_MAX_ITEMS = 400;
+const CACHE_DELTA_MAX_BYTES = 700 * 1024;
 const CHUNK_SIZE = 120;
 
 function hasWxStorage() {
@@ -360,6 +365,24 @@ function clearCacheProducts(meta) {
   cacheRemove(CACHE_META_KEY);
 }
 
+function readDeltaOverlay(scopeKey) {
+  const raw = parseJson(cacheGet(CACHE_DELTA_KEY), null);
+  if (!raw || !scopeKey || raw.scopeKey !== scopeKey) return null;
+  const items = Array.isArray(raw.items) ? raw.items.filter(p => p && p.id) : [];
+  const removedIds = Array.isArray(raw.removedIds) ? raw.removedIds.map(String) : [];
+  if (!items.length && !removedIds.length) return null;
+  return { scopeKey, items, removedIds };
+}
+function clearDeltaOverlay() { cacheRemove(CACHE_DELTA_KEY); }
+function applyDeltaOverlay(products, overlay) {
+  if (!overlay) return products;
+  const map = new Map();
+  (products || []).forEach(p => { if (p && p.id) map.set(String(p.id), p); });
+  overlay.items.forEach(p => { if (p && p.id) map.set(String(p.id), p); });
+  overlay.removedIds.forEach(id => map.delete(String(id)));
+  return Array.from(map.values());
+}
+
 function readCacheProducts(meta) {
   if (!meta || !Number.isInteger(Number(meta.chunks)) || Number(meta.chunks) <= 0) {
     clearCacheProducts(meta);
@@ -379,7 +402,53 @@ function readCacheProducts(meta) {
     clearCacheProducts(meta);
     return null;
   }
-  return out;
+  return applyDeltaOverlay(out, readDeltaOverlay(meta.scopeKey));
+}
+
+function cacheByteSize(str) {
+  try {
+    return typeof Buffer !== 'undefined' ? Buffer.byteLength(str, 'utf8') : unescape(encodeURIComponent(str)).length;
+  } catch (e) {
+    return String(str || '').length;
+  }
+}
+
+/**
+ * 增量写入本地缓存：只在增量层记录本次 API 返回的变化商品和下架 id，基础分片不做整包重写。
+ * 返回 false 时由调用方退回 writeCache 全量重写（如基础缓存不存在或增量层累计过大）。
+ */
+function writeCacheDelta(scopeKey, metaObj, incoming, removedIds) {
+  if (!hasWxStorage()) return false;
+  const existing = readCacheMeta();
+  if (!existing || existing.scopeKey !== scopeKey || Number(existing.cacheVersion) !== CACHE_VERSION || Number(existing.chunks) <= 0) return false;
+  const prev = readDeltaOverlay(scopeKey) || { items: [], removedIds: [] };
+  const byId = new Map();
+  prev.items.forEach(p => { if (p && p.id) byId.set(String(p.id), p); });
+  const removed = new Set(prev.removedIds.map(String));
+  (Array.isArray(incoming) ? incoming : []).forEach(p => {
+    if (!p || !p.id) return;
+    const id = String(p.id);
+    byId.set(id, p);
+    removed.delete(id);
+  });
+  (Array.isArray(removedIds) ? removedIds : []).forEach(id => {
+    const s = String(id);
+    byId.delete(s);
+    removed.add(s);
+  });
+  const overlay = { scopeKey, items: Array.from(byId.values()), removedIds: Array.from(removed), updatedAt: Date.now() };
+  const encoded = JSON.stringify(overlay);
+  if (overlay.items.length > CACHE_DELTA_MAX_ITEMS || cacheByteSize(encoded) > CACHE_DELTA_MAX_BYTES) return false;
+  if (!cacheSet(CACHE_DELTA_KEY, encoded)) return false;
+  const meta = Object.assign({}, existing, metaObj, {
+    // 基础分片未变：chunks/total 维持基础数据数量，读取时叠加增量层
+    chunks: existing.chunks,
+    total: existing.total,
+    overlay: overlay.items.length > 0 || overlay.removedIds.length > 0,
+    updatedAt: Date.now()
+  });
+  if (!cacheSet(CACHE_META_KEY, JSON.stringify(meta))) { clearDeltaOverlay(); return false; }
+  return true;
 }
 
 function writeCache(scopeKey, metaObj, products) {
@@ -414,10 +483,12 @@ function writeCache(scopeKey, metaObj, products) {
     });
     if (!cacheSet(CACHE_META_KEY, JSON.stringify(meta))) throw new Error('STORAGE_SET_FAILED');
     for (let i = chunks.length; i < oldChunks; i++) cacheRemove(CACHE_CHUNK_PREFIX + i);
+    clearDeltaOverlay();
   } catch (e) {
     // 写失败时只清理本次前缀分片，并移除元数据，避免读到混合版本。
     for (let i = 0; i < Math.max(oldChunks, chunks.length); i++) cacheRemove(CACHE_CHUNK_PREFIX + i);
     cacheRemove(CACHE_META_KEY);
+    clearDeltaOverlay();
   }
 }
 
@@ -1381,30 +1452,46 @@ async function doLoad(force) {
         incoming.forEach(p => byId.set(p.id, p));
         (syncRes.removedIds || []).forEach(id => byId.delete(String(id)));
         products = Array.from(byId.values());
-        // 服务端总数与本地合并后不一致（存在下架删除等）→ 下次强制全量校准；城市目录仍在分批落库时先不触发全量
-        const serverTotal = Number(syncRes.total);
-        state.needsFull = cityStillSyncing ? false : (Number.isFinite(serverTotal) && serverTotal !== products.length);
+        // 增量包已带 removedIds 处理下架；delta 的 total 不含全国直连精选等取样差异，不能拿它和本地合并数量比较，
+        // 否则每次增量都会被误判为“数量不一致”而触发全量下载，失去增量缓存意义。
+        state.needsFull = false;
         state.deltaCount = incoming.length;
       } else {
         products = incoming;
-        state.needsFull = false;
+        // 无缓存首次打开/切换城市时 bootstrap 已先展示了首批商品：若全量同步刚好在分批落库空窗期返回空，保留已有商品不闪空
+        if (!products.length && state.products.length && cityStillSyncing) {
+          products = state.products;
+          state.needsFull = true;
+        } else {
+          state.needsFull = false;
+        }
         state.deltaCount = incoming.length;
       }
       state.products = products;
       applyLocationScope(loc);
       state.cacheScope = scopeKey;
       state.userTag = uTag;
-      state.syncedAt = Number(syncRes.serverTime) || Date.now();
+      // 留 1.5s 重叠窗口：避免服务端查询与 serverTime 之间的毫秒差导致变更商品被下一次增量漏掉
+      const serverTime = Number(syncRes.serverTime) || Date.now();
+      state.syncedAt = Math.max(0, serverTime - 1500);
       state.cacheMode = syncRes.mode || (isDelta ? 'delta' : 'full');
       state.fromCache = false;
       state.loaded = true;
-      writeCache(scopeKey, {
+      const cacheMetaObj = {
         catalogVersion: Number(syncRes.catalogVersion) || CACHE_VERSION,
         syncedAt: state.syncedAt,
         userTag: uTag,
         city: (syncRes.city || loc.city || ''),
         nearby: syncRes.nearby || null
-      }, products);
+      };
+      // 增量更新只落“有变化的商品 + 下架 id”，基础缓存分片不整包重写；累计过多时退回全量重写
+      if (isDelta) {
+        const deltaOk = writeCacheDelta(scopeKey, cacheMetaObj, incoming, syncRes.removedIds || []);
+        if (!deltaOk) writeCache(scopeKey, cacheMetaObj, products);
+      } else {
+        writeCache(scopeKey, cacheMetaObj, products);
+        if (products.length) writeCityBootCache(loc.city, products.slice(0, 280));
+      }
       const near = syncRes.nearby || null;
       if (near && near.ready === false) {
         // 附近网格还未落库：稍后自动增量刷新补上附近商品

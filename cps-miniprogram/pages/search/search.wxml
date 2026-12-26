@@ -73,31 +73,7 @@
         </view>
         <view class="pdd-mask" wx:if="{{sortMenuOpen}}" bindtap="closePddMenus"></view>
       </view>
-      <!-- 门店套餐聚合：搜到一家店时直接展示该店全部套餐，按预计到手价从低到高排序 -->
-      <block wx:if="{{storeGroups.length}}">
-        <view class="sec-head"><b>门店套餐 · 按预计到手价从低到高</b><text>{{storeGroups.length}} 家门店</text></view>
-        <view class="store-group" wx:for="{{storeGroups}}" wx:key="key">
-          <view class="sg-head">
-            <view class="flex1">
-              <view class="sg-name">{{item.storeName}}</view>
-              <view class="sg-addr" wx:if="{{item.storeAddr}}">{{item.storeAddr}}</view>
-            </view>
-            <text class="badge orange">最低到手 ¥{{item.lowestFinalPrice}}</text>
-          </view>
-          <view class="sg-pkg" wx:for="{{item.packages}}" wx:for-item="pkg" wx:key="id" data-id="{{pkg.id}}" bindtap="openProduct">
-            <view class="flex1">
-              <view class="pt">{{pkg.title}}</view>
-              <view class="sg-sub">{{pkg.spec || pkg.subText}}</view>
-              <view class="bean-line" wx:if="{{pkg.beansText}}"><text class="bean-tag">{{pkg.beansText}}</text></view>
-            </view>
-            <view class="sg-price">
-              <text class="price">¥{{pkg.price}}</text>
-              <text class="sg-final">到手约 ¥{{pkg.finalPrice}}</text>
-            </view>
-          </view>
-        </view>
-        <view class="small muted" style="padding:0 4rpx 14rpx">预计到手价=售价-预计返现金豆，实际价格与优惠以美团页面为准</view>
-      </block>
+      <!-- 搜索结果直接展示带图商品卡，不再在顶部叠一层纯文字套餐列表 -->
       <view class="prod-card" wx:for="{{results}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
         <view class="prod-pic" style="background:{{item.bg}}">
           <image wx:if="{{item.imageUrl}}" class="prod-pic-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />

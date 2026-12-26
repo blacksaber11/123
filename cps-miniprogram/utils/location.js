@@ -662,8 +662,20 @@ function locate(force) {
   return locatingPromise;
 }
 
-/** 启动/回到前台强制按 IP 刷新默认城市（5 秒内复用同一次结果，避免 onLaunch + onShow 重复请求） */
-function refreshIpCity() {
+/**
+ * 启动 / 回到前台定位：
+ * - 已有上次保存的位置（手动选择、历史记录或首次 IP 识别结果）直接复用，不再请求 IP 重新定位，
+ *   避免用户每次打开程序位置被重置、页面先显示“定位中”；
+ * - 只有完全没有本地位置时才按 IP 识别首次城市。
+ * force=true 仅供需要显式重新识别城市的场景使用。
+ */
+function refreshIpCity(force) {
+  const saved = cached();
+  if (!force && saved && saved.city) {
+    lastIpRefreshAt = Date.now();
+    lastIpRefreshResult = saved;
+    return Promise.resolve(saved);
+  }
   if (ipRefreshPromise) return ipRefreshPromise;
   if (Date.now() - lastIpRefreshAt < 5000 && (lastIpRefreshResult || cached())) {
     return Promise.resolve(lastIpRefreshResult || cached() || current());
