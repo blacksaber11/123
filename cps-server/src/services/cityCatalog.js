@@ -163,9 +163,16 @@ const CITY_WARM_FEEDS = [
 ];
 
 /**
- * 按需快同步（用户切换城市/首次定位时触发）：只跑同城榜单 + 各品类高频词首页，
- * 约 49 个请求即可覆盖外卖/团购/酒店/门票/闪购第一批当地供给；完整关键词池由后台预热慢慢补齐。
+ * 按需快同步（用户切换城市/首次定位时触发）：
+ * 比旧版 49 个请求大幅扩充到 100+ 个高频品类/品牌/距离词首页，让任何城市第一次打开就能拿到
+ * 团购、外卖、酒店、景点、闪购的丰富首批供给；边拉边写，首屏几秒内即有商品，后续批次后台补齐。
  */
+const FAST_FOOD_WORDS = ['美食', '火锅', '烧烤', '自助餐', '川菜', '湘菜', '粤菜', '日料', '烤肉', '海鲜', '小龙虾', '面馆', '米线', '麻辣烫', '炸鸡', '汉堡', '披萨', '饺子', '甜品', '蛋糕', '咖啡', '奶茶'];
+const FAST_LEISURE_WORDS = ['休闲娱乐', 'KTV', '足疗', '按摩', '美发', '理发', '美甲', '美容', '电影', '健身', '洗浴', '亲子', '儿童乐园', '密室', '台球', '茶室'];
+const FAST_WAIMAI_WORDS = ['奶茶', '快餐', '炸鸡', '汉堡', '麻辣烫', '烧烤', '咖啡', '甜品', '水果', '超市', '便利店', '面馆', '早餐', '夜宵', '川菜', '小吃'];
+const FAST_BRAND_WORDS = ['肯德基', '麦当劳', '瑞幸咖啡', '蜜雪冰城', '华莱士', '塔斯汀', '库迪咖啡', '古茗', '茶百道', '海底捞'];
+const FAST_DISTANCE_FOOD = ['美食', '火锅', '烧烤', '奶茶', '咖啡', '快餐'];
+const FAST_DISTANCE_LEISURE = ['足疗', '美发', 'KTV', '电影'];
 const CITY_FAST_FEEDS = [
   { name: '到店-同城热销', platform: 2, listTopiId: '3', maxPages: 2, pageSize: 50 },
   { name: '到餐-同城热销', platform: 2, bizLine: 1, listTopiId: '3', maxPages: 2, pageSize: 50 },
@@ -174,14 +181,20 @@ const CITY_FAST_FEEDS = [
   { name: '酒店-同城热销', platform: 2, bizLine: 3, listTopiId: '3', maxPages: 2, pageSize: 50 },
   { name: '门票-同城热销', platform: 2, bizLine: 4, listTopiId: '3', maxPages: 2, pageSize: 50 },
   { name: '闪购医药-同城热销', platform: 1, bizLine: 5, listTopiId: '3', maxPages: 1, pageSize: 50 },
-  ...searchFeeds(['美食', '火锅', '烧烤', '奶茶', '咖啡', '快餐', '川菜', '小吃', '自助餐', '日料'], '快速到餐', 2, 1, 1, 30),
-  ...searchFeeds(['休闲娱乐', '足疗', '美发', '电影', '健身', 'KTV', '按摩', '亲子'], '快速到综', 2, 2, 1, 30),
-  ...searchFeeds(['奶茶', '快餐', '炸鸡', '汉堡', '麻辣烫', '烧烤', '咖啡', '甜品'], '快速外卖', 1, undefined, 1, 30),
-  ...searchFeeds(['酒店', '民宿', '客栈', '钟点房', '酒店公寓'], '快速酒店', 2, 3, 1, 30),
-  ...searchFeeds(['门票', '乐园', '景区', '博物馆', '温泉'], '快速门票', 2, 4, 1, 30),
-  ...searchFeeds(['超市', '便利店', '水果', '生鲜', '零食', '日用百货'], '快速闪购', 2, undefined, 1, 30, { allowedScenes: ['instant'] })
+  ...searchFeeds(FAST_FOOD_WORDS, '快速到餐', 2, 1, 1, 30),
+  ...searchFeeds(FAST_LEISURE_WORDS, '快速到综', 2, 2, 1, 30),
+  ...searchFeeds(FAST_WAIMAI_WORDS, '快速外卖', 1, undefined, 1, 30),
+  ...searchFeeds(['酒店', '民宿', '客栈', '公寓', '钟点房', '电竞酒店', '亲子酒店', '温泉酒店'], '快速酒店', 2, 3, 1, 30),
+  ...searchFeeds(['门票', '乐园', '景区', '博物馆', '温泉', '水上乐园', '动物园', '植物园', '科技馆', '海洋馆', '演出', '古镇', '游船', '夜游', '索道'], '快速门票', 2, 4, 1, 30),
+  ...searchFeeds(['超市', '便利店', '水果', '生鲜', '零食', '日用百货', '牛奶', '酒水'], '快速闪购', 2, undefined, 1, 30, { allowedScenes: ['instant'] }),
+  ...searchFeeds(FAST_BRAND_WORDS, '快速到店品牌', 2, undefined, 1, 30),
+  // 附近距离排序：覆盖“查看附近门店领优惠”，避免只按热销排序导致用户身边门店进不来
+  ...searchFeeds(FAST_DISTANCE_FOOD, '快速到餐距离', 2, 1, 1, 30, { sortField: 6 }),
+  ...searchFeeds(FAST_DISTANCE_LEISURE, '快速到综距离', 2, 2, 1, 30, { sortField: 6 }),
+  ...searchFeeds(['酒店', '民宿', '门票'], '快速酒店门票距离', 2, 3, 1, 30, { sortField: 6 })
 ];
-const FAST_VERSION = 1;
+// 快同步版本升级（1→2）：老城市下次访问自动补拉扩充后的团购/酒店/门票/外卖供给
+const FAST_VERSION = 2;
 const FAST_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** 深度同步（重点城市/管理端触发）：与同城全量供给一致 */
@@ -238,6 +251,57 @@ function findCity(input) {
 
 function isSupportedCity(input) {
   return !!findCity(input);
+}
+
+/* ---------- 县级市/未开通城市 → 就近可服务城市（地级市/省会） ---------- */
+const REGION_DATA = require('../data/regions.json');
+const COUNTY_PARENT = new Map();
+const CITY_PROVINCE = new Map();
+const PROVINCE_HUB = {};
+const SERVICE_HUB_ORDER = ['北京市', '上海市', '广州市', '深圳市', '杭州市', '南京市', '成都市', '重庆市', '武汉市', '西安市', '苏州市', '长沙市', '郑州市', '天津市', '合肥市', '宁波市', '佛山市', '东莞市', '厦门市', '济南市', '青岛市', '沈阳市', '大连市', '昆明市', '福州市'];
+for (const name of SERVICE_HUB_ORDER) {
+  const c = CITIES[name];
+  if (c && c.province && !PROVINCE_HUB[c.province]) PROVINCE_HUB[c.province] = name;
+}
+for (const key of CITY_KEYS) {
+  const c = CITIES[key];
+  if (c && c.province && !PROVINCE_HUB[c.province]) PROVINCE_HUB[c.province] = key;
+}
+for (const reg of (Array.isArray(REGION_DATA) ? REGION_DATA : [])) {
+  const province = String((reg && reg.province) || '');
+  for (const ct of ((reg && reg.cities) || [])) {
+    const city = String((ct && ct.city) || '');
+    if (!city) continue;
+    if (!CITY_PROVINCE.has(city)) CITY_PROVINCE.set(city, province);
+    for (const d of ((ct && ct.districts) || [])) {
+      const dn = String(d || '');
+      if (!dn || dn === city) continue;
+      // 义乌市、昆山市、慈溪市等县级市在地区字典中挂在所属地级市下，映射到该地级市（若美团支持）
+      if (!COUNTY_PARENT.has(dn) && CITIES[city]) COUNTY_PARENT.set(dn, city);
+    }
+  }
+}
+
+/**
+ * 解析实际用于目录同步/实时检索的服务城市：
+ * - 支持的地级市直接返回；
+ * - 县级市（义乌/昆山等）映射到所属地级市；
+ * - 其他未在美团城市字典的县级市/地区（仙桃/潜江/天门等）映射到本省服务枢纽城市。
+ * mapped=true 时调用方需把服务城市商品标记为“就近城市推荐”，避免客户端按本地城市过滤后空白。
+ */
+function resolveServiceCity(input) {
+  const inputCity = normalizeCityInput(input);
+  if (!inputCity) return null;
+  const direct = findCity(inputCity);
+  if (direct) return { city: direct, mapped: false, inputCity: direct.name };
+  const parentName = COUNTY_PARENT.get(inputCity) || '';
+  const parent = parentName ? findCity(parentName) : null;
+  if (parent) return { city: parent, mapped: true, inputCity };
+  const province = CITY_PROVINCE.get(inputCity) || '';
+  const hubName = province ? (PROVINCE_HUB[province] || '') : '';
+  const hub = hubName ? findCity(hubName) : null;
+  if (hub) return { city: hub, mapped: true, inputCity };
+  return { city: null, mapped: false, inputCity };
 }
 
 /* ---------- 周边城市计算（按城市坐标球面距离，供跨城兜底推荐/巡检使用） ---------- */
@@ -320,8 +384,9 @@ async function syncCityCatalog(ctx, city, opts = {}) {
   // 全量同步落库节流（毫秒）：避免持续写满云盘 IO 导致用户搜索变慢；按需快同步批量小、优先让首屏尽快有当地商品
   const writePauseMs = opts.writePauseMs !== undefined ? Math.max(0, Number(opts.writePauseMs) || 0) : (usingFastFeeds ? 0 : 800);
   // 分批早写：不再等整城同步结束才落库，用户换城市时当地商品可以边同步边展示
-  const flushThreshold = usingFastFeeds ? 140 : 800;
-  const flushEveryMs = usingFastFeeds ? 500 : 1500;
+  // 快同步更早落第一批数据（60 件 / 300ms），让客户端首批商品更快出现，其余批次边拉边写
+  const flushThreshold = usingFastFeeds ? 60 : 800;
+  const flushEveryMs = usingFastFeeds ? 300 : 1500;
   let lastFlushAt = Date.now();
   let okFeeds = 0;
   let fetched = 0;
@@ -885,7 +950,7 @@ async function prewarmSearchIndex(ctx, opts = {}) {
 module.exports = {
   CITY_FEEDS, CITY_WARM_FEEDS, CITY_FAST_FEEDS, CITY_DEEP_FEEDS, MAX_DISTANCE_BY_SCENE, SYNC_TTL_MS, CATALOG_VERSION,
   FAST_VERSION, FAST_TTL_MS,
-  normalizeCityInput, findCity, isSupportedCity, nearbyCities, buildSupplementFeeds, cityIdPrefix,
+  normalizeCityInput, findCity, resolveServiceCity, isSupportedCity, nearbyCities, buildSupplementFeeds, cityIdPrefix,
   syncCityCatalog, ensureCitySynced, ensureInstantMarket, searchCityLive,
   isCitySyncing, waitForFirstCityProducts,
   warmupStatus, startWarmup, stopWarmup, prewarmSearchIndex

@@ -107,8 +107,8 @@ Component({
       String(this.data.excludeIds || '').split(',').forEach(x => { const s = String(x || '').trim(); if (s) ex.add(s); });
       if (!ex.size) return list;
       const filtered = (list || []).filter(p => p && !ex.has(String(p.id)));
-      // 过滤后仍有商品优先用过滤结果；全部被排除时兜底展示推荐流，避免整块“猜你喜欢”消失
-      return filtered.length ? filtered : (list || []);
+      // 全部被排除时返回空（而不是把已展示过的商品再循环一遍）；wxml 在 items 为空时隐藏整块推荐
+      return filtered;
     },
     subTextOf() {
       const mode = String(this.data.mode || '');

@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const fs = require('node:fs');
+const zlib = require('node:zlib');
 const { buildConfig } = require('./env');
 const { createStore } = require('./store');
 const { createRateLimiter, MemoryRateLimiter } = require('./security/ratelimit');
@@ -66,12 +67,24 @@ function setSecurityHeaders(res, cfg) {
 
 function sendJson(res, status, body, extraHeaders = {}) {
   const text = JSON.stringify(body);
-  res.writeHead(status, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Pragma': 'no-cache',
     ...extraHeaders
-  });
+  };
+  // 目录同步等大 JSON（~4MB）压缩后约 500KB，弱网首屏与增量刷新提速数倍；客户端不声明 gzip 时保持明文
+  if (!headers['Content-Encoding'] && res._acceptGzip && typeof text === 'string' && text.length >= 2048) {
+    try {
+      const gz = zlib.gzipSync(text, { level: 5 });
+      headers['Content-Encoding'] = 'gzip';
+      headers.Vary = headers.Vary ? `${headers.Vary}, Accept-Encoding` : 'Accept-Encoding';
+      res.writeHead(status, headers);
+      res.end(gz);
+      return;
+    } catch (e) { /* 压缩失败时按明文返回 */ }
+  }
+  res.writeHead(status, headers);
   res.end(text);
 }
 
@@ -129,6 +142,7 @@ async function createApp(overrides = {}) {
   async function handleRequest(req, res) {
     const startTs = Date.now();
     const requestId = newId('req');
+    res._acceptGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
     res.setHeader('X-Request-Id', requestId);
     setSecurityHeaders(res, config);
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);

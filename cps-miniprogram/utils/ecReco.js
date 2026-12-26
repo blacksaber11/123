@@ -574,6 +574,8 @@ function recommendContextPage(opts, offset, limit) {
   if (!total) return [];
   // 不整体旋转推荐流：必须保持「同品类优先 → 同场景其他 → 同大类兜底」的顺序，只按 offset 顺次分页
   const rawOffset = Math.max(0, Number(offset) || 0);
+  // 有明确上下文的推荐（首页/分组/场景/搜索）商品池有限：翻到底就停止，不把同几件商品反复循环展示
+  if (rawOffset >= total && (String(o.mode || '') || String(o.pageKey || '') === 'search')) return [];
   const cycle = Math.floor(rawOffset / total);
   const start = ((rawOffset % total) + cycle * 3) % total;
   const out = [];

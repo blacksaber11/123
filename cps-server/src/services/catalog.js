@@ -657,7 +657,7 @@ async function listProductsPublic(ctx, user, query = {}) {
   if (channelKey) where.channelKey = channelKey;
   const cityInput = query.city ? String(query.city).trim().slice(0, 30) : '';
   const coords = nearbyCatalog.normalizeCoords(query.lat, query.lng);
-  let city = cityInput ? cityCatalog.findCity(cityInput) : null;
+  let city = cityInput ? (cityCatalog.resolveServiceCity(cityInput) || {}).city || null : null;
   if (!city && coords) {
     try { city = nearbyCatalog.resolveCityByCoords(coords.lat, coords.lng); } catch (e) { city = null; }
   }
@@ -1229,15 +1229,16 @@ async function listProductsPublic(ctx, user, query = {}) {
 // 避免把全量商品（数千条、十几 MB）在冷启动时整包下发导致打开缓慢。
 // 轻量目录各场景下发给小程序的配额：提升本地生活/酒店/门票供给量，同时控制单次全量同步体积（小程序本地缓存总上限 10MB）
 // 轻量目录配额：控制单次全量同步体积与服务端内存占用（客户端首屏每页仅展示 20 个，翻页/搜索按需再取）
-const SYNC_LIGHT_QUOTA = { ec: 320, groupbuy: 720, waimai: 520, instant: 340, hotel: 420, ticket: 300, movie: 60, ride: 60, express: 40, software: 40, travel: 60 };
+const SYNC_LIGHT_QUOTA = { ec: 320, groupbuy: 1200, waimai: 760, instant: 450, hotel: 650, ticket: 500, movie: 60, ride: 60, express: 40, software: 40, travel: 60 };
 // 本地各场景取样上限：必须按场景分别查询，避免 (status,city,scope,scene,sortWeight) 索引首段被团购占满；
 // 轻量模式进一步降低取样量，避免高并发同步时把大量商品对象常驻内存导致服务卡死
 const SYNC_LOCAL_SCENE_LIMITS = { groupbuy: 2600, waimai: 2100, hotel: 1100, ticket: 1000, instant: 800 };
-const SYNC_LIGHT_LOCAL_LIMITS = { groupbuy: 1100, waimai: 900, hotel: 480, ticket: 460, instant: 420 };
+const SYNC_LIGHT_LOCAL_LIMITS = { groupbuy: 1900, waimai: 1300, hotel: 800, ticket: 750, instant: 600 };
 // 渐进加载：首屏 bootstrap 只取少量商品（约 150 个）快速返回先让用户看到内容，完整城市目录随后静默补齐
 const SYNC_BOOTSTRAP_LOCAL_LIMITS = { groupbuy: 64, waimai: 48, hotel: 32, ticket: 32, instant: 28 };
 const SYNC_BOOTSTRAP_QUOTA = { ec: 36, groupbuy: 60, waimai: 44, instant: 28, hotel: 32, ticket: 32, movie: 8, ride: 8, express: 4, software: 4, travel: 8 };
-const SYNC_BOOTSTRAP_TARGETS = { groupbuy: 16, waimai: 14, instant: 12, hotel: 12, ticket: 12 };
+// 首屏兜底目标：本地城市无货/少货时也从周边/同省/热门城市补到这个量，保证任何城市首页都填得满
+const SYNC_BOOTSTRAP_TARGETS = { groupbuy: 60, waimai: 44, instant: 28, hotel: 32, ticket: 32 };
 // 淘宝联盟直连精选：按消费词分散采样（内部选品用途，不对用户开放淘宝关键词搜索），保证首页/电商精选有真实可转链的直连商品
 // 大体积目录快照独立小缓存：限制条目数，避免多城市/多渠道快照把进程内存撑爆
 // 容量控制：单 worker 最多缓存 20 个城市原始快照（约 2MB/城）、4 份全国快照、60 份游客响应；
@@ -1363,6 +1364,54 @@ async function getLightBrandShowcase(ctx, sellable, cityName, maxPerBrand) {
   for (const arr of byBrand.values()) for (const p of arr) items.push(p);
   return items;
 }
+
+// 大牌代表券全局兜底池：小城市/县级市本地品牌供给少时，从已预热城市复用“全国可用（20+城市/门店）”的大牌券，
+// 保证任何城市首页大牌窗口都能快速出现；按品牌补齐缺失项，本地已有品牌优先保留本地门店券。
+const globalBrandShowcaseCache = new TtlCache({ maxEntries: 4 });
+async function getBrandShowcaseForCity(ctx, sellable, cityName, maxPerBrand) {
+  const local = await getLightBrandShowcase(ctx, sellable, cityName, maxPerBrand).catch(() => []);
+  const localBrandKeys = new Set(local.map(p => lightBigBrandOf(p)).filter(Boolean));
+  if (localBrandKeys.size >= 14) return local;
+  const key = `brand:${(sellable || []).join(',')}:${maxPerBrand}`;
+  const globalPool = await globalBrandShowcaseCache.getOrSet(key, 10 * 60 * 1000, async () => {
+    const byBrand = new Map();
+    const hubs = ['南京市', '杭州市', '上海市', '北京市', '武汉市', '成都市'];
+    for (const hub of hubs) {
+      const items = await getLightBrandShowcase(ctx, sellable, hub, maxPerBrand).catch(() => []);
+      for (const p of items) {
+        const b = lightBigBrandOf(p);
+        if (!b || byBrand.has(b)) continue;
+        byBrand.set(b, p);
+      }
+      if (byBrand.size >= 26) break;
+    }
+    return Array.from(byBrand.values());
+  }, { staleMs: 20 * 60 * 1000 }).catch(() => []);
+  if (!globalPool || !globalPool.length) return local;
+  const merged = [];
+  const seenId = new Set();
+  const haveBrand = new Set();
+  for (const p of local) {
+    if (!p || !p.id || seenId.has(p.id)) continue;
+    seenId.add(p.id);
+    const b = lightBigBrandOf(p);
+    if (b) haveBrand.add(b);
+    merged.push(p);
+  }
+  for (const p of globalPool) {
+    if (!p || !p.id || seenId.has(p.id)) continue;
+    const b = lightBigBrandOf(p);
+    if (!b || haveBrand.has(b)) continue;
+    haveBrand.add(b);
+    seenId.add(p.id);
+    merged.push({
+      ...p,
+      // 跨城复用的大牌券必须标记为全国通用推荐，避免客户端按本地城市过滤时丢弃
+      recommendation: { type: 'nationwide_brand', label: '全国通用', city: p.city || '' }
+    });
+  }
+  return merged;
+}
 function capLightProducts(list, quotaMap) {
   const quotas = quotaMap || SYNC_LIGHT_QUOTA;
   const counts = {};
@@ -1434,7 +1483,7 @@ function slimSyncView(v) {
 }
 
 // 每个城市各本地功能的最低商品供给目标：不足时从周边/同省/热门城市补齐，避免部分城市打开功能没商品
-const REGIONAL_MIN_SUPPLY = { groupbuy: 100, waimai: 80, instant: 60, hotel: 50, ticket: 50 };
+const REGIONAL_MIN_SUPPLY = { groupbuy: 150, waimai: 100, instant: 80, hotel: 80, ticket: 80 };
 const REGIONAL_HUB_CITIES = [
   '北京市', '上海市', '广州市', '深圳市', '成都市', '杭州市', '南京市', '武汉市', '西安市', '重庆市', '苏州市',
   '天津市', '郑州市', '长沙市', '合肥市', '济南市', '青岛市', '昆明市', '沈阳市', '大连市', '厦门市', '福州市'
@@ -1536,12 +1585,21 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const capQuotaMap = bootstrap ? SYNC_BOOTSTRAP_QUOTA : SYNC_LIGHT_QUOTA;
   const serverTime = Date.now();
   const cityInput = query.city ? String(query.city).trim().slice(0, 30) : '';
+  const inputCityName = cityCatalog.normalizeCityInput(cityInput);
   const coords = nearbyCatalog.normalizeCoords(query.lat, query.lng);
-  let city = cityInput ? cityCatalog.findCity(cityInput) : null;
+  // 县级市/未收录城市映射到就近可服务城市（义乌→金华、仙桃/潜江/天门→武汉），保证任意城市都有本地供给
+  let resolvedCity = inputCityName ? cityCatalog.resolveServiceCity(inputCityName) : null;
+  let city = resolvedCity && resolvedCity.city ? resolvedCity.city : null;
+  let mappedFromInput = !!(resolvedCity && resolvedCity.mapped && inputCityName && city && city.name !== inputCityName);
   if (!city && coords) {
-    try { city = nearbyCatalog.resolveCityByCoords(coords.lat, coords.lng); } catch (e) { city = null; }
+    try {
+      city = nearbyCatalog.resolveCityByCoords(coords.lat, coords.lng);
+      if (city) mappedFromInput = !!(inputCityName && city.name !== inputCityName);
+    } catch (e) { city = null; }
   }
-  const cityName = city ? city.name : cityCatalog.normalizeCityInput(cityInput);
+  // cityName：对用户展示/缓存作用域（保留用户所在城市）；queryCityName：实际查询与同步的服务城市
+  const cityName = inputCityName || (city ? city.name : '');
+  const queryCityName = city ? city.name : cityName;
   let nearby = null;
   let cityWarm = null;
   if (city) {
@@ -1566,6 +1624,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     mode: fullMode ? 'full' : 'delta',
     serverTime,
     city: cityName,
+    serviceCity: queryCityName !== cityName ? queryCityName : '',
     citySyncing: citySyncingNow,
     cityReady: cityDataOk,
     nearby: nearby ? {
@@ -1598,7 +1657,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     }
     return spec;
   };
-  const citySpec = (extraWhere) => baseSpec({ city: cityName, catalogScope: 'city', ...extraWhere });
+  const citySpec = (extraWhere) => baseSpec({ city: queryCityName, catalogScope: 'city', ...extraWhere });
   const nearbySpec = (extraWhere, limitOverride) => {
     const spec = baseSpec({ catalogScope: 'nearby', nearbyGrid: nearby.gridKey, ...extraWhere }, undefined, limitOverride);
     spec.range = {
@@ -1614,7 +1673,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   };
   const sellableTag = (sellable || []).join(',');
   // 原始商品查询缓存：小容量独立缓存 + 2 分钟新鲜期 + 5 分钟 stale-while-revalidate，切城市/首屏不再重复大查询
-  const rawKey = `${sellableTag}|${policyFingerprint(policy)}|${cityName}|${nearby ? `${nearby.gridKey}:${nearby.radiusKm}` : 'city'}|${bootstrap ? 'boot' : (light ? 1 : 0)}`;
+  const rawKey = `${sellableTag}|${policyFingerprint(policy)}|${queryCityName}|${nearby ? `${nearby.gridKey}:${nearby.radiusKm}` : 'city'}|${bootstrap ? 'boot' : (light ? 1 : 0)}`;
   const natKey = `${sellableTag}|${policyFingerprint(policy)}|${bootstrap ? 'boot' : (light ? 1 : 0)}`;
   // 多级缓存：L1 进程内 TtlCache（下方） + L2 Redis 共享缓存（跨 worker / 跨请求复用同城目录快照）
   const l2Cache = getSharedCache(ctx && ctx.config && ctx.config.redisUrl);
@@ -1643,14 +1702,14 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   };
   const computeRawData = async () => {
     const localPromise = (async () => {
-      if (!cityName) return [];
+      if (!queryCityName) return [];
       // 同城本地商品按场景分别取样：单次 city 全场景 LIMIT 会被团购（索引顺序在前）占满，
       // 导致酒店/景点/外卖/闪购在同步目录里数量骤减
       const fetchCityScenes = async () => {
         const limits = localSceneLimits;
         const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc =>
           ctx.store.query('products', baseSpec(
-            { city: cityName, catalogScope: 'city', scene: sc }, undefined, limits[sc] || (bootstrap ? 40 : (light ? 160 : 400))
+            { city: queryCityName, catalogScope: 'city', scene: sc }, undefined, limits[sc] || (bootstrap ? 40 : (light ? 160 : 400))
           )).then(r => (r && r.items) || []).catch(() => [])
         ));
         const out = [];
@@ -1688,19 +1747,42 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       }
       return items;
     })();
-    // 大牌窗口首屏即返回：bootstrap 也带少量每品牌代表券，避免用户进入首页很久仍看不到大牌推荐
-    const [l, b] = await Promise.all([
+    // 大牌窗口首屏即返回：bootstrap 也带每个品牌代表券；小城市/县级市不足时自动用全国可用大牌兜底
+    const [l, bRaw] = await Promise.all([
       localPromise,
-      light ? getLightBrandShowcase(ctx, sellable, cityName, bootstrap ? 2 : 4) : Promise.resolve([])
+      light ? getBrandShowcaseForCity(ctx, sellable, queryCityName, bootstrap ? 2 : 4) : Promise.resolve([])
     ]);
     // 低供给城市补足：当前城市某功能商品不足时，从周边/同省/热门城市补齐并打上推荐标记
-    const localWithSupply = await supplementRegionalSupply(ctx, city, cityName, l || [], {
+    const localWithSupply = await supplementRegionalSupply(ctx, city, queryCityName, l || [], {
       sellable, policy,
       minSupply: bootstrap ? SYNC_BOOTSTRAP_TARGETS : undefined,
-      maxCandidates: bootstrap ? 4 : 16
+      maxCandidates: bootstrap ? 12 : 24
     }).catch(() => l || []);
-    const hasNearby = !!(nearby && (localWithSupply || []).some(p => p && p.catalogScope === 'nearby' && p.nearbyGrid === nearby.gridKey));
-    return { local: localWithSupply || [], brand: b || [], hasNearby };
+    // 县级市映射到就近服务城市：把该城市商品标记为“就近城市推荐”，客户端不会按本地城市名过滤掉
+    const localFinal = mappedFromInput
+      ? (localWithSupply || []).map((p) => {
+        if (!p || p.recommendation) return p;
+        const pc = cityCatalog.normalizeCityInput(p.city);
+        if (pc && pc === queryCityName) {
+          return { ...p, recommendation: { type: 'nearby_city', label: '就近城市推荐', city: queryCityName } };
+        }
+        return p;
+      })
+      : (localWithSupply || []);
+    // 大牌券来自服务城市/其他城市时同样标“全国通用”，避免客户端按城市过滤；本地品牌券保持原样
+    const brandFinal = (bRaw || []).map((p) => {
+      if (!p) return p;
+      const pc = cityCatalog.normalizeCityInput(p.city);
+      if (pc && cityName && pc !== cityName && pc !== queryCityName) {
+        return { ...p, recommendation: { type: 'nationwide_brand', label: '全国通用', city: p.city } };
+      }
+      if (pc && pc !== cityName) {
+        return { ...p, recommendation: { type: 'nationwide_brand', label: '全国通用', city: p.city } };
+      }
+      return p;
+    });
+    const hasNearby = !!(nearby && localFinal.some(p => p && p.catalogScope === 'nearby' && p.nearbyGrid === nearby.gridKey));
+    return { local: localFinal, brand: brandFinal, hasNearby };
   };
   const loadRawData = () => {
     // 城市目录仍在分批落库时只做极短缓存：客户端后台重试能立刻看到新写入的当地商品
@@ -1783,7 +1865,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   if (!fullMode && since > 0) {
     try {
       const staleSpecs = [];
-      if (cityName) staleSpecs.push({ where: { city: cityName, catalogScope: 'city' } });
+      if (queryCityName) staleSpecs.push({ where: { city: queryCityName, catalogScope: 'city' } });
       staleSpecs.push({ where: { catalogScope: 'city' }, in: { scene: NATIONAL_SCENES } });
       if (nearby) staleSpecs.push({ where: { catalogScope: 'nearby', nearbyGrid: nearby.gridKey } });
       const staleLists = await Promise.all(staleSpecs.map(({ where, in: inFields }) => ctx.store.query('products', {
@@ -1797,7 +1879,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     } catch (e) { removedIds = []; }
   }
   const localCityCount = fullMode
-    ? picked.filter(p => p && LOCAL_SCENE_SET.has(String(p.scene || '')) && cityCatalog.normalizeCityInput(p.city) === cityName).length
+    ? picked.filter(p => p && LOCAL_SCENE_SET.has(String(p.scene || '')) && cityCatalog.normalizeCityInput(p.city) === queryCityName).length
     : null;
   return {
     ...baseView,
@@ -2346,7 +2428,7 @@ async function searchProducts(ctx, user, query = {}) {
   // 与本地库检索并行；实时结果先到且本地库慢查询超时，则先返回门店套餐，本地结果后台落缓存供下次刷新。
   const cityInput = String(query.city || '').trim().slice(0, 30);
   const cityObj = (sceneKey !== 'ec' && pageNum === 1 && kw.length <= 30 && !skipLive && cityInput)
-    ? cityCatalog.findCity(cityInput) : null;
+    ? ((cityCatalog.resolveServiceCity(cityInput) || {}).city || null) : null;
   const livePromise = cityObj
     ? cityCatalog.searchCityLive(ctx, cityObj, kw, {
       lat: query.lat, lng: query.lng, scene: sceneKey, fetchImpl: query.__fetchImpl
@@ -2416,7 +2498,7 @@ async function searchProducts(ctx, user, query = {}) {
     // 未显式传城市但通过定位解析出城市：仍补充同城实时门店检索（等待预算内完成）
     const resolvedCity = String((res && res.city) || '').trim();
     const lateCity = (sceneKey !== 'ec' && pageNum === 1 && kw.length <= 30 && !skipLive && resolvedCity)
-      ? cityCatalog.findCity(resolvedCity) : null;
+      ? ((cityCatalog.resolveServiceCity(resolvedCity) || {}).city || null) : null;
     if (lateCity) {
       const lateOut = await raceWithTimeout(cityCatalog.searchCityLive(ctx, lateCity, kw, {
         lat: query.lat, lng: query.lng, scene: sceneKey, fetchImpl: query.__fetchImpl
@@ -2567,7 +2649,7 @@ async function getHomeCatalog(ctx, user, query = {}) {
   const policy = await getProductPolicy(ctx.store);
   const cityInput = query && query.city ? String(query.city).trim().slice(0, 30) : '';
   const coords = nearbyCatalog.normalizeCoords(query.lat, query.lng);
-  let city = cityInput ? cityCatalog.findCity(cityInput) : null;
+  let city = cityInput ? (cityCatalog.resolveServiceCity(cityInput) || {}).city || null : null;
   if (!city && coords) {
     try { city = nearbyCatalog.resolveCityByCoords(coords.lat, coords.lng); } catch (e) { city = null; }
   }
