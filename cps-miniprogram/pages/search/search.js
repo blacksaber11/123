@@ -11,18 +11,43 @@ const PRICE_BANDS = ['不限', '0-20元', '20-50元', '50-100元', '100元以上
 const PRICE_RANGE = { '0-20元': [0, 20], '20-50元': [20, 50], '50-100元': [50, 100], '100元以上': [100, ''] };
 const SORT_OPTIONS = ['综合', '销量', '价格升序', '价格降序', '金豆'];
 
-// 搜索分类：先选类别再搜索，只查对应场景，缩小查询范围、降低服务端压力（默认团购）
+// 搜索分类：默认「全部」= 门店/本地生活跨场景检索（十足便利店、好想来等零售连锁不再被团购分类过滤）；
+// 团购 / 外卖 / 电商作为进一步筛选。
 const SEARCH_TABS = [
+  { key: 'all', label: '全部' },
   { key: 'groupbuy', label: '团购' },
   { key: 'waimai', label: '外卖' },
   { key: 'ec', label: '电商' }
 ];
 // 常用搜索词（输入框为空或输入时作为联想词来源，配合本地商品标题/品牌生成即时建议）
 const HOT_SEARCHES = {
+  all: ['奶茶', '火锅', '便利店', '超市', '零食', '水果', '咖啡', '好想来', '十足便利店', '烧烤', '自助餐', '药店'],
   groupbuy: ['奶茶', '火锅', '烧烤', '自助餐', '咖啡', '肯德基', '海底捞', '按摩足疗', '电影票', 'KTV', '面包甜点', '美发'],
   waimai: ['奶茶', '快餐', '炸鸡', '汉堡', '麻辣烫', '烧烤', '咖啡', '甜品', '早餐', '水果', '超市', '盖浇饭'],
   ec: ['抽纸', '纸巾', '洗衣液', '洗发水', '零食', '牛奶', '牙刷', '垃圾袋', '数据线', '充电宝']
 };
+// 门店类关键词辅助：与服务端 storeIndex 同口径，避免标题只沾边关键词的噪音（如“十足便利店”搜出“湘味十足”）
+const STORE_BROAD_WORDS = new Set([
+  '火锅', '烧烤', '奶茶', '咖啡', '甜品', '蛋糕', '面包', '烤肉', '自助餐', '麻辣烫', '酸菜鱼', '小龙虾',
+  '海鲜', '日料', '川菜', '湘菜', '粤菜', '小吃', '快餐', '早餐', '夜宵', '水果', '生鲜', '零食', '酒水',
+  '饮料', '百货', '超市', '酒店', '民宿', '门票', '电影', '足疗', '按摩', '美发', '美甲', '健身', '洗车',
+  '宠物', '药店', '亲子', '游泳', '培训', '家政', '维修', '摄影', '鲜花', '双人餐', '套餐', '代金券',
+  '优惠券', '团购', '外卖', '美食'
+]);
+function compactStoreKw(v) {
+  return String(v == null ? '' : v).toLowerCase().replace(/[\s\u3000（）()【】\[\]<>《》"'“”‘’·•,，。.、;；:：!！?？/\\|\-_—]/g, '');
+}
+function isStoreLikeKeyword(kw) {
+  const k = compactStoreKw(kw);
+  if (k.length < 3) return false;
+  return !STORE_BROAD_WORDS.has(k);
+}
+function storeNameHit(p, kw) {
+  const k = compactStoreKw(kw);
+  if (!k || !p) return false;
+  const text = compactStoreKw([p.storeName, p.shopName, p.hotelName, p.brand].filter(Boolean).join('|'));
+  return text.indexOf(k) >= 0;
+}
 function compactSuggest(s) {
   return String(s == null ? '' : s).replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -47,6 +72,7 @@ function highlightSegs(text, kw) {
   return out.filter(x => x.t);
 }
 const TAB_IDLE_TITLE = {
+  all: '附近门店 · 本地生活精选',
   groupbuy: '美团本地生活 · 团购精选',
   waimai: '美团外卖 · 附近精选',
   ec: '电商好物 · 精选'
@@ -212,11 +238,12 @@ Page({
     suggestOpen: false,
     suggestList: [],
     tabIndex: 0,
-    scene: 'groupbuy',
+    scene: SEARCH_TABS[0].key,
     tabLabel: SEARCH_TABS[0].label,
-    idleTitle: TAB_IDLE_TITLE.groupbuy,
+    idleTitle: TAB_IDLE_TITLE[SEARCH_TABS[0].key],
     searched: false,
     searching: false,
+    liveHint: false,
     results: [],
     resultTotal: 0,
     hasMore: false,
@@ -312,7 +339,7 @@ Page({
     if (this._homeSeq === seq) return;
     this._homeSeq = seq;
     const d = this.data;
-    if (!d.searched && !d.kw && d.tabIndex === 0 && d.scene === 'groupbuy') return;
+    if (!d.searched && !d.kw && d.tabIndex === 0 && d.scene === SEARCH_TABS[0].key) return;
     this._searchToken = (this._searchToken || 0) + 1;
     this._clearLiveRefresh();
     if (this._bounceTimer) { clearTimeout(this._bounceTimer); this._bounceTimer = null; }
@@ -339,6 +366,7 @@ Page({
       kw: '',
       searched: false,
       searching: false,
+      liveHint: false,
       results: [],
       storeGroups: [],
       resultTotal: 0,
@@ -387,11 +415,11 @@ Page({
     });
   },
   _buildSuggestCandidates() {
-    const scene = this.data.scene || 'groupbuy';
+    const scene = this.data.scene || SEARCH_TABS[0].key;
     const state = (catalog.getState && catalog.getState()) || {};
     const key = scene + '|' + (state.updatedAt || 0);
     if (this._suggestCache && this._suggestCache.key === key) return this._suggestCache;
-    const hot = HOT_SEARCHES[scene] || HOT_SEARCHES.groupbuy;
+    const hot = HOT_SEARCHES[scene] || HOT_SEARCHES.all;
     const words = [];
     const phrases = [];
     const seenW = new Set();
@@ -410,7 +438,11 @@ Page({
     };
     hot.forEach(h => pushW(h));
     let list = [];
-    try { list = catalog.byScene(scene) || []; } catch (e) { list = []; }
+    try {
+      list = scene === 'all'
+        ? ((catalog.getState().products || []).filter(p => p && p.scene !== 'ec'))
+        : (catalog.byScene(scene) || []);
+    } catch (e) { list = []; }
     (list || []).slice(0, 800).forEach((p) => {
       if (!p) return;
       pushW(p.brand); pushW(p.storeName); pushW(p.hotelName); pushW(p.category);
@@ -553,7 +585,8 @@ Page({
       tabIndex: idx,
       scene: tab.key,
       tabLabel: tab.label,
-      idleTitle: TAB_IDLE_TITLE[tab.key] || TAB_IDLE_TITLE.groupbuy,
+      idleTitle: TAB_IDLE_TITLE[tab.key] || TAB_IDLE_TITLE.all,
+      liveHint: false,
       idleList: [],
       idleTotal: 0
     }, () => {
@@ -565,14 +598,15 @@ Page({
   /** 未搜索时的默认内容：当前分类的精选商品列表 */
   buildIdle() {
     if (this._idleAll) return;
-    const scene = this.data.scene || 'groupbuy';
+    const scene = this.data.scene || SEARCH_TABS[0].key;
     const updatedAt = catalog.getState().updatedAt;
     const cacheKey = scene + '|' + updatedAt;
     let ranked;
     if (idleCache && idleCache.key === cacheKey) {
       ranked = idleCache.ranked;
     } else {
-      let all = catalog.searchProducts('', scene);
+      let all = catalog.searchProducts('', scene === 'all' ? '' : scene);
+      if (scene === 'all') all = all.filter(p => p.scene !== 'ec');
       if (scene === 'groupbuy') all = all.filter(p => p.platform === '美团');
       const seed = this._idleSeed || (this._idleSeed = Math.floor(Math.random() * 997) + 1);
       const base = catalog.dedupeOffersExact(all);
@@ -599,12 +633,14 @@ Page({
   },
   /** 本地同场景兜底候选（排除原关键词命中品牌，优先同品类），只取当前分类场景真实数据 */
   _buildLocalNearby(kw, scene, platformOpt) {
-    const localHits = catalog.searchProducts(kw, scene);
+    const localScene = scene === 'all' ? '' : scene;
+    const dropEc = (list) => (scene === 'all' ? list.filter(p => p.scene !== 'ec') : list);
+    const localHits = dropEc(catalog.searchProducts(kw, localScene));
     const localIds = {};
     localHits.forEach(p => { localIds[p.id] = 1; });
     const categoryOf = p => catalog.merchantCategory ? catalog.merchantCategory(p, scene) : (p.category || '');
     const matchedCategories = Array.from(new Set(localHits.map(categoryOf).filter(Boolean)));
-    let candidates = catalog.searchProducts('', scene).filter(p => !localIds[p.id]);
+    let candidates = dropEc(catalog.searchProducts('', localScene)).filter(p => !localIds[p.id]);
     const plat = platformOpt !== undefined ? platformOpt : this.data.platform;
     if (plat && plat !== '全部') candidates = candidates.filter(p => p.platform === plat);
     candidates = filterOutKeywordBrands(candidates, kw);
@@ -703,7 +739,8 @@ Page({
     let nearbyList = [];
     let nearbyTitle = '';
     let nearbySub = '';
-    if (!views.length) {
+    // 门店类关键词在检索中/实时补齐中先不塞“附近推荐”，避免“十足便利店”还没返回就被无关推荐占位
+    if (!views.length && !this.data.searching && !this.data.liveHint) {
       const nb = this._buildLocalNearby(this.data.kw, this.data.scene);
       nearbyList = nb.list;
       nearbyTitle = nb.title;
@@ -732,13 +769,17 @@ Page({
   /** 服务端标记实时检索仍在后台进行时，稍后静默刷新一次，把新检索到的商品补上 */
   scheduleLiveRefresh(token) {
     this._clearLiveRefresh();
-    if ((this._liveRefreshCount || 0) >= 4) return;
+    if ((this._liveRefreshCount || 0) >= 5) {
+      // 重试耗尽：关闭“正在补充”提示并恢复本地兜底推荐
+      if (token === this._searchToken) this.setData({ liveHint: false }, () => { if (token === this._searchToken) this.applyFilters(); });
+      return;
+    }
     this._liveRefreshCount = (this._liveRefreshCount || 0) + 1;
     this._liveTimer = setTimeout(() => {
       this._liveTimer = null;
       if (token !== this._searchToken) return;
       this.fetchServer(1, true, { silent: true });
-    }, 1400);
+    }, 1200);
   },
   /** 后端全品类搜索：支持跨场景跨平台分页，默认按匹配度 + 佣金排序 */
   async fetchServer(page, reset, opts) {
@@ -757,9 +798,11 @@ Page({
       const loc = location.cached() || location.current();
       const range = PRICE_RANGE[this.data.priceBand] || [];
       const platform = this.data.platform && this.data.platform !== '全部' ? this.data.platform : '';
+      const sceneParam = this.data.scene || SEARCH_TABS[0].key;
       const res = await API.searchAll({
         q: kw, page, pageSize: quick ? 8 : PAGE_SIZE, sort: 'relevance', platform,
-        scene: this.data.scene || 'groupbuy',
+        // 全部：不传 scene → 服务端跨场景检索；团购/外卖/电商才限定场景
+        scene: sceneParam === 'all' ? '' : sceneParam,
         city: (loc && (loc.city || loc.cityName)) || '',
         priceMin: range.length ? range[0] : '',
         priceMax: range.length ? range[1] : '',
@@ -801,7 +844,8 @@ Page({
           this._fallbackMeta = this._fallbackMetaOf(res, candidates, fbObj);
           this._fuzzy = false;
           if (this._collectPlatforms) {
-            const localNames = catalog.platformsFromProducts(catalog.searchProducts(kw, this.data.scene || 'groupbuy'));
+            const localScene = this.data.scene === 'all' ? '' : (this.data.scene || 'groupbuy');
+            const localNames = catalog.platformsFromProducts(catalog.searchProducts(kw, localScene));
             const netNames = catalog.platformsFromProducts(items);
             const names = Array.from(new Set(netNames.concat(localNames)));
             this._platformOptions = ['全部'].concat(names);
@@ -818,7 +862,8 @@ Page({
         this._fallbackRaw = [];
         this._fallbackMeta = null;
         // 服务端暂未命中但本地已有相近结果时保留本地展示，避免已出现的商品被清空
-        const useLocal = !items.length && Array.isArray(this._localAll) && this._localAll.length > 0;
+        // 门店名搜索：服务端清掉噪音后返回空是在等实时检索，不用本地兜底把噪音又塞回来
+        const useLocal = !items.length && !isStoreLikeKeyword(kw) && Array.isArray(this._localAll) && this._localAll.length > 0;
         this._items = useLocal ? this._localAll.slice() : items;
         this._total = useLocal ? this._items.length : (Number(res && res.total) || items.length);
         this._page = 1;
@@ -826,7 +871,8 @@ Page({
         this._serverMode = !useLocal;
         this._fuzzy = !useLocal && !!(res && res.fuzzy);
         if (this._collectPlatforms) {
-          const localNames = catalog.platformsFromProducts(catalog.searchProducts(kw, this.data.scene || 'groupbuy'));
+          const localScene = this.data.scene === 'all' ? '' : (this.data.scene || 'groupbuy');
+          const localNames = catalog.platformsFromProducts(catalog.searchProducts(kw, localScene));
           const netNames = catalog.platformsFromProducts(items);
           const names = Array.from(new Set(netNames.concat(localNames)));
           this._platformOptions = ['全部'].concat(names);
@@ -835,8 +881,16 @@ Page({
             platformIndex: Math.max(0, this._platformOptions.indexOf(this.data.platform || '全部'))
           });
         }
-        this.applyFilters();
-        if (res && res.livePending) this.scheduleLiveRefresh(token);
+        const pendingHint = !!(res && res.livePending);
+        if (pendingHint) {
+          // 先标 liveHint 再渲染，空结果时不会立刻塞入“附近推荐”
+          if (!silent || !this.data.liveHint) this.setData({ liveHint: true });
+          this.applyFilters();
+          this.scheduleLiveRefresh(token);
+        } else {
+          if (this.data.liveHint) this.setData({ liveHint: false });
+          this.applyFilters();
+        }
       } else if (items.length && !this._fallbackMode) {
         const before = (this._views || []).length;
         this._items = (this._items || []).concat(items);
@@ -866,9 +920,14 @@ Page({
       if (reset) {
         if (quick) quickFailed = true;
         // 网络异常兜底：使用已缓存目录做当前分类的本地搜索（不含淘宝）
-        const scene = this.data.scene || 'groupbuy';
-        const localRaw = catalog.searchProducts(kw, scene);
-        const local = localRaw.slice();
+        const scene = this.data.scene || SEARCH_TABS[0].key;
+        const localRaw = catalog.searchProducts(kw, scene === 'all' ? '' : scene);
+        let local = localRaw.slice();
+        if (scene === 'all') local = local.filter(p => p.scene !== 'ec');
+        if (isStoreLikeKeyword(kw)) {
+          const hits = local.filter(p => storeNameHit(p, kw));
+          local = hits;
+        }
         this._items = local;
         this._total = local.length;
         this._page = 1;
@@ -915,10 +974,17 @@ Page({
     // 每次搜索换一个推荐起点，底部“猜你喜欢”不重复
     let recoSeed = Math.floor(Math.random() * 997) + 1;
     if (recoSeed === this.data.recoSeed) recoSeed = (recoSeed % 997) + 1;
-    // 先用本地已缓存目录立即出第一屏结果（毫秒级），服务端全量结果返回后再无缝替换；只搜当前分类
-    const scene = this.data.scene || 'groupbuy';
-    const localRaw = catalog.searchProducts(kw, scene);
-    const local = localRaw.slice();
+    // 先用本地已缓存目录立即出第一屏结果（毫秒级），服务端全量结果返回后再无缝替换
+    const scene = this.data.scene || SEARCH_TABS[0].key;
+    const storeLike = isStoreLikeKeyword(kw);
+    const localRaw = catalog.searchProducts(kw, scene === 'all' ? '' : scene);
+    let local = localRaw.slice();
+    if (scene === 'all') local = local.filter(p => p.scene !== 'ec');
+    // 门店名搜索：本地有店名命中才先展示；没有命中时不把标题沾边噪音当首屏，等实时检索门店
+    if (storeLike) {
+      local = local.filter(p => storeNameHit(p, kw));
+      if (!local.length) this._localAll = [];
+    }
     const localViews = local.slice(0, PAGE_SIZE).map(cardView);
     this._items = local.slice();
     this._views = localViews;
@@ -928,7 +994,7 @@ Page({
     this._hasMore = local.length > PAGE_SIZE;
     this._localAll = local;
     // 无搜索命中时先用本地同场景、同品类候选兜底（排除关键词命中品牌），服务端返回 recommendationFallback 后会替换
-    const localNb = local.length ? null : this._buildLocalNearby(kw, scene, '全部');
+    const localNb = local.length ? null : (storeLike ? null : this._buildLocalNearby(kw, scene, '全部'));
     this._collectPlatforms = true;
     this._fallbackMode = false;
     this._fallbackRaw = [];
@@ -942,6 +1008,7 @@ Page({
       kw,
       searched: true,
       searching: true,
+      liveHint: false,
       results: localViews,
       resultTotal: local.length,
       hasMore: local.length > PAGE_SIZE,
@@ -970,8 +1037,8 @@ Page({
       nearbySub: localNb ? localNb.sub : ''
     }, () => {
       if (act && act.id) directJump.prefetchActivity(act.id).catch(() => null);
-      // 先快速拉取少量本地库结果展示，再自动发起完整搜索（含同城实时门店）
-      this.fetchServer(1, true, { quick: true });
+      // 普通关键词先快速展示本地结果；门店名类关键词直接走完整检索（含实时门店），避免先闪一堆无关噪音
+      this.fetchServer(1, true, { quick: !storeLike });
     });
   },
   onPlatformPick(e) {

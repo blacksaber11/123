@@ -21,7 +21,7 @@ const COLLECTIONS = [
   'tier_plans', 'tier_plan_versions', 'tier_payment_info', 'tier_applications', 'region_agents',
   'employees', 'employee_reports', 'employee_change_requests', 'uploads',
   'role_fee_orders', 'user_role_history', 'region_agent_events', 'employee_change_logs',
-  'profit_sharing_receivers', 'location_places'
+  'profit_sharing_receivers', 'location_places', 'stores'
 ];
 
 /**

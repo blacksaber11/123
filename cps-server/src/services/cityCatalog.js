@@ -8,6 +8,7 @@
 const crypto = require('node:crypto');
 const CITIES = require('../data/meituanCities.json');
 const channelSync = require('../integrations/channelSync');
+const storeIndex = require('./storeIndex');
 
 const SYNC_TTL_MS = 24 * 60 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 60 * 1000;
@@ -87,7 +88,12 @@ const MEITUAN_BRAND_KEYWORDS = uniqKeywords([
   '丰茂烤串', '九毛九', '百果园', '鲜丰水果', '钱大妈', '盒马', '永辉', '大润发', '沃尔玛', '华润万家', '罗森',
   '全家', '7-11', '美宜佳', '便利蜂', '屈臣氏', '名创优品', '孩子王', '万达影城', '横店影城', '大地影院', '中影',
   '金逸影城', '星聚会', '纯K', '唱吧麦颂', '海马体', '天真蓝', '丝域养发', '永琪', '文峰',
-  '克丽缇娜', '樊文花', '完美日记'
+  '克丽缇娜', '樊文花', '完美日记',
+  // 便利店 / 零食 / 商超区域及全国连锁（补齐十足、好想来等原先未覆盖的品牌）
+  '十足便利店', '之上便利店', '每一天便利店', '唐久便利', '金虎便利', '快客便利', '好德便利', '可的便利',
+  '喜士多', '见福便利', '天福便利', '易捷便利', '昆仑好客', '红旗连锁', '联华超市', '胖东来',
+  '好想来', '零食很忙', '赵一鸣零食', '零食有鸣', '恰货铺子', '零食很能嗨', '老婆大人', '糖巢零食',
+  '来伊份', '三只松鼠', '百草味'
 ]);
 // 外卖品牌词只取高频连锁，控制单城请求量
 const MEITUAN_WAIMAI_BRAND_KEYWORDS = MEITUAN_BRAND_KEYWORDS.slice(0, 40);
@@ -327,9 +333,15 @@ async function syncCityCatalog(ctx, city, opts = {}) {
   const unavailableIds = new Set();
   // 全量同步单城商品量可达数万条：积压到一定量就分批落库，避免整城商品长期占用内存
   let flushChain = Promise.resolve();
+  // 门店索引样本：同步完成后沉淀成城市门店索引（限量，避免门店写入拖慢同步）
+  const storeSample = new Map();
   const flushPending = () => {
     if (pendingMap.size === 0) return flushChain;
     const batch = Array.from(pendingMap.values());
+    for (const w of batch) {
+      if (storeSample.size >= 3000) break;
+      if (w && w.common && (w.common.storeName || w.common.shopName || w.common.hotelName)) storeSample.set(w.id, w);
+    }
     pendingMap.clear();
     flushChain = flushChain.then(async () => {
       try {
@@ -401,6 +413,12 @@ async function syncCityCatalog(ctx, city, opts = {}) {
   await Promise.all(Array.from({ length: Math.min(FEED_CONCURRENCY, feeds.length) }, worker));
   await flushPending();
   await flushChain;
+  // 同步即沉淀门店索引：首页/切换城市/搜索之外，城市目录同步也会把本地门店写入 stores
+  if (storeSample.size) {
+    try {
+      await storeIndex.upsertFromProducts(ctx, city.name, Array.from(storeSample.values()).map(w => ({ ...(w.common || {}), id: w.id })), usingFastFeeds ? 'city_fast_sync' : 'city_sync');
+    } catch (e) { /* 门店索引失败不影响目录同步 */ }
+  }
   // 下架上游已标记不可售的商品（仅下架本地已存在且在售的同城商品，不动手动/已下架商品）
   let offlineInvalid = 0;
   if (unavailableIds.size && opts.offlineInvalid !== false) {
@@ -587,7 +605,8 @@ function ensureInstantMarket(ctx, cityInput) {
 
 /* ---------- 美团实时同城搜索：按关键词/店名检索当前城市全部可售套餐 ---------- */
 const LIVE_SEARCH_TTL_MS = 20 * 60 * 1000;
-const LIVE_SEARCH_CONCURRENCY = 2;
+// 实时搜索按关键词发起 3 路并行（到店/外卖/闪购），提升并发避免单个慢请求堵住全部搜索
+const LIVE_SEARCH_CONCURRENCY = 6;
 const liveSearchCache = new Map();
 const liveSearchItems = new Map();
 const liveSearchInflight = new Map();
@@ -616,7 +635,7 @@ async function searchCityLive(ctx, cityInput, keyword, opts = {}) {
   const city = cityInput && typeof cityInput === 'object' ? cityInput : findCity(cityInput || '');
   if (!city) return { searched: false, reason: 'city_not_found' };
   if (ctx.config && ctx.config.liveChannelCalls === false) return { searched: false, reason: 'live_disabled' };
-  const scene = String(opts.scene || '');
+  const scene = String(opts.scene || '').trim();
   const sceneTag = ['groupbuy', 'waimai', 'instant', 'hotel', 'ticket'].includes(scene) ? scene : 'all';
   const cacheKey = `${city.name}|${sceneTag}|${kw}`;
   const now = Date.now();
@@ -646,25 +665,27 @@ async function searchCityLive(ctx, cityInput, keyword, opts = {}) {
         endpoint: opts.endpoint,
         timeoutMs: 9000
       };
+      // 门店名搜索不锁死单一业务线：十足便利店/好想来等连锁及大量单店在美团属于零售门店券/闪购/外卖，
+      // 首页只取各业务线第一页（3 路并行），先快速返回门店结果；不按当前 tab 丢掉跨场景门店匹配。
+      const storeSearchFeeds = [
+        { platform: 2, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE },
+        { platform: 1, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE },
+        { platform: 1, bizLine: 5, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE, allowedScenes: ['instant'] }
+      ];
       let feeds = [];
-      if (scene === 'waimai') {
-        feeds = [{ platform: 1, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
-      } else if (scene === 'instant') {
+      if (scene === 'hotel') {
         feeds = [
-          { platform: 2, searchText: kw, sortField: 6, maxPages: 3, pageSize: SEARCH_PAGE_SIZE, allowedScenes: ['instant'] },
-          { platform: 1, bizLine: 5, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE, allowedScenes: ['instant'] }
+          { platform: 2, bizLine: 3, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE },
+          { platform: 2, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE }
         ];
-      } else if (scene === 'hotel') {
-        feeds = [{ platform: 2, bizLine: 3, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
       } else if (scene === 'ticket') {
-        feeds = [{ platform: 2, bizLine: 4, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
-      } else if (scene === 'groupbuy') {
-        feeds = [{ platform: 2, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE }];
-      } else {
         feeds = [
-          { platform: 2, searchText: kw, sortField: 6, maxPages: 4, pageSize: SEARCH_PAGE_SIZE },
-          { platform: 1, searchText: kw, sortField: 6, maxPages: 2, pageSize: SEARCH_PAGE_SIZE }
+          { platform: 2, bizLine: 4, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE },
+          { platform: 2, searchText: kw, sortField: 6, maxPages: 1, pageSize: SEARCH_PAGE_SIZE }
         ];
+      } else {
+        // groupbuy / waimai / instant / 全部门店共用三路，保证任何分类下都能搜到门店
+        feeds = storeSearchFeeds;
       }
       const queue = feeds.slice();
       const pending = new Map();
@@ -706,10 +727,14 @@ async function searchCityLive(ctx, cityInput, keyword, opts = {}) {
       if (ok > 0) {
         if (liveSearchCache.size > 300) { liveSearchCache.clear(); liveSearchItems.clear(); }
         const at = Date.now();
-        liveSearchCache.set(cacheKey, { at, ok: true, count: upserted });
         const items = Array.from(pending.values()).map(w => ({
           id: w.id, ...w.common, status: 'active', emoji: '🛍️', createdAt: (w.common && w.common.createdAt) || at
         }));
+        // 搜索即入库：把实时检索返回的门店沉淀到门店索引，后续搜索可直接命中本地门店
+        if (items.length) {
+          try { await storeIndex.upsertFromProducts(ctx, city.name, items, 'live_search'); } catch (e) { /* 门店索引失败不影响搜索 */ }
+        }
+        liveSearchCache.set(cacheKey, { at, ok: true, count: upserted });
         if (liveSearchItems.size > 50) liveSearchItems.clear();
         liveSearchItems.set(cacheKey, { at, items });
         return { searched: true, ok: true, city: city.name, keyword: kw, count: pending.size, upserted, fetched, errors: errors.slice(0, 3), items };

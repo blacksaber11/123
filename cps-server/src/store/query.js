@@ -225,7 +225,11 @@ const COLUMN_MAP = {
   nonces: { expiresAt: { col: 'g_expiresAt', num: true }, createdAt: { col: 'g_createdAt', num: true } },
   webhook_events: { expiresAt: { col: 'g_expiresAt', num: true }, createdAt: { col: 'g_createdAt', num: true } },
   webhook_pending: { expiresAt: { col: 'g_expiresAt', num: true }, createdAt: { col: 'g_createdAt', num: true }, channelKey: { col: 'g_channelKey' }, upstreamOrderId: { col: 'g_upstreamOrderId' } },
-  review_grants: { expiresAt: { col: 'g_expiresAt', num: true }, createdAt: { col: 'g_createdAt', num: true } }
+  review_grants: { expiresAt: { col: 'g_expiresAt', num: true }, createdAt: { col: 'g_createdAt', num: true } },
+  stores: {
+    city: { col: 'g_city' }, status: { col: 'g_status' }, channelKey: { col: 'g_channelKey' }, scene: { col: 'g_scene' },
+    updatedAt: { col: 'g_updatedAt', num: true }, createdAt: { col: 'g_createdAt', num: true }
+  }
 };
 
 function tableKey(table) { return String(table).replace(/`/g, ''); }

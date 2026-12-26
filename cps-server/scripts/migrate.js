@@ -42,7 +42,8 @@ const FIELD_SPECS = {
   nonces: [['expiresAt', 'n'], ['createdAt', 'n']],
   webhook_events: [['expiresAt', 'n'], ['createdAt', 'n']],
   review_grants: [['expiresAt', 'n'], ['createdAt', 'n']],
-  webhook_pending: [['expiresAt', 'n'], ['createdAt', 'n'], ['channelKey', 's'], ['upstreamOrderId', 's']]
+  webhook_pending: [['expiresAt', 'n'], ['createdAt', 'n'], ['channelKey', 's'], ['upstreamOrderId', 's']],
+  stores: [['status', 's'], ['city', 's'], ['channelKey', 's'], ['scene', 's'], ['updatedAt', 'n'], ['createdAt', 'n']]
 };
 
 const INDEX_SPECS = {
@@ -108,7 +109,11 @@ const INDEX_SPECS = {
   nonces: [['idx_nonces_expires', '(g_expiresAt)']],
   webhook_events: [['idx_wh_events_expires', '(g_expiresAt)']],
   review_grants: [['idx_review_grants_expires', '(g_expiresAt)']],
-  webhook_pending: [['idx_wp_expires', '(g_expiresAt)'], ['idx_wp_order', '(g_channelKey, g_upstreamOrderId)']]
+  webhook_pending: [['idx_wp_expires', '(g_expiresAt)'], ['idx_wp_order', '(g_channelKey, g_upstreamOrderId)']],
+  stores: [
+    ['idx_stores_city_status_updated', '(g_city(32), g_status(16), g_updatedAt)'],
+    ['idx_stores_status_updated', '(g_status(16), g_updatedAt)']
+  ]
 };
 
 async function applyQueryOptimizations(conn, database) {
@@ -127,6 +132,9 @@ async function applyQueryOptimizations(conn, database) {
       city: 'VARCHAR(64)', catalogScope: 'VARCHAR(32)', nearbyGrid: 'VARCHAR(64)',
       ecSource: 'VARCHAR(32)', goodsSource: 'VARCHAR(32)',
       platformItemId: 'VARCHAR(128)', itemId: 'VARCHAR(128)', skuId: 'VARCHAR(128)'
+    },
+    stores: {
+      city: 'VARCHAR(64)', status: 'VARCHAR(32)', channelKey: 'VARCHAR(32)', scene: 'VARCHAR(32)'
     }
   };
   for (const [table, fields] of Object.entries(FIELD_SPECS)) {

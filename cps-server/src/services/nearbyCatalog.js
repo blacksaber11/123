@@ -11,6 +11,7 @@ const AREAS = require('../data/meituanAreas.json');
 const CITIES = require('../data/meituanCities.json');
 const cityCatalog = require('./cityCatalog');
 const channelSync = require('../integrations/channelSync');
+const storeIndex = require('./storeIndex');
 
 const NEARBY_TTL_MS = 6 * 60 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 60 * 1000;
@@ -270,9 +271,15 @@ async function syncNearbyCatalog(ctx, { city, lat, lng, radiusKm, businessAreaId
   const errors = [];
   const now = Date.now();
   let flushChain = Promise.resolve();
+  // 附近网格同步即沉淀门店索引：用户到过/定位过的片区，单店与本地小店都会进入 stores
+  const storeSample = new Map();
   const flushPending = () => {
     if (pendingMap.size === 0) return flushChain;
     const batch = Array.from(pendingMap.values());
+    for (const w of batch) {
+      if (storeSample.size >= 1500) break;
+      if (w && w.common && (w.common.storeName || w.common.shopName || w.common.hotelName)) storeSample.set(w.id, w);
+    }
     pendingMap.clear();
     flushChain = flushChain.then(async () => {
       try {
@@ -331,6 +338,11 @@ async function syncNearbyCatalog(ctx, { city, lat, lng, radiusKm, businessAreaId
   await Promise.all(workers);
   await flushPending();
   await flushChain;
+  if (storeSample.size) {
+    try {
+      await storeIndex.upsertFromProducts(ctx, city.name, Array.from(storeSample.values()).map(w => ({ ...(w.common || {}), id: w.id })), 'nearby_sync');
+    } catch (e) { /* 门店索引失败不影响附近同步 */ }
+  }
   let count = 0;
   try {
     const q = await ctx.store.query('products', {

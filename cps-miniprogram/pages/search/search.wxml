@@ -37,10 +37,11 @@
         <view class="hist-tag" wx:for="{{history}}" wx:key="*this" data-kw="{{item}}" bindtap="tapHistory">{{item}}</view>
       </view>
     </view>
-    <view class="loading" wx:if="{{loading || (searched && searching && !results.length)}}">正在加载商品…</view>
+    <view class="loading" wx:if="{{loading || (searched && searching && !results.length)}}">{{searched ? '正在检索附近门店，请稍候…' : '正在加载商品…'}}</view>
     <block wx:elif="{{searched}}">
-      <view class="sec-head"><b>{{platform && platform !== '全部' ? platform + ' · ' : tabLabel + ' · '}}「{{kw}}」搜索结果</b><text>{{resultTotal}} 件</text></view>
-      <view class="small muted" wx:if="{{searching && results.length}}" style="padding:0 4rpx 12rpx">已先展示部分结果，正在继续加载更多商品…</view>
+      <view class="sec-head"><b>{{platform && platform !== '全部' ? platform + ' · ' : tabLabel + ' · '}}「{{kw}}」搜索结果</b><text>{{liveHint && !resultTotal ? '检索中…' : resultTotal + ' 件'}}</text></view>
+      <view class="small muted" wx:if="{{searching && results.length}}" style="padding:0 4rpx 12rpx">已先展示部分结果，正在继续检索门店/商品…</view>
+      <view class="small muted" wx:if="{{liveHint}}" style="padding:0 4rpx 12rpx">正在为你补充实时检索到的附近门店…</view>
       <view class="small muted" wx:if="{{fuzzyHint}}" style="padding:0 4rpx 12rpx">{{fuzzyHint}}</view>
       <!-- 拼多多式筛选栏：综合▾ / 销量 / 价格⇅ / 筛选（平台与价格区间在筛选面板内） -->
       <view class="pdd-wrap">
@@ -125,11 +126,11 @@
       </view>
       <view class="end-note" wx:elif="{{results.length && !hasMore}}">— 已展示全部匹配结果，继续下滑为你推荐相近商品 —</view>
       <!-- 搜索无结果不直接显示“没了”：先用同场景/同类相近商品填充，底部继续无尽推荐 -->
-      <view wx:if="{{!results.length && !searching}}" class="tip orange" style="margin-bottom:12rpx">
+      <view wx:if="{{!results.length && !searching && !liveHint}}" class="tip orange" style="margin-bottom:12rpx">
         <icon name="info" color="brand" size="{{26}}" />
         <text>没有完全匹配「{{kw}}」的结果，已为你用相近商品继续填充，下滑查看更多</text>
       </view>
-      <block wx:if="{{!results.length && !searching && nearbyList.length}}">
+      <block wx:if="{{!results.length && !searching && !liveHint && nearbyList.length}}">
         <view class="sec-head"><b>{{nearbyTitle || (tabLabel + ' · 同类/附近推荐')}}</b><text>{{nearbySub || '当前城市及附近可下单'}}</text></view>
         <view class="prod-card" wx:for="{{nearbyList}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
           <view class="prod-pic" style="background:{{item.bg}}">
@@ -145,7 +146,7 @@
         </view>
       </block>
       <!-- 匹配结果展示完后 / 完全没有命中时：持续补充最相近商品，无限下滑不结束 -->
-      <ec-reco wx:if="{{!searching && ((results.length && !hasMore) || !results.length)}}" id="reco" page-key="search" seed="{{recoSeed}}"
+      <ec-reco wx:if="{{!searching && !liveHint && ((results.length && !hasMore) || !results.length)}}" id="reco" page-key="search" seed="{{recoSeed}}"
         mode="scene" scene="{{scene}}" platform="{{platform !== '全部' ? platform : ''}}" category="全部" exclude-ids="{{recoExcludeIds}}" />
     </block>
     <block wx:else>
