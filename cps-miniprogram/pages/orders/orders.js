@@ -2,6 +2,7 @@ const API = require('../../utils/api');
 const share = require('../../utils/share');
 const pageCache = require('../../utils/pageCache');
 const nav = require('../../utils/nav');
+const tabbar = require('../../utils/tabbar');
 function ordersKey() { return 'orders:' + String((API.user && API.user.id) || 'guest'); }
 
 function pad(n) { return n < 10 ? '0' + n : String(n); }
@@ -83,7 +84,8 @@ Page({
     }
   },
   onShow() {
-    if (typeof this.getTabBar === 'function' && this.getTabBar()) this.getTabBar().setData({ active: 'orders' });
+    tabbar.setActive(this, 'orders');
+    if (this.data.detail) tabbar.setHidden(this, true);
     this.loadOrders();
   },
   onPullDownRefresh() {
@@ -129,11 +131,13 @@ Page({
       }));
       v.refundReason = o.refundReason || '';
       this.setData({ detail: v });
+      // 自定义 tabBar 原生层级高于页面弹层，打开订单详情时隐藏，避免遮挡底部关闭按钮
+      tabbar.setHidden(this, true);
     } catch (err) {
       wx.showToast({ title: friendlyErr(err, '订单详情加载失败，请稍后重试'), icon: 'none' });
     }
   },
-  closeDetail() { this.setData({ detail: null }); },
+  closeDetail() { this.setData({ detail: null }); tabbar.setHidden(this, false); },
   goHome() { nav.push('/pages/index/index'); },
   goMine() { nav.push('/pages/mine/mine'); },
   onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 订单返利随时查' }); },

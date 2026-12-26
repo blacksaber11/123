@@ -17,7 +17,8 @@
 }
 .sec-title { display: flex; align-items: center; gap: 14rpx; min-width: 0; }
 .sec-bar { width: 12rpx; height: 38rpx; border-radius: 999rpx; background: linear-gradient(180deg, #FF8A3D 0%, #E8430C 100%); box-shadow: 0 4rpx 12rpx rgba(232, 67, 12, .35); flex: none; }
-.sec-head b { font-size: 35rpx; font-weight: 800; color: #191D26; line-height: 1.35; letter-spacing: 1rpx; }
+.sec-head b { font-size: 35rpx; font-weight: 800; color: #191D26; line-height: 1.35; letter-spacing: 1rpx; word-break: break-word; }
+.sec-title { flex: 1; min-width: 0; }
 .sec-count {
   flex: none; font-size: 23rpx; font-weight: 650; color: #E8430C; line-height: 1.4;
   background: #FFF1E8; border: 1rpx solid #FFD3BA; border-radius: 999rpx; padding: 6rpx 18rpx;

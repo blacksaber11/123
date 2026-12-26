@@ -8,6 +8,7 @@ const TAB_ITEMS = [
 Component({
   data: {
     active: 'home',
+    hidden: false,
     items: TAB_ITEMS
   },
   lifetimes: {

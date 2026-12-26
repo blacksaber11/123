@@ -3,7 +3,7 @@
 .sp-cover { width: 140rpx; height: 140rpx; border-radius: 22rpx; overflow: hidden; background: #FFF3EA; flex: none; display: flex; align-items: center; justify-content: center; font-size: 60rpx; }
 .sp-cover-img { width: 100%; height: 100%; display: block; }
 .sp-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.sp-name { font-size: 34rpx; font-weight: 800; color: #191D26; line-height: 1.35; }
+.sp-name { font-size: 34rpx; font-weight: 800; color: #191D26; line-height: 1.35; word-break: break-word; }
 .sp-meta { font-size: 23rpx; color: #E8430C; margin-top: 8rpx; line-height: 1.4; }
 .sp-sub { font-size: 22rpx; color: #7D8590; margin-top: 6rpx; line-height: 1.45; }
 .sp-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 12rpx; margin-top: 10rpx; }
@@ -17,7 +17,8 @@
 .sp-pkg-spec { font-size: 21rpx; color: #8B93A1; margin-top: 6rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sp-pkg-tags { display: flex; flex-wrap: wrap; gap: 8rpx; margin-top: 8rpx; }
 .sp-beam-line { display: flex; align-items: center; gap: 10rpx; margin-top: 8rpx; flex-wrap: wrap; }
-.sp-bottom { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; margin-top: auto; padding-top: 12rpx; }
+.sp-bottom { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12rpx; margin-top: auto; padding-top: 12rpx; }
+.sp-bottom .btn { flex: none; }
 .sp-price-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8rpx; }
 .sp-price { font-size: 34rpx; font-weight: 800; color: #E8430C; line-height: 1.2; }
 .sp-orig { font-size: 21rpx; color: #A5ADB8; text-decoration: line-through; }

@@ -19,7 +19,9 @@
 .hg-img { width: 100%; height: 100%; display: block; }
 .hg-emoji { font-size: 88rpx; line-height: 1; }
 /* 定位标签（区 · 街道）超长省略，避免挤占右侧入口 */
-.loc-city { max-width: 280rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hh-top .loc { flex: 1; min-width: 0; }
+.loc-city { max-width: 240rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-pill { white-space: nowrap; }
 .loc-arrow { display: inline-flex; align-items: center; margin-left: -2rpx; opacity: .9; flex: none; }
 .status-link { display: inline-flex; align-items: center; gap: 2rpx; margin-left: 6rpx; flex: none; }
 .hg-saved { position: absolute; right: 10rpx; bottom: 10rpx; font-size: 18rpx; line-height: 1.35; padding: 3rpx 11rpx; border-radius: 999rpx; background: rgba(255, 106, 31, .94); color: #fff; font-weight: 700; }
@@ -54,15 +56,24 @@
 .bw-emoji { font-size: 38rpx; line-height: 1; }
 .bw-name { margin-top: 10rpx; font-size: 24rpx; font-weight: 750; color: #191D26; line-height: 1.3; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bw-count { margin-top: 3rpx; font-size: 19rpx; color: #8B93A1; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.bw-deal { margin-top: 5rpx; font-size: 17rpx; font-weight: 700; color: #D9364A; background: #FFF0EC; padding: 2rpx 10rpx; border-radius: 8rpx; line-height: 1.35; white-space: nowrap; }
+.bw-deal { margin-top: 5rpx; max-width: 100%; font-size: 17rpx; font-weight: 700; color: #D9364A; background: #FFF0EC; padding: 2rpx 10rpx; border-radius: 8rpx; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bw-beans { margin-top: 5rpx; font-size: 17rpx; font-weight: 700; color: #C96A00; background: #FFF4E5; padding: 2rpx 10rpx; border-radius: 8rpx; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
 /* 首页顶部用户头像 */
 .hu-avatar { width: 42rpx; height: 42rpx; border-radius: 50%; border: 2rpx solid rgba(255,255,255,.7); }
 
 /* 获取微信头像昵称弹窗 */
-.profile-mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(15, 20, 30, .55); z-index: 999; display: flex; align-items: flex-end; }
-.profile-sheet { width: 100%; background: #fff; border-radius: 32rpx 32rpx 0 0; padding: 34rpx 32rpx calc(34rpx + env(safe-area-inset-bottom)); box-sizing: border-box; }
+.profile-mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 999; display: flex; align-items: flex-end; box-sizing: border-box; }
+.profile-mask-bg { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: rgba(15, 20, 30, .55); }
+.profile-sheet {
+  position: relative; z-index: 1;
+  width: 100%; max-height: 86vh;
+  overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  background: #fff; border-radius: 32rpx 32rpx 0 0;
+  padding: 34rpx 32rpx 34rpx; box-sizing: border-box;
+  padding-bottom: calc(34rpx + constant(safe-area-inset-bottom));
+  padding-bottom: calc(34rpx + env(safe-area-inset-bottom));
+}
 .ps-title { font-size: 34rpx; font-weight: 800; color: #191D26; text-align: center; }
 .ps-sub { margin-top: 10rpx; font-size: 22rpx; color: #8B93A1; line-height: 1.5; text-align: center; }
 .ps-avatar-btn { margin: 26rpx auto 0; padding: 0; background: transparent; border: none; width: 140rpx; height: 140rpx; display: flex; align-items: center; justify-content: center; line-height: normal; }
@@ -70,7 +81,7 @@
 .ps-avatar { width: 140rpx; height: 140rpx; border-radius: 50%; display: block; }
 .ps-avatar-ph { background: #F4F6FA; color: #8B93A1; font-size: 20rpx; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16rpx; box-sizing: border-box; line-height: 1.4; }
 .ps-nick { margin-top: 24rpx; height: 88rpx; line-height: 88rpx; background: #F6F7FA; border-radius: 18rpx; padding: 0 24rpx; font-size: 28rpx; color: #191D26; text-align: center; }
-.ps-phone-btn { margin-top: 18rpx; width: 100%; height: 76rpx; line-height: 76rpx; border-radius: 18rpx; background: #FFF4EC; color: #D9480F; font-size: 24rpx; font-weight: 600; padding: 0; border: none; }
+.ps-phone-btn { margin-top: 18rpx; width: 100%; min-height: 76rpx; line-height: 1.45; border-radius: 18rpx; background: #FFF4EC; color: #D9480F; font-size: 24rpx; font-weight: 600; padding: 14rpx 20rpx; border: none; display: flex; align-items: center; justify-content: center; white-space: normal; text-align: center; }
 .ps-phone-btn::after { border: none; }
 .ps-phone-ok { margin-top: 18rpx; text-align: center; font-size: 23rpx; color: #12A06A; }
 .ps-actions { display: flex; gap: 16rpx; margin-top: 26rpx; }
@@ -90,6 +101,8 @@
 .rebate-entry .re-title { font-size: 27rpx; font-weight: 800; color: #191D26; line-height: 1.35; }
 .rebate-entry .re-sub { margin-top: 4rpx; font-size: 20rpx; color: #8B93A1; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rebate-entry .re-btn { flex: none; font-size: 22rpx; font-weight: 700; color: #fff; background: #E8430C; border-radius: 999rpx; padding: 10rpx 20rpx; line-height: 1.3; }
-.hero-right { display: flex; align-items: center; gap: 16rpx; }
+.hero-right { flex: none; display: flex; align-items: center; gap: 16rpx; }
+.hero-user { min-width: 0; }
+.hero-user > text { max-width: 170rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hero-msg { position: relative; width: 52rpx; height: 52rpx; border-radius: 50%; background: rgba(255,255,255,.18); border: 1rpx solid rgba(255,255,255,.28); display: flex; align-items: center; justify-content: center; }
 .hero-msg .msg-badge { position: absolute; top: -10rpx; right: -12rpx; min-width: 28rpx; height: 28rpx; padding: 0 8rpx; border-radius: 999rpx; background: #E6492D; color: #fff; font-size: 18rpx; font-weight: 700; line-height: 28rpx; text-align: center; box-shadow: 0 0 0 3rpx rgba(255,255,255,.9); box-sizing: border-box; }

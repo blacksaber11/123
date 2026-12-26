@@ -4,6 +4,7 @@ const share = require('../../utils/share');
 
 const pageCache = require('../../utils/pageCache');
 const nav = require('../../utils/nav');
+const tabbar = require('../../utils/tabbar');
 const LEVEL_NAMES = { 1: 'Lv1 初级推客', 2: 'Lv2 中级推客', 3: 'Lv3 高级推客' };
 function mineKey() { return 'mine:' + String((API.user && API.user.id) || 'guest'); }
 
@@ -59,7 +60,7 @@ Page({
     }
   },
   onShow() {
-    if (typeof this.getTabBar === 'function' && this.getTabBar()) this.getTabBar().setData({ active: 'mine' });
+    tabbar.setActive(this, 'mine');
     this.refresh();
   },
   async refresh() {

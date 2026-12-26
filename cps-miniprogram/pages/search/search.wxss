@@ -54,7 +54,7 @@
 .pdd-chip { font-size: 22rpx; color: #E8430C; background: #FFF1E8; padding: 6rpx 16rpx; border-radius: 999rpx; }
 .pdd-mask { position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: rgba(17, 24, 39, .35); z-index: 38; }
 .pdd-drawer-mask { position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: rgba(17, 24, 39, .45); z-index: 80; }
-.pdd-drawer { position: fixed; left: 0; right: 0; bottom: 0; max-height: 78vh; background: #fff; border-radius: 28rpx 28rpx 0 0; z-index: 81; display: flex; flex-direction: column; overflow: hidden; padding-bottom: env(safe-area-inset-bottom); }
+.pdd-drawer { position: fixed; left: 0; right: 0; bottom: 0; max-height: 78vh; background: #fff; border-radius: 28rpx 28rpx 0 0; z-index: 81; display: flex; flex-direction: column; overflow: hidden; padding-bottom: constant(safe-area-inset-bottom); padding-bottom: env(safe-area-inset-bottom); }
 .pdd-drawer-h { display: flex; align-items: center; justify-content: space-between; padding: 28rpx 32rpx 18rpx; }
 .pdd-drawer-title { font-size: 32rpx; font-weight: 800; color: #191D26; }
 .pdd-drawer-close { width: 52rpx; height: 52rpx; line-height: 48rpx; text-align: center; font-size: 40rpx; color: #8B93A1; }
@@ -70,7 +70,7 @@
 .pdd-btn.primary { background: linear-gradient(135deg, #FF9A2E, #FF4B0F); color: #fff; }
 
 /* ===== 拼多多式吸顶搜索框 + 即时联想 ===== */
-.search-sticky { position: sticky; top: 0; z-index: 70; background: #fff; padding: 16rpx 24rpx 12rpx; box-shadow: 0 4rpx 14rpx rgba(17, 24, 39, .05); }
+.search-sticky { position: sticky; top: 0; z-index: 70; background: #fff; margin: -22rpx -26rpx 12rpx; padding: 16rpx 26rpx 12rpx; box-shadow: 0 4rpx 14rpx rgba(17, 24, 39, .05); }
 .sw-bar { display: flex; align-items: center; gap: 14rpx; }
 .sw-back { width: 52rpx; height: 64rpx; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .sw-box { flex: 1; display: flex; align-items: center; height: 72rpx; background: #F5F6F8; border-radius: 999rpx; padding: 0 12rpx 0 22rpx; box-sizing: border-box; min-width: 0; }

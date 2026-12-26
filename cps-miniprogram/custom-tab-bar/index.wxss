@@ -4,11 +4,15 @@
   right: 0;
   bottom: 0;
   height: auto;
+  min-height: 112rpx;
+  min-height: calc(112rpx + constant(safe-area-inset-bottom));
   min-height: calc(112rpx + env(safe-area-inset-bottom));
   display: flex;
   align-items: stretch;
   background: #fff;
   border-top: 1rpx solid #EEF1F5;
+  padding-bottom: 0;
+  padding-bottom: constant(safe-area-inset-bottom);
   padding-bottom: env(safe-area-inset-bottom);
   z-index: 40;
 }

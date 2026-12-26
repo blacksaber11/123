@@ -3,7 +3,7 @@
 .ntf-dot { position: absolute; left: 12rpx; top: 36rpx; width: 14rpx; height: 14rpx; border-radius: 50%; background: #E6492D; }
 .ntf-ic { width: 64rpx; height: 64rpx; border-radius: 20rpx; background: #FFF3EA; display: flex; align-items: center; justify-content: center; flex: none; }
 .ntf-main { flex: 1; min-width: 0; }
-.ntf-top { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; }
-.ntf-title { font-size: 28rpx; color: #1F2937; }
-.ntf-time { font-size: 21rpx; color: #9AA3B2; flex: none; }
-.ntf-content { display: block; margin-top: 8rpx; font-size: 24rpx; color: #6B7280; line-height: 1.65; }
+.ntf-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12rpx; }
+.ntf-title { flex: 1; min-width: 0; font-size: 28rpx; color: #1F2937; line-height: 1.4; word-break: break-word; }
+.ntf-time { font-size: 21rpx; color: #9AA3B2; flex: none; margin-top: 2rpx; }
+.ntf-content { display: block; margin-top: 8rpx; font-size: 24rpx; color: #6B7280; line-height: 1.65; word-break: break-word; }

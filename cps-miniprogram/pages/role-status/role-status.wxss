@@ -4,8 +4,11 @@
 .st-name { display: block; font-size: 54rpx; font-weight: 800; margin: 6rpx 0; position: relative; z-index: 1; }
 .st-sub { font-size: 21rpx; color: rgba(255, 255, 255, .66); position: relative; z-index: 1; line-height: 1.6; }
 .app-card { background: #fff; border-radius: 30rpx; padding: 24rpx; margin-bottom: 19rpx; box-shadow: 0 6rpx 26rpx rgba(25, 32, 48, .045); }
-.app-top { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin-bottom: 12rpx; }
-.app-top b { font-size: 28rpx; font-weight: 700; }
+.app-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16rpx; margin-bottom: 12rpx; }
+.app-top > view { flex: 1; min-width: 0; }
+.app-top b { display: inline; font-size: 28rpx; font-weight: 700; line-height: 1.4; word-break: break-word; }
+.app-top > text { flex: none; }
+.app-note, .app-pay-tx { word-break: break-word; }
 .app-note { margin-top: 14rpx; padding: 16rpx 18rpx; border-radius: 18rpx; background: #FFF7EF; color: #9A6A35; font-size: 22rpx; line-height: 1.6; }
 .app-note.green { background: #E7F8F1; color: #0E8F62; }
 .app-pay { margin: 14rpx 0; padding: 18rpx; border-radius: 20rpx; background: #FAFBFD; border: 1rpx solid #EEF1F5; }

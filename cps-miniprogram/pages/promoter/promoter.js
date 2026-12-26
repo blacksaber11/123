@@ -3,6 +3,7 @@ const share = require('../../utils/share');
 const legalDocs = require('../../utils/legalDocs');
 const pageCache = require('../../utils/pageCache');
 const nav = require('../../utils/nav');
+const tabbar = require('../../utils/tabbar');
 function promoterKey() { return 'promoter:' + String((API.user && API.user.id) || 'guest'); }
 
 const LEVEL_NAMES = { 1: 'Lv1 初级推客', 2: 'Lv2 中级推客', 3: 'Lv3 高级推客' };
@@ -91,7 +92,8 @@ Page({
     }
   },
   onShow() {
-    if (typeof this.getTabBar === 'function' && this.getTabBar()) this.getTabBar().setData({ active: 'promoter' });
+    tabbar.setActive(this, 'promoter');
+    if (this.data.docSheet || this.data.teamSheet) tabbar.setHidden(this, true);
     const pending = nav.consumePendingQuery('/pages/promoter/promoter');
     if (pending && pending.open === '1') { this._autoOpen = true; this._autoOpened = false; }
     this.refresh().then(() => {
@@ -280,12 +282,17 @@ Page({
       this.setData({ acting: false });
     }
   },
+  /** 同步自定义 tabBar 显隐：任一弹层打开时隐藏，避免原生 tabBar 盖住弹层底部按钮 */
+  syncSheetTabBar() {
+    tabbar.setHidden(this, !!(this.data.docSheet || this.data.teamSheet));
+  },
   openAgreement(e) {
     const name = String((e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.name) || '推客协议');
     const paragraphs = legalDocs.DOCS[name] || legalDocs.DOCS['推客协议'] || [];
     this.setData({ docSheet: { name, paragraphs } });
+    this.syncSheetTabBar();
   },
-  closeDoc() { this.setData({ docSheet: null }); },
+  closeDoc() { this.setData({ docSheet: null }); this.syncSheetTabBar(); },
   // 复制专属邀请码
   copyInviteCode() {
     const code = String(this.data.inviteCode || '');
@@ -305,6 +312,7 @@ Page({
           joinedText: fmtTime(ct && ct.joinedAt)
         }
       });
+      this.syncSheetTabBar();
       return;
     }
     if (d.isLeader) {
@@ -316,14 +324,17 @@ Page({
         teamCount = ((lc && lc.teamMembers) || []).length;
       } catch (e) { /* 忽略 */ }
       this.setData({ teamSheet: { kind: 'leader', teamName, teamCount } });
+      this.syncSheetTabBar();
       return;
     }
     this.setData({ teamSheet: { kind: 'none' } });
+    this.syncSheetTabBar();
   },
-  closeTeam() { if (!this.data.acting) this.setData({ teamSheet: null }); },
+  closeTeam() { if (!this.data.acting) { this.setData({ teamSheet: null }); this.syncSheetTabBar(); } },
   goSubFromSheet(e) {
     const type = e.currentTarget.dataset.type;
     this.setData({ teamSheet: null });
+    this.syncSheetTabBar();
     if (type) navTo('/pages/sub/sub?type=' + encodeURIComponent(type));
   },
   async leaveTeam() {
@@ -332,6 +343,7 @@ Page({
     try {
       await API.leaveTeam();
       this.setData({ teamSheet: null });
+      this.syncSheetTabBar();
       wx.showToast({ title: '已退出团队', icon: 'success' });
       await this.refresh();
     } catch (e) {

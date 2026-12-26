@@ -4,6 +4,7 @@ const reco = require('../../utils/reco');
 const location = require('../../utils/location');
 const nav = require('../../utils/nav');
 const share = require('../../utils/share');
+const tabbar = require('../../utils/tabbar');
 
 function money(n) {
   const v = Number(n) || 0;
@@ -81,7 +82,8 @@ Page({
     profileAvatar: '',
     profilePhoneBound: false,
     profilePhoneMask: '',
-    profileSaving: false
+    profileSaving: false,
+    kbHeight: 0
   },
   onLoad(query) {
     share.init(this, query);
@@ -92,11 +94,19 @@ Page({
     this._feedCity = ipPending0 ? '' : ((location.current() || {}).city || '');
     if (!ipPending0) this.syncLocLabel();
     this.setData({ scenes: this.buildScenes() });
+    // 键盘高度监听：资料弹窗内的昵称输入框在键盘弹出时把弹层顶到键盘上方，避免按钮被遮挡
+    this._onKb = (res) => {
+      const h = Math.max(0, Number(res && res.height) || 0);
+      if (h !== this.data.kbHeight) this.setData({ kbHeight: h });
+    };
+    if (wx.onKeyboardHeightChange) wx.onKeyboardHeightChange(this._onKb);
     // 本地缓存秒开 / 首页兜底 / bootstrap / 增量同步完成时都会触发重绘，首屏不必等待全量目录下载
     this._offUpdate = catalog.onUpdate(() => { this.syncCatalogUser(); this.applyFeed(); });
   },
   onUnload() {
     if (this._offUpdate) { this._offUpdate(); this._offUpdate = null; }
+    if (this._onKb && wx.offKeyboardHeightChange) wx.offKeyboardHeightChange(this._onKb);
+    this._onKb = null;
   },
   /** 拿到登录结果或目录更新时立即同步顶部用户信息，不让用户栏等完整目录同步 */
   syncCatalogUser() {
@@ -123,7 +133,8 @@ Page({
     if (changed) this.setData(patch);
   },
   async onShow() {
-    if (typeof this.getTabBar === 'function' && this.getTabBar()) this.getTabBar().setData({ active: 'home' });
+    tabbar.setActive(this, 'home');
+    if (this.data.showProfile) tabbar.setHidden(this, true);
     const app = getApp();
     if (app && app.globalData) app.globalData.homeSeq = (app.globalData.homeSeq || 0) + 1;
     // 启动时正在按 IP 识别城市：首页先显示「定位中」，绝不先渲染南京或旧城市
@@ -290,6 +301,8 @@ Page({
       profilePhoneBound: !!user.phoneBound,
       profilePhoneMask: user.phone || ''
     });
+    // 自定义 tabBar 层级高于页面弹层，弹窗打开时先隐藏，避免盖住底部「保存并使用」按钮
+    tabbar.setHidden(this, true);
   },
   /** 资料弹窗内可选授权手机号：拿到微信 code 上报绑定，便于管理端与客服联系 */
   async onProfileGetPhone(e) {
@@ -364,10 +377,11 @@ Page({
       const u = (res && res.user) || Object.assign({}, API.user || {}, { nickname: nick, avatar });
       catalog.setUser(u);
       this.setData({
-        profileSaving: false, showProfile: false,
+        profileSaving: false, showProfile: false, kbHeight: 0,
         userNick: u.nickname || nick, userAvatar: u.avatar || avatar,
         profileNick: u.nickname || nick, profileAvatar: u.avatar || avatar
       });
+      tabbar.setHidden(this, false);
       this._avatarBase64 = '';
       wx.showToast({ title: '已保存', icon: 'success' });
     } catch (err) {
@@ -376,7 +390,8 @@ Page({
     }
   },
   skipProfile() {
-    this.setData({ showProfile: false });
+    this.setData({ showProfile: false, kbHeight: 0 });
+    tabbar.setHidden(this, false);
   },
   noop() {},
   onReachBottom() {

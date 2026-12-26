@@ -14,8 +14,8 @@
 .verdict.muted { background: #F5F6F8; }
 .vd-ic { width: 76rpx; height: 76rpx; border-radius: 50%; background: #fff; display: flex; align-items: center; justify-content: center; flex: none; }
 .vd-tx { flex: 1; min-width: 0; }
-.vd-title { font-size: 32rpx; font-weight: 800; color: #191D26; line-height: 1.35; }
-.vd-sum { margin-top: 6rpx; font-size: 25rpx; font-weight: 600; color: #5B6472; line-height: 1.45; }
+.vd-title { font-size: 32rpx; font-weight: 800; color: #191D26; line-height: 1.35; word-break: break-word; }
+.vd-sum { margin-top: 6rpx; font-size: 25rpx; font-weight: 600; color: #5B6472; line-height: 1.45; word-break: break-word; }
 .sec-head { display: flex; align-items: baseline; justify-content: space-between; margin: 20rpx 4rpx 12rpx; }
 .sec-head b { font-size: 29rpx; font-weight: 750; color: #191D26; }
 .sec-head text { font-size: 21rpx; color: #8B93A1; }

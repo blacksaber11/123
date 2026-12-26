@@ -138,15 +138,16 @@
   </view>
 
   <!-- 获取微信头像昵称：用官方 chooseAvatar / nickname 能力拉取并保存 -->
-  <view class="profile-mask" wx:if="{{showProfile}}" catchtouchmove="noop">
-    <view class="profile-sheet">
+  <view class="profile-mask" wx:if="{{showProfile}}" style="padding-bottom:{{kbHeight}}px">
+    <view class="profile-mask-bg" catchtouchmove="noop"></view>
+    <view class="profile-sheet" style="max-height:calc(100vh - {{kbHeight}}px - 24px)">
       <view class="ps-title">完善微信头像和昵称</view>
       <view class="ps-sub">选择微信头像并点击昵称输入框带出微信昵称，保存后用于首页、订单和推客中心展示</view>
       <button class="ps-avatar-btn" open-type="chooseAvatar" bindchooseavatar="onChooseAvatar">
         <image wx:if="{{profileAvatar}}" class="ps-avatar" src="{{profileAvatar}}" mode="aspectFill" />
         <view wx:else class="ps-avatar ps-avatar-ph">点击选择微信头像</view>
       </button>
-      <input class="ps-nick" type="nickname" placeholder="点击这里获取微信昵称" value="{{profileNick}}" bindinput="onProfileNickInput" bindblur="onProfileNickInput" maxlength="20" />
+      <input class="ps-nick" type="nickname" placeholder="点击这里获取微信昵称" value="{{profileNick}}" bindinput="onProfileNickInput" bindblur="onProfileNickInput" adjust-position="{{false}}" maxlength="20" />
       <button wx:if="{{!profilePhoneBound}}" class="ps-phone-btn" open-type="getPhoneNumber" bindgetphonenumber="onProfileGetPhone">授权微信手机号（选填，便于订单找回与客服联系）</button>
       <view wx:else class="ps-phone-ok">已授权手机号：{{profilePhoneMask}}</view>
       <view class="ps-actions">

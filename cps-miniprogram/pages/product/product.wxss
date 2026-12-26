@@ -3,7 +3,9 @@
 /* 图片按原比例完整展示：主图宽度撑满、高度自适应；多图轮播用方形容器等比适配，不裁剪上下左右 */
 .pd-hero { height: auto; min-height: 360rpx; align-items: flex-start; background: #fff; }
 .pd-hero.ec-hero { height: auto; min-height: 360rpx; background: #fff; border: 0; box-sizing: border-box; }
-.pd-ref-note { font-size: 21rpx; color: #9A7B52; line-height: 1.55; margin: 4rpx 0 8rpx; padding: 0 4rpx; }
+.pd-ref-note { font-size: 21rpx; color: #9A7B52; line-height: 1.55; margin: 4rpx 0 8rpx; padding: 0 4rpx; word-break: break-word; }
+.pd-title, .pd-spec { word-break: break-word; }
+.pd-price-row { flex-wrap: wrap; row-gap: 6rpx; }
 .mt-meta { display: flex; flex-direction: column; gap: 8rpx; margin: 0 0 14rpx; padding: 18rpx 22rpx; background: #fff; border-radius: 24rpx; font-size: 24rpx; color: #4E5663; line-height: 1.5; }
 
 /* 电商商品详情：多图轮播、促销标签、优惠券、评价与店铺 */
@@ -34,6 +36,7 @@
 .pd-share-btn-vivid { background: linear-gradient(135deg, #FF7A00 0%, #FF3B30 55%, #FF2E63 100%) !important; color: #fff !important; box-shadow: 0 12rpx 28rpx rgba(255, 59, 48, .38) !important; font-weight: 800 !important; letter-spacing: 1rpx; }
 .pd-coupons { display: flex; flex-direction: column; gap: 14rpx; width: 100%; box-sizing: border-box; }
 .pd-coupon { display: flex; align-items: center; gap: 18rpx; padding: 16rpx 18rpx; border-radius: 20rpx; background: linear-gradient(120deg, #FFF7F1, #FFF2E8); border: 1rpx dashed #FFC9A6; width: 100%; box-sizing: border-box; overflow: hidden; }
+.pd-cp-tx { word-break: break-word; }
 .pd-cp-amt { min-width: 130rpx; padding: 0 4rpx; flex: none; display: flex; align-items: baseline; justify-content: center; color: #E8430C; font-weight: 800; }
 .pd-cp-amt text { font-size: 22rpx; }
 .pd-cp-amt b { font-size: 40rpx; line-height: 1; }
