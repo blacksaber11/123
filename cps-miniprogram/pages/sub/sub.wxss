@@ -92,8 +92,9 @@
 .down-row { display: flex; justify-content: space-between; padding: 4rpx 0; font-size: 23rpx; color: #4B5563; }
 .flow-cats { white-space: nowrap; margin-bottom: 6rpx; }
 .flow-cats .badge { margin-right: 10rpx; display: inline-block; padding: 7rpx 20rpx; font-size: 22rpx; }
-.phone-auth-btn { width: 100%; margin: 0; background: transparent; border: 0; border-radius: 0; line-height: 1.4; text-align: left; font-weight: normal; box-sizing: border-box; }
-.phone-auth-btn::after { border: none; }
+/* 手机号授权：行样式与实名认证一致，透明按钮铺满整行触发微信手机号授权 */
+.phone-auth-hit { position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent; opacity: 0; z-index: 2; }
+.phone-auth-hit::after { border: none; }
 
 /* 提现前绑定微信分账接收账户 */
 .rc-card { margin-bottom: 19rpx; }

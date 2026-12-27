@@ -716,11 +716,12 @@
           <view class="tree-tx"><b>位置与授权</b><span>{{city}} · 点击管理授权</span></view>
           <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
         </view>
-        <button class="tree-row phone-auth-btn" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber" loading="{{phoneBinding}}">
+        <view class="tree-row">
           <view class="tree-ic" style="background:#FFF3EA"><icon name="phone" color="orange" size="{{32}}" /></view>
-          <view class="tree-tx"><b>手机号授权</b><span>{{phoneText ? phoneText : '未授权，点击进行微信手机号授权'}}</span></view>
+          <view class="tree-tx"><b>手机号授权</b><span>{{phoneBinding ? '正在授权…' : (phoneText ? phoneText : '未授权，点击进行微信手机号授权')}}</span></view>
           <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
-        </button>
+          <button class="phone-auth-hit" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber"></button>
+        </view>
         <view class="tree-row" bindtap="goRealname">
           <view class="tree-ic" style="background:#EAF2FF"><icon name="idcard" color="blue2" size="{{32}}" /></view>
           <view class="tree-tx"><b>实名认证</b><span>{{realNameVerified ? '已实名 · 可开通推客与提现' : '未实名 · 用于开通推客、提现收款与个税申报'}}</span></view>
