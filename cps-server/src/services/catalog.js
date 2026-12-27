@@ -40,7 +40,7 @@ const NATIONAL_SCENES = ['ec', 'express', 'software', 'ride', 'travel', 'movie']
 const NATIONAL_SCENE_SET = new Set(NATIONAL_SCENES);
 const LOCAL_SCENE_SET = new Set(LOCAL_SCENES);
 // 小程序本地缓存目录版本：商品视图结构/口径变化时递增，客户端会重新全量同步
-const SYNC_CATALOG_VERSION = 11;
+const SYNC_CATALOG_VERSION = 12;
 
 function backgroundTask(promise) {
   try { Promise.resolve(promise).catch(() => {}); } catch (e) { /* 后台同步异常不影响本次响应 */ }
@@ -64,24 +64,30 @@ async function warmCityCatalog(ctx, city, opts = {}) {
   if (opts.noSync) {
     return { count: Number(rec && rec.count) || 0, dataOk, syncing: cityCatalog.isCitySyncing(city.name) };
   }
-  // 用户选择城市后按需走轻量快同步：先落库榜单+高频品类，再后台补齐完整目录
-  const task = cityCatalog.ensureCitySynced(ctx, city.name, { fast: true });
-  if (!hasData) {
-    // 无同城数据时不再长等待：先返回周边/全国兜底（约 0.6 秒内），客户端按 citySyncing 自动增量补齐当地商品
-    const waitMs = opts.waitMs === undefined ? 600 : Math.max(0, Number(opts.waitMs) || 0);
-    if (waitMs > 0) {
-      // 等首批当地商品落库而不是等整城同步完成；快同步边拉边分批落库，通常 1~2 秒即可看到当地商品
-      const waitP = cityCatalog.waitForFirstCityProducts(ctx, city.name, waitMs);
-      await Promise.race([
-        task.then((r) => (r && r.syncing ? waitP : true)).catch(() => true),
-        waitP
-      ]);
+  // 请求触发的整城快同步仅用于完全无目录或供给明显不足的城市；
+  // 已有充足同城目录的城市不再在用户浏览时后台重跑 100+ feed 快同步，避免写库与目录查询争抢数据库导致首屏目录残缺/变慢，
+  // 这类城市的日常更新交给定时刷新任务（daily-refresh / hot_city_refresh）。
+  const cityCount = Number(rec && rec.count) || 0;
+  const needOnDemandSync = !hasData || cityCount < SYNC_ON_DEMAND_MIN_CITY_COUNT;
+  if (needOnDemandSync) {
+    const task = cityCatalog.ensureCitySynced(ctx, city.name, { fast: true });
+    if (!hasData) {
+      // 无同城数据时不再长等待：先返回周边/全国兜底（约 0.6 秒内），客户端按 citySyncing 自动增量补齐当地商品
+      const waitMs = opts.waitMs === undefined ? 600 : Math.max(0, Number(opts.waitMs) || 0);
+      if (waitMs > 0) {
+        // 等首批当地商品落库而不是等整城同步完成；快同步边拉边分批落库，通常 1~2 秒即可看到当地商品
+        const waitP = cityCatalog.waitForFirstCityProducts(ctx, city.name, waitMs);
+        await Promise.race([
+          task.then((r) => (r && r.syncing ? waitP : true)).catch(() => true),
+          waitP
+        ]);
+      }
     }
+    backgroundTask(task);
   }
-  backgroundTask(task);
   // 已有同城目录的城市：后台轻量补齐闪购超市供给（老目录可能只有闪购医药），12 小时一次
   if (hasData) backgroundTask(cityCatalog.ensureInstantMarket(ctx, city));
-  return { count: Number(rec && rec.count) || 0, dataOk, syncing: cityCatalog.isCitySyncing(city.name) };
+  return { count: cityCount, dataOk, syncing: cityCatalog.isCitySyncing(city.name) };
 }
 
 /**
@@ -1593,6 +1599,10 @@ const SYNC_BOOTSTRAP_TARGETS = { groupbuy: 60, waimai: 44, instant: 28, hotel: 3
 // 大体积目录快照独立小缓存：限制条目数，避免多城市/多渠道快照把进程内存撑爆
 // 容量控制：单 worker 最多缓存 20 个城市原始快照（约 2MB/城）、4 份全国快照、60 份游客响应；
 // 超过上限自动淘汰最久未用条目，避免高并发多城市访问把进程内存打满
+// 同城外场景目录触发快同步的最低供给：达到该数量视为目录已可用，不再在用户请求路径重跑整城快同步
+const SYNC_ON_DEMAND_MIN_CITY_COUNT = 400;
+// 增量同步自愈游标：记录每个用户在当前城市/网格已补发的旧商品位置，避免残缺缓存的客户端永远缺商品
+const healCursorMap = new Map();
 const syncRawCache = new TtlCache({ maxEntries: 20 });
 const syncNatCache = new TtlCache({ maxEntries: 4 });
 const syncGuestCache = new TtlCache({ maxEntries: 42 });
@@ -2095,9 +2105,29 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const natKey = `${sellableTag}|${policyFingerprint(policy)}|${bootstrap ? 'boot' : (light ? 1 : 0)}`;
   // 多级缓存：L1 进程内 TtlCache（下方） + L2 Redis 共享缓存（跨 worker / 跨请求复用同城目录快照）
   const l2Cache = getSharedCache(ctx && ctx.config && ctx.config.redisUrl);
-  const rawL2Key = `cps:sync:raw:v2:${rawKey}`;
+  const rawL2Key = `cps:sync:raw:v3:${SYNC_CATALOG_VERSION}:${rawKey}`;
   const rawL2TtlSec = bootstrap ? 120 : 180;
-  const natL2Key = `cps:sync:nat:v2:${natKey}`;
+  const natL2Key = `cps:sync:nat:v3:${SYNC_CATALOG_VERSION}:${natKey}`;
+  // 目录场景查询容错：数据库瞬时繁忙/锁冲突时重试一次并记录失败场景；
+  // 任一关键场景最终失败则整包视为残缺，不写缓存也不下发给客户端，避免客户端把“缺场景目录”当全量缓存下来。
+  const queryProductsSafe = async (spec, tag, failList) => {
+    const bucket = failList || nationalFailedQueries;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const r = await ctx.store.query('products', spec);
+        return (r && r.items) || [];
+      } catch (e) {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          continue;
+        }
+        bucket.push(String(tag || 'query'));
+        return [];
+      }
+    }
+    return [];
+  };
+  const nationalFailedQueries = [];
   const fetchNational = async () => {
     // 全国场景分开取、电商按可售渠道分别取（强制走 scene+channelKey 索引），避免单渠道海量商品挤占其他场景或触发 filesort
     const ecChannels = (sellable && sellable.length ? sellable : ['taobao', 'jutuike', 'jd']).filter(k => k !== 'meituan');
@@ -2105,20 +2135,23 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     for (const sc of NATIONAL_SCENES) {
       if (sc === 'ec') {
         for (const ck of ecChannels) {
-          tasks.push(ctx.store.query('products', baseSpec({ scene: 'ec', channelKey: ck }, undefined, bootstrap ? 24 : (light ? 260 : 700)))
-            .then(r => (r && r.items) || []).catch(() => []));
+          tasks.push(queryProductsSafe(baseSpec({ scene: 'ec', channelKey: ck }, undefined, bootstrap ? 24 : (light ? 260 : 700)), `national:ec:${ck}`, nationalFailedQueries));
         }
       } else {
-        tasks.push(ctx.store.query('products', baseSpec({ scene: sc }, undefined, bootstrap ? 12 : (light ? 140 : 400)))
-          .then(r => (r && r.items) || []).catch(() => []));
+        tasks.push(queryProductsSafe(baseSpec({ scene: sc }, undefined, bootstrap ? 12 : (light ? 140 : 400)), `national:${sc}`, nationalFailedQueries));
       }
     }
     const lists = await Promise.all(tasks);
+    if (nationalFailedQueries.length) {
+      console.error(JSON.stringify({ level: 'warn', tag: 'catalog_partial_national', city: queryCityName, failed: nationalFailedQueries.slice(0, 6) }));
+      throw new Error('catalog_partial');
+    }
     const out = [];
     for (const l of lists) for (const p of l) out.push(p);
     return out;
   };
   const computeRawData = async () => {
+    const rawFailedQueries = [];
     const localPromise = (async () => {
       if (!queryCityName) return [];
       // 同城本地商品按场景分别取样：单次 city 全场景 LIMIT 会被团购（索引顺序在前）占满，
@@ -2126,16 +2159,16 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       const fetchCityScenes = async () => {
         const limits = localSceneLimits;
         const tasks = Array.from(LOCAL_SCENE_SET).map(sc =>
-          ctx.store.query('products', baseSpec(
+          queryProductsSafe(baseSpec(
             { city: queryCityName, catalogScope: 'city', scene: sc }, undefined, limits[sc] || (bootstrap ? 40 : (light ? 160 : 400))
-          )).then(r => (r && r.items) || []).catch(() => [])
+          ), `city:${sc}`, rawFailedQueries)
         );
         // 团购「到综」（KTV/足疗/游戏/美发等休闲玩乐）按权重排序通常排在到餐之后，头部取样容易全是餐饮：
         // 轻量/首屏目录额外按分类取一批到综，保证首页「休闲玩乐」首屏即有内容
         if (light || bootstrap) {
-          tasks.push(ctx.store.query('products', baseSpec(
+          tasks.push(queryProductsSafe(baseSpec(
             { city: queryCityName, catalogScope: 'city', scene: 'groupbuy', category: '到综' }, undefined, bootstrap ? 24 : 120
-          )).then(r => (r && r.items) || []).catch(() => []));
+          ), 'city:groupbuy:到综', rawFailedQueries));
         }
         const lists = await Promise.all(tasks);
         const out = [];
@@ -2146,12 +2179,10 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       const fetchNearbyScenes = async () => {
         const limits = localSceneLimits;
         const tasks = Array.from(LOCAL_SCENE_SET).map(sc =>
-          ctx.store.query('products', nearbySpec({ scene: sc }, limits[sc] || (bootstrap ? 40 : (light ? 200 : 500))))
-            .then(r => (r && r.items) || []).catch(() => [])
+          queryProductsSafe(nearbySpec({ scene: sc }, limits[sc] || (bootstrap ? 40 : (light ? 200 : 500))), `nearby:${sc}`, rawFailedQueries)
         );
         if (light || bootstrap) {
-          tasks.push(ctx.store.query('products', nearbySpec({ scene: 'groupbuy', category: '到综' }, bootstrap ? 16 : 60))
-            .then(r => (r && r.items) || []).catch(() => []));
+          tasks.push(queryProductsSafe(nearbySpec({ scene: 'groupbuy', category: '到综' }, bootstrap ? 16 : 60), 'nearby:groupbuy:到综', rawFailedQueries));
         }
         const lists = await Promise.all(tasks);
         const out = [];
@@ -2213,7 +2244,9 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       return p;
     });
     const hasNearby = !!(nearby && localFinal.some(p => p && p.catalogScope === 'nearby' && p.nearbyGrid === nearby.gridKey));
-    return { local: localFinal, brand: brandFinal, hasNearby };
+    // 仅同城/全国关键场景查询失败才算残缺；附近网格查询失败只影响附近叠加，不阻塞整包
+    const criticalFailed = rawFailedQueries.filter(t => !String(t).startsWith('nearby:'));
+    return { local: localFinal, brand: brandFinal, hasNearby, partial: criticalFailed.length > 0, failedQueries: criticalFailed.slice(0, 6) };
   };
   const loadRawData = () => {
     // 城市目录仍在分批落库时做短缓存（约 1~2.5 秒）：既能挡住高频重试重复大查询，也不会挡住后续批次
@@ -2224,9 +2257,20 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     const loadL2AndCompute = async () => {
       if (!cityColdSyncing && l2Cache) {
         const cached = await l2Cache.getJson(rawL2Key).catch(() => null);
-        if (cached && cached.local) return cached;
+        if (cached && cached.local && !cached.partial) return cached;
       }
-      const val = await computeRawData();
+      let val = await computeRawData();
+      if (val && val.partial) {
+        // 场景查询偶发失败（常见于后台整城同步写库与目录查询争抢）：稍等重算一次，绝不把残缺目录写进缓存
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        const retryVal = await computeRawData();
+        if (retryVal && !retryVal.partial && (retryVal.local || []).length >= (val.local || []).length) val = retryVal;
+        else if (retryVal && (retryVal.local || []).length > (val.local || []).length) val = retryVal;
+      }
+      if (val && val.partial) {
+        console.error(JSON.stringify({ level: 'warn', tag: 'catalog_partial_raw', city: queryCityName, failed: val.failedQueries || [] }));
+        throw new Error('catalog_partial');
+      }
       if (!cityColdSyncing && l2Cache && val && (val.hasNearby || !nearby)) {
         l2Cache.setJson(rawL2Key, val, rawL2TtlSec).catch(() => {});
       }
@@ -2289,37 +2333,119 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const sourceRaw = (light || bootstrap) ? capLightProducts(promoOrdered, capQuotaMap) : promoOrdered;
   // 增量同步（delta）时大牌代表券始终随包下发：即使这些券本身没变更，也保证老缓存用户能立即补出首页大牌窗口
   const brandIdSet = new Set((brandItems || []).map(p => p && p.id).filter(Boolean));
-  const picked = fullMode
+  // 增量同步直接按 updatedAt 索引查真实变更（不受同城目录缓存影响）：
+  // 附近网格/城市快同步边落库边被客户端增量拉走，新商品不再等目录缓存过期才可见
+  let changedLocal = [];
+  let removedIds = [];
+  if (!fullMode && since > 0) {
+    try {
+      // 索引前缀都包含 status，查询必须带固定 status 才能走 (scope/city/grid, status, updatedAt) 范围扫描；
+      // 不带 status 会退化为大范围 skip scan/超时，导致增量拿不到刚落库的附近/同城新商品。
+      const changedBase = [];
+      if (queryCityName) changedBase.push({ where: { city: queryCityName, catalogScope: 'city' }, forceIndex: 'idx_products_city_scope_updated' });
+      if (nearby) changedBase.push({ where: { catalogScope: 'nearby', nearbyGrid: nearby.gridKey }, forceIndex: 'idx_products_scope_grid_updated' });
+      const changedTasks = [];
+      for (const base of changedBase) {
+        changedTasks.push(ctx.store.query('products', {
+          where: { ...base.where, status: 'active' }, range: { updatedAt: { gte: since } },
+          orderBy: 'updatedAt', orderDir: 'desc', forceIndex: base.forceIndex,
+          limit: 800, offset: 0, skipCount: true, maxExecutionMs: 1500
+        }).catch(() => ({ items: [] })));
+        for (const st of ['offline', 'deleted']) {
+          changedTasks.push(ctx.store.query('products', {
+            where: { ...base.where, status: st }, range: { updatedAt: { gte: since } },
+            orderBy: 'updatedAt', orderDir: 'desc', forceIndex: base.forceIndex,
+            limit: 200, offset: 0, skipCount: true, maxExecutionMs: 1200
+          }).catch(() => ({ items: [] })));
+        }
+      }
+      const lists = await Promise.all(changedTasks);
+      const changedSeen = new Set();
+      const flat = [];
+      for (const r of lists) for (const p of (r && r.items) || []) {
+        if (!p || changedSeen.has(p.id)) continue;
+        changedSeen.add(p.id);
+        flat.push(p);
+      }
+      changedLocal = flat.filter(p => p.status === 'active' && !p.synthetic && !isHiddenProduct(p) && isPublicProductAllowed(p) && !PUBLIC_BLOCKED_CHANNELS.has(p.channelKey));
+      removedIds = flat.filter(p => p.status !== 'active' || p.synthetic || isHiddenProduct(p) || PUBLIC_BLOCKED_CHANNELS.has(p.channelKey)
+        || (sellable.length && !sellable.includes(p.channelKey))).map(p => String(p.id));
+      // 全国通用场景（电商/电影等）变更量小，直接复用 natItems 里更新的条目
+      const natSeen = new Set(flat.map(p => p && p.id).filter(Boolean));
+      for (const p of (natItems || [])) {
+        if (!p || !p.id || natSeen.has(p.id)) continue;
+        if (Number(p.updatedAt || 0) < since) continue;
+        changedLocal.push(p);
+      }
+    } catch (e) { changedLocal = []; removedIds = []; }
+  }
+  const basePicked = fullMode
     ? sourceRaw
     : sourceRaw.filter(p => brandIdSet.has(p.id) || Number(p.updatedAt || 0) >= since);
+  const basePickedIds = new Set(basePicked.map(p => p && p.id).filter(Boolean));
+  const changedExtra = changedLocal.filter(p => p && p.id && !basePickedIds.has(p.id));
+  const picked = changedExtra.length ? basePicked.concat(changedExtra) : basePicked;
+  if (changedExtra.length) changedExtra.forEach(p => basePickedIds.add(p.id));
+  // 增量自愈：客户端若曾缓存过残缺目录（旧版本或后台同步抖动时保存了不完整全量），单靠 updatedAt 增量永远补不回旧商品。
+  // 每次 delta 额外附带一批轮转的旧商品（按场景轮询：酒店/景点/外卖/闪购/到店都有），客户端合并后本地缓存逐步补齐，无需改客户端。
+  let healPicked = [];
+  if (!fullMode && since > 0) {
+    try {
+      const pickedIds = new Set(picked.map(p => p && p.id).filter(Boolean));
+      const sceneRank = { hotel: 0, ticket: 1, waimai: 2, instant: 3, groupbuy: 4, travel: 5 };
+      const buckets = new Map();
+      for (const p of sourceRaw) {
+        if (!p || !p.id || pickedIds.has(p.id)) continue;
+        const sc = String(p.scene || 'other');
+        if (!buckets.has(sc)) buckets.set(sc, []);
+        buckets.get(sc).push(p);
+      }
+      if (buckets.size) {
+        const sceneOrder = Array.from(buckets.keys()).sort((a, b) => ((sceneRank[a] === undefined ? 9 : sceneRank[a]) - (sceneRank[b] === undefined ? 9 : sceneRank[b])));
+        const healPool = [];
+        let round = 0;
+        let added = true;
+        while (added) {
+          added = false;
+          for (const sc of sceneOrder) {
+            const arr = buckets.get(sc);
+            if (round < arr.length) { healPool.push(arr[round]); added = true; }
+          }
+          round += 1;
+        }
+        if (healPool.length) {
+          const healTag = `${(user && user.id) || 'guest'}|${queryCityName}|${nearby ? nearby.gridKey : 'city'}`;
+          const HEAL_BATCH = 180;
+          // 多 worker 共享游标（Redis 不可用时退回进程内 Map），保证同一用户连续增量请求拿到不同批次的旧商品
+          const healCursorKey = `cps:sync:heal:${healTag}`;
+          let cursor = NaN;
+          if (l2Cache) {
+            const saved = await l2Cache.getJson(healCursorKey).catch(() => null);
+            if (saved && Number.isFinite(Number(saved.cursor))) cursor = Number(saved.cursor);
+          }
+          if (!Number.isFinite(cursor)) cursor = Number(healCursorMap.get(healTag)) || 0;
+          if (cursor < 0) cursor = 0;
+          const start = cursor % healPool.length;
+          healPicked = healPool.slice(start, start + HEAL_BATCH);
+          if (healPicked.length < HEAL_BATCH) healPicked = healPicked.concat(healPool.slice(0, HEAL_BATCH - healPicked.length));
+          const nextCursor = (start + HEAL_BATCH) % healPool.length;
+          if (l2Cache) l2Cache.setJson(healCursorKey, { cursor: nextCursor, at: Date.now() }, 1800).catch(() => {});
+          healCursorMap.set(healTag, nextCursor);
+          if (healCursorMap.size > 5000) healCursorMap.clear();
+        }
+      }
+    } catch (e) { healPicked = []; }
+  }
+  const pickedAll = healPicked.length ? picked.concat(healPicked) : picked;
   const config = await getCommissionConfig(ctx.store);
   const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
   const nowMs = Date.now();
-  let items = picked
+  let items = pickedAll
     .map(p => userProductView(p, { user: enrichedUser, config, channels, policy: viewPolicy, nowMs }))
     .filter(v => !v.pending && v.price != null)
     // 价格治理：客户端目录（首页/场景/分组/猜你喜欢）默认不包含到手价不低于美团会员/神券基准价的美团系商品
     .filter(v => v.recommendable !== false);
   if (light) items = items.map(slimSyncView);
-  let removedIds = [];
-  if (!fullMode && since > 0) {
-    try {
-      const staleSpecs = [];
-      if (queryCityName) staleSpecs.push({ where: { city: queryCityName, catalogScope: 'city' }, forceIndex: 'idx_products_city_scope_updated' });
-      staleSpecs.push({ where: { catalogScope: 'city' }, in: { scene: NATIONAL_SCENES }, forceIndex: 'idx_products_updated' });
-      if (nearby) staleSpecs.push({ where: { catalogScope: 'nearby', nearbyGrid: nearby.gridKey }, forceIndex: 'idx_products_scope_grid_updated' });
-      // 必须强制走 updated_at 索引并按时间倒序取最近变更：否则会全表扫描 200 万行（实测长达 20 分钟）
-      const staleLists = await Promise.all(staleSpecs.map(({ where, in: inFields, forceIndex }) => ctx.store.query('products', {
-        where, in: inFields, range: { updatedAt: { gte: since } },
-        orderBy: 'updatedAt', orderDir: 'desc', forceIndex,
-        limit: 1200, offset: 0, skipCount: true, maxExecutionMs: 2500
-      }).catch(() => ({ items: [] }))));
-      removedIds = staleLists.flatMap(r => r.items || [])
-        .filter(p => p.status !== 'active' || p.synthetic || isHiddenProduct(p) || PUBLIC_BLOCKED_CHANNELS.has(p.channelKey)
-          || (sellable.length && !sellable.includes(p.channelKey)))
-        .map(p => String(p.id));
-    } catch (e) { removedIds = []; }
-  }
   const localCityCount = fullMode
     ? picked.filter(p => p && LOCAL_SCENE_SET.has(String(p.scene || '')) && cityCatalog.normalizeCityInput(p.city) === queryCityName).length
     : null;

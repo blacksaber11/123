@@ -200,6 +200,17 @@ function buildFeeds(radiusKm, businessAreaId) {
       maxPages: pages,
       allowedScenes: ['hotel']
     })),
+    // 景点门票附近：美团到店搜索按离我最近返回，放在靠前位置让确认定位后门票功能尽快有附近景点
+    ...[['景点', 30], ['乐园', 16], ['景区', 24], ['博物馆', 16], ['海洋馆', 12], ['动物园', 12]].map(([kw, size]) => ({
+      name: `门票附近-${kw}`,
+      scene: 'ticket',
+      platform: 2,
+      searchText: kw,
+      sortField: 6,
+      pageSize: size,
+      maxPages: 1,
+      allowedScenes: ['ticket']
+    })),
     // 闪购超市（美团到店零售门店：大润发/永辉/十足便利/屈臣氏等超市便利/生鲜/零食/日用券）：按离用户最近返回
     ...NEARBY_INSTANT_KEYWORDS.map(kw => ({
       name: `闪购超市附近-${kw}`,
@@ -220,17 +231,6 @@ function buildFeeds(radiusKm, businessAreaId) {
       maxPages: 1,
       allowedScenes: ['instant']
     },
-    // 景点门票附近：美团到店搜索按离我最近返回，保证确认定位后门票功能也先推荐附近景点
-    ...[['景点', 30], ['乐园', 16]].map(([kw, size]) => ({
-      name: `门票附近-${kw}`,
-      scene: 'ticket',
-      platform: 2,
-      searchText: kw,
-      sortField: 6,
-      pageSize: size,
-      maxPages: 1,
-      allowedScenes: ['ticket']
-    })),
     ...NEARBY_CORE_KEYWORDS.map(kw => ({
       name: `附近搜索-${kw}`,
       platform: 2,
@@ -270,6 +270,7 @@ async function syncNearbyCatalog(ctx, { city, lat, lng, radiusKm, businessAreaId
   let upserted = 0;
   const errors = [];
   const now = Date.now();
+  let lastFlushAt = Date.now();
   let flushChain = Promise.resolve();
   // 附近网格同步即沉淀门店索引：用户到过/定位过的片区，单店与本地小店都会进入 stores
   const storeSample = new Map();
@@ -321,7 +322,12 @@ async function syncNearbyCatalog(ctx, { city, lat, lng, radiusKm, businessAreaId
             pendingMap.set(item.id, item);
           }
           lastErr = null;
-          if (pendingMap.size >= 4000) await flushPending();
+          // 边拉边落库：新网格附近同步需要十几秒，分批早写让附近商品 2 秒内即可被目录接口读到，
+          // 避免首访附近一直为空直到整轮同步结束
+          if (pendingMap.size >= 800 || (pendingMap.size > 0 && Date.now() - lastFlushAt >= 2000)) {
+            await flushPending();
+            lastFlushAt = Date.now();
+          }
           break;
         } catch (e) {
           lastErr = e;
@@ -364,7 +370,8 @@ async function syncNearbyCatalog(ctx, { city, lat, lng, radiusKm, businessAreaId
     if (prev) await ctx.store.update('nearby_catalogs', gridKey, rec, { expectedVersion: prev._v });
     else await ctx.store.insert('nearby_catalogs', gridKey, { id: gridKey, ...rec, createdAt: now });
   } catch (e) { /* 记录写入失败不影响本次返回 */ }
-  // 目录缓存按短 TTL + SWR 自动刷新，不再清空 catalog: 前缀
+  // 附近网格同步完成后失效该城市的目录缓存，确保刚落库的附近商品立刻出现在下一次目录/增量请求里
+  try { require('./catalog').clearCatalogCaches(ctx, city.name); } catch (e) { /* 缓存失效失败不影响同步结果 */ }
   return { city: city.name, gridKey, ok: okFeeds > 0, count, fetched, upserted, okFeeds, errors: errors.slice(0, 5) };
 }
 
