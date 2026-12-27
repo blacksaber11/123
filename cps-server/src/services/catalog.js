@@ -1018,12 +1018,20 @@ async function listProductsPublic(ctx, user, query = {}) {
           // 同城 LIKE 快速检索（查返利）：沿 (status, city, catalogScope, sortWeight, search_short) 覆盖索引按权重顺序扫描，
           // 索引内完成 LIKE 过滤，命中 LIMIT 即停，毫秒级且能命中全城任意商品（不受头部候选池限制）
           const spec = citySpec({}, Math.min(240, Math.max(80, pageSize * 8)));
+          // 城市目录里的本地生活商品本身都是可售渠道（淘宝仅存在于全国目录，可见性过滤会在内存剔除），
+          // 去掉渠道 IN 条件才能完全走 idx_products_kw_city 覆盖索引，不再为每一行回表读取 JSON 文档
+          delete spec.in;
+          delete spec.notIn;
           spec.likeSearch = true;
           spec.skipLikeOrder = true;
           spec.forceIndex = 'idx_products_kw_city';
           spec.maxExecutionMs = Math.max(800, keywordMaxMs);
           const r = await ctx.store.query('products', spec).catch((e) => {
-            if (isQueryTimeoutError(e)) return { items: [] };
+            if (isQueryTimeoutError(e)) {
+              // 查询硬超时：不要把空结果写进 60 秒列表缓存，避免一次抖动让同城搜索 1 分钟内持续无结果
+              if (ctx.cache && typeof ctx.cache.invalidate === 'function') ctx.cache.invalidate(cacheKey);
+              return { items: [] };
+            }
             throw e;
           });
           const items = r && r.items ? r.items : [];
@@ -1073,6 +1081,7 @@ async function listProductsPublic(ctx, user, query = {}) {
     }
     } catch (e) {
       if (!isQueryTimeoutError(e)) throw e;
+      if (ctx.cache && typeof ctx.cache.invalidate === 'function') ctx.cache.invalidate(cacheKey);
       res = { items: [], total: 0 };
     }
     const config = await getCommissionConfig(ctx.store);
