@@ -612,6 +612,12 @@ async function ensureCitySynced(ctx, cityInput, opts = {}) {
       }
     } catch (e) { sharedCache = null; lockKey = ''; }
   }
+  // 兜底保护：未显式指定 feeds、非强制、非同城快同步的隐式调用，若该城已有充足目录则直接复用，
+  // 避免任意请求路径误触发 552 个供给源的整城全量同步（高内存易被 PM2 杀进程导致在途响应截断）
+  if (!(Array.isArray(opts.feeds) && opts.feeds.length) && !opts.force && !opts.fast
+    && rec && (Number(rec.count) || 0) >= 400) {
+    return { city: city.name, found: true, synced: false, cached: true, count: Number(rec.count) || 0 };
+  }
   const callOpts = Object.assign({}, opts);
   if (!Array.isArray(callOpts.feeds) || !callOpts.feeds.length) {
     if (callOpts.fast) callOpts.feeds = CITY_FAST_FEEDS;

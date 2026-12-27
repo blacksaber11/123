@@ -164,7 +164,13 @@ function registerUserRoutes(router) {
           radiusKm: h.body.radius, businessAreaId: h.body.areaId
         }).catch(() => {});
       }
-      if (cityObj) cityCatalog.ensureCitySynced(h.ctx, cityObj.name).catch(() => {});
+      // 城市目录快同步只用于无目录或供给明显不足的城市；已有充足目录的城市不再在定位上报时触发整城全量同步
+      // （552 个供给源的全量同步会占满 API 进程内存并引发 PM2 重启，导致在途目录响应被截断）
+      if (cityObj) {
+        const cityRec = await h.ctx.store.get('city_catalogs', cityObj.name).catch(() => null);
+        const cityCount = Number(cityRec && cityRec.count) || 0;
+        if (!cityRec || cityCount < 400) cityCatalog.ensureCitySynced(h.ctx, cityObj.name, { fast: true }).catch(() => {});
+      }
     } catch (e) {}
     return { ok: true, city: updated.city, geo: updated.geo || null };
   });

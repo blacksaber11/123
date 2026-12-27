@@ -57,8 +57,11 @@ async function warmCityCatalog(ctx, city, opts = {}) {
   try {
     rec = await ctx.store.get('city_catalogs', city.name);
     hasData = !!(rec && (Number(rec.count) || 0) > 0);
+    const countOk = !!(rec && (Number(rec.count) || 0) >= 400);
+    // 目录版本或快同步版本达标视为就绪；历史老目录但供给已充足（400+ 商品）同样视为就绪，
+    // 否则客户端会因 citySyncing=true 在每次切换城市后连续轮询 8 次增量
     dataOk = !!(rec && ((Number(rec.richVersion) || 0) >= cityCatalog.CATALOG_VERSION
-      || (Number(rec.fastVersion) || 0) >= cityCatalog.FAST_VERSION));
+      || (Number(rec.fastVersion) || 0) >= cityCatalog.FAST_VERSION || countOk));
   } catch (e) { rec = null; hasData = false; dataOk = false; }
   // 离线静态快照生成等批量读取场景：只读现有目录，不触发后台城市同步（否则 300 城批量读取会排满同步队列与写库 IO）
   if (opts.noSync) {
@@ -1603,9 +1606,10 @@ const SYNC_BOOTSTRAP_TARGETS = { groupbuy: 60, waimai: 44, instant: 28, hotel: 3
 const SYNC_ON_DEMAND_MIN_CITY_COUNT = 400;
 // 增量同步自愈游标：记录每个用户在当前城市/网格已补发的旧商品位置，避免残缺缓存的客户端永远缺商品
 const healCursorMap = new Map();
-const syncRawCache = new TtlCache({ maxEntries: 20 });
+const syncRawCache = new TtlCache({ maxEntries: 10 });
 const syncNatCache = new TtlCache({ maxEntries: 4 });
-const syncGuestCache = new TtlCache({ maxEntries: 42 });
+// 游客响应单条约 2~3MB（2000+ 商品对象），限制 12 条，避免多城市并发把单 worker 内存顶到 PM2 360MB 上限被重启
+const syncGuestCache = new TtlCache({ maxEntries: 12 });
 const syncRawInflight = new Map();
 const taobaoShowcaseCache = new TtlCache({ maxEntries: 2 });
 
@@ -1962,6 +1966,9 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const bootstrap = query.bootstrap === '1' || query.bootstrap === 1 || query.bootstrap === true;
   // 仅拉当前定位网格的附近商品：同城切换小区/街道时客户端在已有城市目录上叠加附近数据，避免整城 5MB 重新下载
   const nearbyOnly = query.nearbyOnly === '1' || query.nearbyOnly === 1 || query.nearbyOnly === true;
+  // 离线静态快照批量生成（scripts/buildStaticCatalog.js）专用只读模式：不触发同步、不读写进程内/Redis 目录缓存，
+  // 避免 300 城连续生成把 API 进程缓存塞满触发 PM2 内存重启，进而截断在线用户请求
+  const noSync = query.noSync === '1' || query.noSync === 1 || query.noSync === true;
   const localSceneLimits = bootstrap ? SYNC_BOOTSTRAP_LOCAL_LIMITS : (light ? SYNC_LIGHT_LOCAL_LIMITS : SYNC_LOCAL_SCENE_LIMITS);
   const capQuotaMap = bootstrap ? SYNC_BOOTSTRAP_QUOTA : SYNC_LIGHT_QUOTA;
   const serverTime = Date.now();
@@ -1992,7 +1999,6 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       cityWarm = { count: 0, dataOk: true, syncing: false };
       if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: 0 });
     } else {
-      const noSync = query.noSync === '1' || query.noSync === 1 || query.noSync === true;
       cityWarm = await warmCityCatalog(ctx, city, Object.assign({ noSync }, bootstrap ? { waitMs: 300 } : {}));
       // 附近首屏不再阻塞完整目录：最多等 0.6 秒，避免带坐标切换城市时全量同步被附近同步拖慢
       if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: bootstrap ? 0 : 600 });
@@ -2255,7 +2261,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     const rawTtl = cityColdSyncing ? (bootstrap ? 3500 : 6000) : (bootstrap ? 90000 : 300000);
     const rawStale = cityColdSyncing ? 0 : (bootstrap ? 120000 : 300000);
     const loadL2AndCompute = async () => {
-      if (!cityColdSyncing && l2Cache) {
+      if (!noSync && !cityColdSyncing && l2Cache) {
         const cached = await l2Cache.getJson(rawL2Key).catch(() => null);
         if (cached && cached.local && !cached.partial) return cached;
       }
@@ -2271,11 +2277,12 @@ async function syncCatalogPublic(ctx, user, query = {}) {
         console.error(JSON.stringify({ level: 'warn', tag: 'catalog_partial_raw', city: queryCityName, failed: val.failedQueries || [] }));
         throw new Error('catalog_partial');
       }
-      if (!cityColdSyncing && l2Cache && val && (val.hasNearby || !nearby)) {
+      if (!noSync && !cityColdSyncing && l2Cache && val && (val.hasNearby || !nearby)) {
         l2Cache.setJson(rawL2Key, val, rawL2TtlSec).catch(() => {});
       }
       return val;
     };
+    if (noSync) return loadL2AndCompute();
     if (!nearby) return syncRawCache.getOrSet(rawKey, rawTtl, loadL2AndCompute, { staleMs: rawStale });
     const hit = syncRawCache.get(rawKey);
     if (hit) return Promise.resolve(hit);
@@ -2462,7 +2469,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   // 高并发下同一城市不必每个请求重复构造 1000+ 商品视图
   // 城市同步进行中也做短缓存：否则每个客户端重试都会重新构造 4000+ 商品视图，打满 CPU 拖慢所有请求；
   // 未同步完时只缓存 1.2~3 秒，既挡住风暴又能让客户端下一次静默重试看到新落库商品。
-  const guestCacheable = fullMode && !user && light && (!nearby || nearby.ready !== false);
+  const guestCacheable = fullMode && !user && light && !noSync && (!nearby || nearby.ready !== false);
   if (guestCacheable) {
     const guestKey = `catalog:sync:guest:v${SYNC_CATALOG_VERSION}:${bootstrap ? 'b' : 'l'}:${cityName}:${nearby ? `${nearby.gridKey}:${nearby.ready === true ? 1 : 0}` : 'city'}:${policyFingerprint(policy)}:${sellableTag}:cc${clientConfigTag}`;
     const guestTtl = cityColdSyncing ? (bootstrap ? 3500 : 6000) : (bootstrap ? 45000 : 90000);
