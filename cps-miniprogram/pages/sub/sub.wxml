@@ -440,8 +440,6 @@
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>酒店民宿：</b>已接入平台的酒店、民宿、公寓等住宿商品。</text></view>
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>景点门票：</b>已接入平台的景区、乐园、演出等门票商品。</text></view>
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>闪购 / 即时零售：</b>美团闪购、淘宝闪购等即时零售商品。</text></view>
-          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>打车出行 / 加油：</b>打车券、加油券等出行类商品。</text></view>
-          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>快递寄件：</b>快递寄件券、寄件优惠券包等商品。</text></view>
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>旅行出行：</b>已接入平台的旅行、出行类商品或活动。</text></view>
         </view>
         <view class="tip" style="margin:10rpx 0 0"><icon name="info" color="blue" size="{{26}}" /><text>仅以上场景且商品页 / 活动页明确展示预计返利或返利说明的订单有返利；未在上述列表中的其他场景均不返利。</text></view>
@@ -454,6 +452,8 @@
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>软件会员购买：</b>视频、音乐、网盘、办公软件等会员充值 / 会员卡券不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>大牌在线点单：</b>团购场景下肯德基、星巴克、瑞幸等品牌在线点单 / 点餐不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>通用优惠券订单：</b>外卖 / 团购使用通用优惠券（红包 / 神券 / 券包等）下单不返金豆。</text></view>
+          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>打车出行 / 加油：</b>打车券、加油券、充电券等出行类商品不返金豆。</text></view>
+          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>快递寄件：</b>快递寄件券、寄件优惠券包等不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>其他场景：</b>未在「有返利的场景」列出的其他场景均不返利；风控拦截、异常或退款订单不返利。</text></view>
         </view>
         <view class="tip orange" style="margin:10rpx 0 0"><icon name="info" color="brand" size="{{26}}" /><text>不返利订单整单不返金豆，也不计推客分享佣金、团长管理津贴、区域代理津贴；退款 / 售后将按各角色实际所得分别冲正。</text></view>

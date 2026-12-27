@@ -4,6 +4,7 @@ const { badRequest, notFound, conflict, newId, yuan, safeJsonParse } = require('
 const { findChannelDef, displayPlatform, isPublicChannelBlocked, isHiddenPlatform, isHiddenProduct, isHiddenActivity } = require('../domain/channels');
 const { floorBps } = require('../domain/commission');
 const highValue = require('../domain/highValue');
+const rebateRules = require('../domain/rebateRules');
 const { getCommissionConfig, getPromoterLevels, getProductPolicy, audit, verifyDualReview } = require('./config');
 const deeplinkSvc = require('./deeplink');
 const cityCatalog = require('./cityCatalog');
@@ -242,11 +243,14 @@ function isRawRecommendable(p, ch, { user, config, policy, nowMs }) {
   const hasCoupon = (p.couponCents || 0) > 0;
   const rebateAllowed = hasCoupon || !policy || policy.noCouponRebateEnabled !== false;
   if (!rebateAllowed) return false;
+  // 非用户返利场景（电影票/会员/打车加油/快递等）：用户侧不返金豆，价格治理按无返利口径计算
+  const exclusion = rebateRules.detectRebateExclusion({ scene: p.scene, title: p.title, platform: p.platform });
+  const userRebateEligible = rebateAllowed && !exclusion.excluded;
   const netC = calcNetC(p, ch || null);
   const rate = selfRateBps(user, config, nowMs);
-  const beans = Math.floor((netC * rate) / 10000);
+  const beans = userRebateEligible ? Math.floor((netC * rate) / 10000) : 0;
   const guard = priceGuard.evaluatePriceGuard({
-    product: p, platformLabel: '美团', priceCents: price, rebateCents: beans, policy, userEligible: true
+    product: p, platformLabel: '美团', priceCents: price, rebateCents: beans, policy, userEligible: userRebateEligible
   });
   return guard.recommendable !== false;
 }
@@ -337,8 +341,15 @@ function userProductView(p, { user, config, channels, levels, policy, nowMs }) {
     out.purchaseAvailable = !taobaoClosed;
     out.purchaseNotice = taobaoClosed ? '淘宝商品暂时无法生成购买链接，请稍后再试' : '';
   }
-  // 无券商品（coupon=0）只要净佣金 > 0 且策略允许，同样按分润规则返利
-  const rebateAllowed = hasCoupon || !policy || policy.noCouponRebateEnabled !== false;
+  // 用户返利只按白名单场景发放；渠道佣金是全品类口径（平台侧收益），不能直接当成用户金豆基数
+  const exclusion = rebateRules.detectRebateExclusion({ scene: p.scene, title: p.title, platform: outPlatform || p.platform });
+  if (exclusion.excluded) {
+    out.rebateExcluded = true;
+    out.rebateExcludeReason = exclusion.reason;
+    out.rebateExcludeLabel = exclusion.label;
+  }
+  // 无券商品（coupon=0）只要净佣金 > 0 且策略允许，同样按分润规则返利（非白名单场景始终不返）
+  const rebateAllowed = !exclusion.excluded && (hasCoupon || !policy || policy.noCouponRebateEnabled !== false);
   // 员工模式：C 端隐藏返利、金豆等收益展示
   const empViewer = !!(user && (user.role === 'employee' || user.isEmployee === true));
   if (empViewer) out.hideCommission = true;
@@ -3798,9 +3809,14 @@ async function lookupPaste(ctx, user, input) {
       } else {
         verdict = 'no_rebate';
         hasRebate = false;
-        summary = exactTop.hasCoupon && Number(exactTop.coupon) > 0
-          ? `该商品暂未查到可返金豆，但可领券省 ¥${exactTop.coupon}`
-          : '该商品暂未查到可返金豆';
+        if (exactTop.rebateExcluded) {
+          const label = exactTop.rebateExcludeLabel || '该场景不返金豆';
+          summary = exactTop.hasCoupon && Number(exactTop.coupon) > 0 ? `${label}，可领券省 ¥${exactTop.coupon}` : label;
+        } else {
+          summary = exactTop.hasCoupon && Number(exactTop.coupon) > 0
+            ? `该商品暂未查到可返金豆，但可领券省 ¥${exactTop.coupon}`
+            : '该商品暂未查到可返金豆';
+        }
       }
     } else if (matches.length) {
       verdict = 'similar';
@@ -3820,7 +3836,13 @@ async function lookupPaste(ctx, user, input) {
     else if (matches.length) notes.push(`已在${chName}已接入商品中匹配 ${matches.length} 件相似商品`);
     else notes.push(`未在${chName}已接入商品中匹配到该商品`);
     if (matches.length && noCouponCount) {
-      notes.push(policy.noCouponRebateEnabled === false ? '部分商品暂无优惠券' : '部分商品暂无优惠券，下单仍可按规则获得金豆返利');
+      if (exactTop && exactTop.rebateExcluded) {
+        notes.push(exactTop.rebateExcludeLabel || '该场景不返金豆');
+      } else {
+        notes.push(policy.noCouponRebateEnabled === false ? '部分商品暂无优惠券' : '部分商品暂无优惠券，下单仍可按规则获得金豆返利');
+      }
+    } else if (exactTop && exactTop.rebateExcluded) {
+      notes.push(exactTop.rebateExcludeLabel || '该场景不返金豆');
     }
     notes.push(...extraNotes);
     if (platformKey === 'taobao') notes.push('淘宝链接请连同商品分享文案/标题一起粘贴；淘宝在微信内需复制淘口令');
@@ -3897,7 +3919,10 @@ async function lookupPaste(ctx, user, input) {
   }
   let kwVerdict = items.length ? 'keyword' : 'not_found';
   let kwHasRebate = null;
-  let kwSummary = items.length ? `按关键词为你找到 ${items.length} 件商品，点开可查看预计返金豆` : '未找到相关商品，换个关键词试试';
+  const anyKwEligible = items.some(it => it && !it.rebateExcluded && (it.rebateAvailable || (Number(it.estimateBeans) || 0) > 0));
+  let kwSummary = items.length
+    ? (anyKwEligible ? `按关键词为你找到 ${items.length} 件商品，点开可查看预计返金豆` : `按关键词为你找到 ${items.length} 件商品，该场景不返金豆`)
+    : '未找到相关商品，换个关键词试试';
   let orderedItems = items;
   if (exactKw) {
     orderedItems = [exactKw].concat(items.filter(it => it.id !== exactKw.id));
@@ -3911,7 +3936,7 @@ async function lookupPaste(ctx, user, input) {
       kwSummary = user ? '该商品支持返利，具体金豆以下单后结算为准' : '该商品支持返利，登录后查看预计返多少金豆';
     } else {
       kwVerdict = 'no_rebate'; kwHasRebate = false;
-      kwSummary = '该商品暂未查到可返金豆';
+      kwSummary = exactKw.rebateExcluded ? (exactKw.rebateExcludeLabel || '该场景不返金豆') : '该商品暂未查到可返金豆';
     }
   }
   return {
