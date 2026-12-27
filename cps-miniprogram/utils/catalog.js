@@ -797,6 +797,9 @@ function normalizeProduct(ap) {
     sharePreviewBeans: hideCommission ? 0 : beansNum(ap.sharePreviewBeans),
     sharePreviewAmount: hideCommission ? '' : (ap.sharePreviewAmount || beansYuan(ap.sharePreviewBeans)),
     shareOpened: hideCommission ? false : (ap.shareOpened === true),
+    // 是否已带上当前登录用户的返利/分享预估（静态城市快照与未登录目录不带，登录后需后台回填）
+    estEnriched: hideCommission || ap.rebateAvailable === false
+      || ap.estimateBeans !== undefined || ap.shareEstimateBeans !== undefined || ap.sharePreviewBeans !== undefined,
     rebateAvailable: hideCommission ? false : (ap.rebateAvailable === true ? true : (ap.rebateAvailable === false ? false : undefined)),
     // 服务端价格治理标记：推荐位只展示 recommendable !== false 的商品（搜索主动命中不受限）
     recommendable: ap.recommendable === false ? false : true,
@@ -814,21 +817,30 @@ function beansYuan(v) {
   const n = beansNum(v);
   return n > 0 ? (n / 100).toFixed(2) : '';
 }
-/** 列表卡片：自购预计返现金豆文案（未登录/无返现时为空） */
+/** 列表卡片：自购下单可得金豆文案（未登录/无返现时为空） */
 function beanBadgeText(p) {
   if (!p || p.hideCommission || API.isEmployee()) return '';
   const n = beansNum(p && p.estimateBeans);
-  return n > 0 ? ('预计返 ' + n + ' 金豆') : '';
+  return n > 0 ? ('下单得 ' + n + ' 金豆') : '';
 }
-/** 分享可赚文案：已开通推客显示“分享预计赚”；未开通显示“开通推客分享可赚”预览 */
+/** 列表卡片：分享他人下单可赚金豆文案（已开通推客按本人预估，未开通显示预览值） */
 function shareBadgeText(p) {
   if (!p || p.hideCommission || API.isEmployee()) return '';
   if (p.shareOpened) {
     const n = beansNum(p.shareEstimateBeans);
-    return n > 0 ? ('分享预计赚 ' + n + ' 金豆') : '';
+    return n > 0 ? ('分享他人下单赚 ' + n + ' 金豆') : '';
   }
   const n = beansNum(p.sharePreviewBeans);
-  return n > 0 ? ('开通推客分享可赚 ' + n + ' 金豆') : '';
+  return n > 0 ? ('开通推客分享赚 ' + n + ' 金豆') : '';
+}
+/** 列表卡片：实际到手价文案（售价 − 预计返现金豆，仅登录且可返利时展示） */
+function finalPriceBadge(p) {
+  if (!p || p.hideCommission || API.isEmployee()) return '';
+  const n = beansNum(p && p.estimateBeans);
+  if (!(n > 0)) return '';
+  let fp = p.finalPrice;
+  if (fp === undefined || fp === null || fp === '') fp = Math.max(0, (Number(p.price) || 0) - n / 100).toFixed(2);
+  return '到手约 ¥' + fp;
 }
 
 function normalizedLocal() {
@@ -1268,6 +1280,10 @@ function load(force) {
       applyLocationScope(quickLoc);
       notifyUpdate();
     }
+    // 缓存里若还没有当前用户的返利预估（例如上次是静态快照/未登录写入的），后台静默回填
+    if (productsNeedEstimateEnrich()) {
+      try { maybeEnrichEstimates(quickLoc, quickScope, loadGeneration, Number(state.catalogVersion) || 8); } catch (e) { /* 忽略 */ }
+    }
     return Promise.resolve(state);
   }
   if (loadTask) {
@@ -1276,6 +1292,72 @@ function load(force) {
   }
   loadTask = doLoad(force).finally(() => { loadTask = null; });
   return loadTask;
+}
+
+// 静态城市快照与未登录目录不含当前用户维度的返利/分享预估（0 金豆），
+// 之前把静态快照直接当成完整目录写缓存，导致商品卡上的下单金豆/到手价/分享金豆全部消失。
+// 这里在静态快照或未回填缓存展示后，后台用登录身份拉一次同城目录并只回填用户维度字段，同时更新本地缓存。
+const enrichInflight = {};
+function productsNeedEstimateEnrich() {
+  const list = state.products || [];
+  const n = Math.min(list.length, 80);
+  for (let i = 0; i < n; i++) {
+    const p = list[i];
+    if (!p) continue;
+    if (p.estEnriched === true || p.hideCommission === true) return false;
+    if ((Number(p.estimateBeans) || 0) > 0 || (Number(p.shareEstimateBeans) || 0) > 0 || (Number(p.sharePreviewBeans) || 0) > 0) return false;
+  }
+  return n > 0;
+}
+function maybeEnrichEstimates(loc, scopeKey, generation, syncVersion) {
+  const key = String(scopeKey || '');
+  if (enrichInflight[key]) return enrichInflight[key];
+  if (!productsNeedEstimateEnrich()) return Promise.resolve();
+  const task = (async () => {
+    const u = await API.ensureLogin().catch(() => null);
+    if (!u) return;
+    if (!productsNeedEstimateEnrich()) return;
+    const res = await API.syncCatalog(loc, { since: 0, v: Number(syncVersion) || 8, light: 1, timeoutMs: 15000 }).catch(() => null);
+    if (!res || !Array.isArray(res.items) || !res.items.length) return;
+    if (!isCurrentLoad(scopeKey, generation)) return;
+    const rawById = new Map();
+    res.items.forEach(r => { if (r && r.id) rawById.set(String(r.id), r); });
+    let changed = false;
+    const patched = state.products.map(p => {
+      if (!p || !rawById.has(String(p.id))) return p;
+      const np = normalizeProduct(rawById.get(String(p.id)));
+      if (!np) return p;
+      ['estimateBeans', 'estimateAmount', 'finalPrice', 'priceNote', 'shareEstimateBeans', 'shareEstimateAmount',
+        'sharePreviewBeans', 'sharePreviewAmount', 'shareOpened', 'rebateAvailable', 'hideCommission', 'estEnriched',
+        'recommendable', 'priceVerdict', 'promo', 'tags'].forEach(k => { if (np[k] !== undefined) p[k] = np[k]; });
+      changed = true;
+      return p;
+    });
+    if (!changed) return;
+    state.products = patched;
+    if (API.user) { state.user = API.user; state.opened = !!API.user.opened; }
+    notifyUpdate();
+    try {
+      const oldMeta = readCacheMeta() || {};
+      const baseMeta = Object.assign({}, oldMeta);
+      delete baseMeta.overlay;
+      writeCache(scopeKey, Object.assign({}, baseMeta, {
+        catalogVersion: Number(res.catalogVersion) || Number(oldMeta.catalogVersion) || 8,
+        syncedAt: state.syncedAt || Date.now(),
+        userTag: userCacheTag(),
+        city: (loc && loc.city) || oldMeta.city || '',
+        nearby: oldMeta.nearby || res.nearby || null
+      }), state.products);
+      const bootCity = loc && loc.city;
+      const boot = readCityBootCache(bootCity);
+      if (Array.isArray(boot) && boot.length) {
+        const byId = new Map(state.products.map(p => [String(p.id), p]));
+        writeCityBootCache(bootCity, boot.map(p => byId.get(String(p && p.id)) || p));
+      }
+    } catch (e) { /* 回填缓存失败不影响展示 */ }
+  })().catch(() => {}).finally(() => { delete enrichInflight[key]; });
+  enrichInflight[key] = task;
+  return task;
 }
 
 async function doLoad(force) {
@@ -1648,7 +1730,10 @@ async function doLoad(force) {
     state.offlineReason = '';
     state.loaded = true;
     state.updatedAt = Date.now();
+    if (syncRes && Number(syncRes.catalogVersion)) state.catalogVersion = Number(syncRes.catalogVersion);
     notifyUpdate();
+    // 静态快照/未登录缓存不含用户返利预估：后台静默回填（不阻塞首屏）
+    try { maybeEnrichEstimates(loc, scopeKey, generation, syncVersion); } catch (e) { /* 忽略 */ }
     };
     // 已有可展示商品（本地缓存 / 首页兜底 / bootstrap）时立即结束阻塞返回页面；
     // 完整目录/增量/附近同步在后台继续应用，打开功能页不再等整城目录下载数秒
@@ -3457,7 +3542,7 @@ module.exports = {
   sortLocalList, sortLocalStores, groupHotelStores, pickHotelRepresentative, isHourlyHotelPkg, frontloadDistinctStores, setLocalSortSeed, effectiveLocalSeed, habitScoreOf, localPriceTier, LOCAL_NEAR_KM,
   homeCategories, inHomeCategory, homeFeed, homeBrands, homePlatforms, HOME_PLATFORMS, bigBrandOf, brandTier, BRAND_TIER, LOCAL_LIFE_SCENES,
   isNationwideOffer, isFairPrice, dedupeOffers, dedupeOffersExact, soldNumber, ecCategories,
-  beanBadgeText, shareBadgeText, searchScore,
+  beanBadgeText, shareBadgeText, finalPriceBadge, searchScore,
   isHighValueActivity, rewardLabelOf, benefitGroupOf, brandDeals, brandDealOf, brandLogoOf,
   activityAvailableInCity, brandDealForCity
 };

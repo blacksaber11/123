@@ -14,9 +14,10 @@
       <view class="er-info">
         <view class="er-name" wx:if="{{item.storeName}}">{{item.storeName}}</view>
         <view class="er-title-tx">{{item.title}}</view>
-        <view class="er-beans" wx:if="{{item.beansText || item.afterText}}">
+        <view class="er-beans" wx:if="{{item.beansText || item.finalText || item.shareText}}">
           <text class="er-bean" wx:if="{{item.beansText}}">{{item.beansText}}</text>
-          <text class="er-after" wx:if="{{item.afterText}}">{{item.afterText}}</text>
+          <text class="er-after" wx:if="{{item.finalText}}">{{item.finalText}}</text>
+          <text class="er-bean" wx:if="{{item.shareText}}">{{item.shareText}}</text>
         </view>
         <view class="er-bottom">
           <view class="er-price"><text class="er-rmb">¥</text>{{item.price}}</view>

@@ -203,8 +203,9 @@
               <text wx:if="{{item.commentsText}}">{{item.commentsText}}</text>
               <text wx:if="{{item.goodRateText}}">{{item.goodRateText}}</text>
             </view>
-            <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+            <view class="bean-line" wx:if="{{item.beansText || item.finalText || item.shareText}}">
               <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+              <text class="bean-after" wx:if="{{item.finalText}}">{{item.finalText}}</text>
               <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
             </view>
             <view class="ec-bottom">
@@ -351,8 +352,9 @@
           <view class="prod-info">
             <view class="pt">{{item.title}}</view>
             <view class="product-spec nowrap">{{item.subText}}</view>
-            <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+            <view class="bean-line" wx:if="{{item.beansText || item.finalText || item.shareText}}">
               <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+              <text class="bean-after" wx:if="{{item.finalText}}">{{item.finalText}}</text>
               <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
             </view>
             <view class="prod-bottom">
@@ -405,8 +407,9 @@
           <view class="prod-tags">
             <text class="badge" wx:for="{{item.tags}}" wx:for-item="t" wx:key="*this">{{t}}</text>
           </view>
-          <view class="bean-line" wx:if="{{item.beansText || item.shareText}}">
+          <view class="bean-line" wx:if="{{item.beansText || item.finalText || item.shareText}}">
             <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+            <text class="bean-after" wx:if="{{item.finalText}}">{{item.finalText}}</text>
             <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
           </view>
           <view class="prod-bottom">
@@ -435,6 +438,11 @@
             <view class="pt">{{item.title}}</view>
             <view class="product-spec nowrap">{{item.subText}}</view>
             <view class="product-spec nowrap rec-tag-line" wx:if="{{item.tagText}}"><text class="badge rec-tag">{{item.tagText}}</text></view>
+            <view class="bean-line" wx:if="{{item.beansText || item.finalText || item.shareText}}">
+              <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
+              <text class="bean-after" wx:if="{{item.finalText}}">{{item.finalText}}</text>
+              <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
+            </view>
             <view class="prod-bottom"><view class="price-line"><text class="price">¥{{item.price}}</text><text class="price-ori">¥{{item.origPrice}}</text></view><button class="btn xs orange" catchtap="openProduct" data-id="{{item.id}}">去看看</button></view>
           </view>
         </view>

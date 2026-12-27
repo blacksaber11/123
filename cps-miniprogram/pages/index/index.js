@@ -54,7 +54,7 @@ function cardView(p, hideDist) {
     emoji: p.emoji, bg: p.bg,
     beansText: catalog.beanBadgeText(p),
     shareText: catalog.shareBadgeText(p),
-    afterText: netPrice > 0 && netPrice < priceNum ? ('返后约 ¥' + (Math.round(netPrice * 100) / 100)) : '',
+    finalText: catalog.finalPriceBadge(p) || (netPrice > 0 && netPrice < priceNum ? ('到手约 ¥' + (Math.round(netPrice * 100) / 100)) : ''),
     saved: saved > 0 ? saved.toFixed(1) : ''
   };
 }

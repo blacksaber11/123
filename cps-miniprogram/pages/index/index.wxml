@@ -116,9 +116,10 @@
               <view class="hg-store" wx:if="{{item.storeName}}">{{item.storeName}}</view>
               <view class="hg-title">{{item.title}}</view>
               <view class="hg-spec" wx:if="{{item.metaText}}">{{item.metaText}}</view>
-              <view class="bean-line" wx:if="{{item.beansText || item.afterText}}">
+              <view class="bean-line" wx:if="{{item.beansText || item.finalText || item.shareText}}">
                 <text class="bean-tag" wx:if="{{item.beansText}}">{{item.beansText}}</text>
-                <text class="bean-after" wx:if="{{item.afterText}}">{{item.afterText}}</text>
+                <text class="bean-after" wx:if="{{item.finalText}}">{{item.finalText}}</text>
+                <text class="bean-share" wx:if="{{item.shareText}}">{{item.shareText}}</text>
               </view>
               <view class="hg-bottom">
                 <view class="hg-price"><text class="rmb">¥</text>{{item.price}}</view>

@@ -33,21 +33,40 @@ const PLACEHOLDERS = {
   software: '搜会员卡券，例如 视频、音乐'
 };
 
+/** 重新进入功能页时的默认筛选/搜索状态：不保留上次搜索词、品类、平台、排序、价格/距离筛选与查券内容 */
+function defaultSceneFilters(key) {
+  const loc = location.cached() || location.current() || {};
+  const exact = !!(loc && loc.precise && loc.lat != null && loc.lng != null);
+  return {
+    kw: '', cat: '全部', movieCat: '全部',
+    sort: '综合', sortKey: 'default',
+    priceBand: '全部',
+    distBand: (key === 'hotel' && exact) ? '5' : '不限',
+    sortMenuOpen: false, filterDrawerOpen: false,
+    ptMode: 'keyword', ptText: '', ptSearched: false, ptLoading: false,
+    ptLookupNote: '', ptError: '', ptResults: [], ptResultTotal: 0, ptPlatform: '', ptPlatforms: [],
+    ecTaobao: false, ecTaobaoBlocked: false, couponExpanded: false
+  };
+}
+
 /* 平台 Tab 记忆：每个场景记住用户上次选择；默认平台与可选项由中台下发配置决定 */
 const LAST_PLATFORM_PREFIX = 'cps_last_platform_';
-function pickPlatform(key, platforms, current) {
+function pickPlatform(key, platforms, current, ignoreSaved) {
   const list = platforms || [];
   if (current && list.indexOf(current) >= 0) return current;
-  let saved = '';
-  try { saved = wx.getStorageSync(LAST_PLATFORM_PREFIX + key) || ''; } catch (e) { saved = ''; }
-  if (saved && list.indexOf(saved) >= 0) return saved;
+  if (!ignoreSaved) {
+    let saved = '';
+    try { saved = wx.getStorageSync(LAST_PLATFORM_PREFIX + key) || ''; } catch (e) { saved = ''; }
+    if (saved && list.indexOf(saved) >= 0) return saved;
+  }
   const prefer = catalog.getDefaultPlatform(key);
   if (prefer && list.indexOf(prefer) >= 0) return prefer;
   return list[0] || '';
 }
 
 /** 解析某场景的页面平台选项（中台配置优先；未配置时从商品平台推导兜底） */
-function resolvePlatformTabs(key, current) {
+function resolvePlatformTabs(key, current, opts) {
+  const ignoreSaved = !!(opts && opts.ignoreSaved);
   const show = catalog.getShowPlatformTabs(key);
   let tabs = catalog.getScenePlatformTabs(key);
   let values = tabs.map(t => t.value);
@@ -60,7 +79,7 @@ function resolvePlatformTabs(key, current) {
   }
   let platform = '';
   if (show) {
-    platform = pickPlatform(key, values, current || '') || catalog.getDefaultPlatform(key) || values[0] || '';
+    platform = pickPlatform(key, values, current || '', ignoreSaved) || catalog.getDefaultPlatform(key) || values[0] || '';
   } else {
     const cur = String(current || '');
     if (cur && (!values.length || values.indexOf(cur) >= 0)) platform = cur;
@@ -233,7 +252,7 @@ function cardView(p) {
     gbCls: gbTag ? catalog.groupbuyCls(p.platform) : '',
     beansText: catalog.beanBadgeText(p),
     shareText: catalog.shareBadgeText(p),
-    finalText: (Number(p.estimateBeans) > 0 && p.finalPrice !== undefined && p.finalPrice !== '') ? ('到手约 ¥' + p.finalPrice) : '',
+    finalText: catalog.finalPriceBadge(p),
     cta: isWm ? ('去' + wmShort + '下单') : (isHotel ? ctaFor(p, '去美团预订') : (isTicket ? ctaFor(p, '去美团购票') : (gbTag ? ('去' + gbTag + '下单') : (CTA_TEXT[p.scene] || '去看看'))))
   };
 }
@@ -437,6 +456,7 @@ function offerView(o) {
     rating: o.rating ? '★ ' + o.rating : '',
     taobao: !!o.taobao,
     beansText: catalog.beanBadgeText(o),
+    finalText: catalog.finalPriceBadge(o),
     shareText: catalog.shareBadgeText(o),
     cta: info.type === 'copy_code' ? '复制淘口令' : (info.type === 'direct' ? ('去' + o.platform + '下单') : ('领券去' + o.platform))
   };
@@ -553,7 +573,8 @@ Page({
       wx.redirectTo({ url: '/pages/rebate/rebate' });
       return;
     }
-    this.setData({
+    const initPlat = resolvePlatformTabs(sc.key, '', { ignoreSaved: true });
+    this.setData(Object.assign({}, defaultSceneFilters(sc.key), {
       key: sc.key,
       scene: sc,
       note: catalog.SCENE_NOTES[sc.key] || '',
@@ -563,8 +584,12 @@ Page({
       productFirst: sc.key === 'groupbuy' || sc.key === 'waimai' || sc.key === 'instant' || sc.key === 'hotel' || sc.key === 'ticket',
       placeholder: PLACEHOLDERS[sc.key] || '搜索优惠',
       cats: SCENE_CATS[sc.key] || ['全部'],
+      platform: initPlat.platform,
+      platforms: initPlat.values,
+      platformTabs: initPlat.tabs,
+      platformLabel: initPlat.label,
       recoSeed: Math.floor(Math.random() * 997) + 1
-    });
+    }));
     wx.setNavigationBarTitle({ title: sc.name || '优惠频道' });
     // 同城 + 同频道快照秒开：先展示上次内容，再后台静默刷新，避免跳转后先看到空白页
     try {
@@ -573,9 +598,9 @@ Page({
       if (cached && cached.key === sc.key) {
         this._hasView = true;
         const base = this.data;
-        // 平台选项与默认平台随中台配置动态化：旧快照里的平台若已不在配置中，自动回落到默认平台
-        const snap = resolvePlatformTabs(sc.key, cached.platform || '');
-        this.setData(Object.assign({}, cached, {
+        // 重新打开功能页不保留上次搜索词/筛选条件/平台 Tab：快照只做首屏秒开，筛选与搜索状态统一回到默认
+        const snap = resolvePlatformTabs(sc.key, '', { ignoreSaved: true });
+        this.setData(Object.assign({}, cached, defaultSceneFilters(sc.key), {
           key: sc.key, scene: sc, note: catalog.SCENE_NOTES[sc.key] || '',
           isTravel: sc.key === 'travel', isPriceTool: sc.key === 'price-tool', isEc: sc.key === 'ec',
           productFirst: sc.key === 'groupbuy' || sc.key === 'waimai' || sc.key === 'instant' || sc.key === 'hotel' || sc.key === 'ticket',
@@ -589,6 +614,9 @@ Page({
         }), () => {
           this._couponActs = this.data.acts || [];
           this._couponQuick = this.data.quickEntries || [];
+          this._userPickedDist = false;
+          this._ptLookupViews = null;
+          this._ptAll = null;
           this.applyCouponView();
         });
       }
@@ -628,17 +656,28 @@ Page({
     }
     wx.navigateTo({ url: '/pages/city/city' });
   },
-  /** 从主页重新进入频道页时，清空上次搜索词与品类选择，需重新输入、重新选择 */
+  /** 从主页重新进入频道页时恢复默认状态：清空搜索词、品类、排序、价格/距离筛选与查券结果，平台回到默认 Tab */
   _maybeResetOnHome() {
     const app = getApp();
     const seq = (app && app.globalData && app.globalData.homeSeq) || 0;
     if (this._homeSeq === seq) return;
     this._homeSeq = seq;
     const d = this.data;
-    if (!d.kw && d.cat === '全部' && d.movieCat === '全部') return;
+    if (!d.key) return;
     this._searchSeq = (this._searchSeq || 0) + 1;
+    this._userPickedDist = false;
+    this._ptLookupViews = null;
+    this._ptAll = null;
     if (catalog.clearRemoteSearch) catalog.clearRemoteSearch();
-    this.setData({ kw: '', cat: '全部', movieCat: '全部' });
+    const snap = resolvePlatformTabs(d.key, '', { ignoreSaved: true });
+    this._listShown = PAGE_SIZE;
+    this._offerShown = PAGE_SIZE;
+    this.setData(Object.assign({}, defaultSceneFilters(d.key), {
+      platform: snap.platform,
+      platforms: snap.values,
+      platformTabs: snap.tabs,
+      platformLabel: snap.label
+    }), () => { try { this.applyFilters(); } catch (e) { /* 忽略 */ } });
   },
   async refresh(force) {
     if (force) {
@@ -807,7 +846,10 @@ Page({
     try {
       const key = this.data.key;
       if (!key) return;
-      const snap = Object.assign({}, this.data, { loading: false, loadingText: '', loadingMore: false, bounce: false });
+      // 快照只用于首屏秒开：不保存搜索词与筛选条件，避免下次打开还原上次筛选状态
+      const snap = Object.assign({}, this.data, defaultSceneFilters(key), {
+        loading: false, loadingText: '', loadingMore: false, bounce: false
+      });
       pageCache.set('scene:' + key + ':' + String(city || ''), snap);
     } catch (e) { /* 忽略快照写入异常 */ }
   },
@@ -1117,11 +1159,16 @@ Page({
   clearFilters() {
     this._searchSeq = (this._searchSeq || 0) + 1;
     this._userPickedDist = false;
+    this._ptLookupViews = null;
+    this._ptAll = null;
     if (catalog.clearRemoteSearch) catalog.clearRemoteSearch();
+    const snap = resolvePlatformTabs(this.data.key, '', { ignoreSaved: true });
     this.setData({
-      kw: '', cat: '全部', movieCat: '全部', platform: '', sort: '综合',
-      sortKey: 'default', priceBand: '全部', distBand: this._defaultDistBand(),
-      sortMenuOpen: false, filterDrawerOpen: false
+      kw: '', cat: '全部', movieCat: '全部',
+      platform: snap.platform, platforms: snap.values, platformTabs: snap.tabs, platformLabel: snap.label,
+      sort: '综合', sortKey: 'default', priceBand: '全部', distBand: this._defaultDistBand(),
+      sortMenuOpen: false, filterDrawerOpen: false,
+      ptMode: 'keyword', ptText: '', ptSearched: false, ptLoading: false, ptLookupNote: '', ptError: '', ptResults: [], ptResultTotal: 0, ptPlatform: '', ptPlatforms: []
     }, () => this.applyFilters());
   },
   /* ===== 空态推荐：分类/平台匹配 + 本地候选 + 服务端同场景兜底 ===== */
