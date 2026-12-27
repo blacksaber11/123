@@ -56,6 +56,7 @@ Page({
     platform: '',
     platforms: [],
     brandMode: false,
+    brandNearby: false,
     brand: '',
     brandDeal: null,
     brands: [],
@@ -80,8 +81,8 @@ Page({
     this._brand = safeDecode(query && query.brand);
     this._all = [];
     this._shown = 0;
-    // 大牌详情：点某个品牌窗口进来只展示该品牌的商品
-    const title = this._brand ? this._brand : info.name;
+    // 大牌详情：点某个品牌窗口进来只展示该品牌的商品；大牌总览页标题为「附近大牌」
+    const title = this._brand ? this._brand : (cat === 'brand' ? '附近大牌' : info.name);
     if (wx.setNavigationBarTitle) wx.setNavigationBarTitle({ title });
     this.setData({ cat, name: title, brand: this._brand, recoSeed: Math.floor(Math.random() * 997) + 1 });
     // 先用上次列表快照秒开，再后台刷新最新数据；但正在按 IP 识别城市时不展示旧城市/旧快照
@@ -142,6 +143,7 @@ Page({
       }
       this.setData({
         platforms: [], platform: brandPlatform, brandMode: true, brandDeal: null, brands: wins,
+        brandNearby: wins.some(b => b.nearestKm !== null && b.nearestKm !== undefined),
         items: [], total: wins.length,
         loading: false
       });

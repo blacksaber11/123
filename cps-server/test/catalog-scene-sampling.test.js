@@ -56,7 +56,7 @@ test('同步目录本地场景分别取样：团购占满时不挤掉酒店/景�
   const deltaSince = Date.now() - 1;
   const removedProduct = await ctx.store.get('products', removedId);
   await ctx.store.update('products', removedId, { status: 'offline', updatedAt: Date.now() }, { expectedVersion: removedProduct._v });
-  const delta = await catalog.syncCatalogPublic(ctx, null, { city, light: '1', v: '10', since: deltaSince });
+  const delta = await catalog.syncCatalogPublic(ctx, null, { city, light: '1', v: String(res.catalogVersion || 11), since: deltaSince });
   assert.ok(delta.removedIds.includes(removedId), '增量同步应通知客户端删除已下架商品');
   // 列表接口（登录用户）也不应再因默认价格治理把大量商品隐藏
   const user = await ctx.store.insert('users', 'u_scene_1', {

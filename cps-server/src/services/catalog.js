@@ -55,6 +55,10 @@ async function warmCityCatalog(ctx, city, opts = {}) {
     dataOk = !!(rec && ((Number(rec.richVersion) || 0) >= cityCatalog.CATALOG_VERSION
       || (Number(rec.fastVersion) || 0) >= cityCatalog.FAST_VERSION));
   } catch (e) { rec = null; hasData = false; dataOk = false; }
+  // 离线静态快照生成等批量读取场景：只读现有目录，不触发后台城市同步（否则 300 城批量读取会排满同步队列与写库 IO）
+  if (opts.noSync) {
+    return { count: Number(rec && rec.count) || 0, dataOk, syncing: cityCatalog.isCitySyncing(city.name) };
+  }
   // 用户选择城市后按需走轻量快同步：先落库榜单+高频品类，再后台补齐完整目录
   const task = cityCatalog.ensureCitySynced(ctx, city.name, { fast: true });
   if (!hasData) {
@@ -645,6 +649,10 @@ async function listProductsPublic(ctx, user, query = {}) {
   const parsedSearch = keyword ? parseSearchQuery(keyword) : null;
   const liveKeyword = parsedSearch && parsedSearch.changed && parsedSearch.corrected ? parsedSearch.corrected : keyword;
   const excludeTaobao = query.excludeTaobao === '1' || query.excludeTaobao === true;
+  // 同城查返利快速检索：沿 idx_products_kw_city（含 search_short 覆盖列）按权重顺序扫，命中即停
+  const cityLikeFast = query.cityLikeFast === true || query.cityLikeFast === '1';
+  // 严格模式：粘贴完整商品标题时要求全部二元组同时命中，直接锁定目标商品
+  const strictTokens = query.strictTokens === true || query.strictTokens === '1';
   // 门店名类关键词（十足便利店/好想来/完整分店名等）：本地改用“城市候选池 + 内存相关度 + 实时门店”，
   // 不在每个场景各跑一遍全文 MATCH（长店名会让 MySQL 扫描数十秒），也不混入全国电商噪音。
   const storeLikeKeyword = !!keyword && storeIndex.shouldFocusStore(keyword);
@@ -681,7 +689,7 @@ async function listProductsPublic(ctx, user, query = {}) {
   }
   const policy = await getProductPolicy(ctx.store);
   const userCtx = userCacheTag(user);
-  const cacheKey = `catalog:list:${userCtx}:${policyFingerprint(policy)}:${JSON.stringify([where.scene || '', where.platform || '', where.category || '', where.channelKey || '', cityName, keyword.toLowerCase(), sort, excludeTaobao ? 1 : 0, minPriceCents === null ? '' : minPriceCents, maxPriceCents === null ? '' : maxPriceCents, page, pageSize, nearby ? `${nearby.gridKey}:${nearby.radiusKm}` : '']) }`;
+  const cacheKey = `catalog:list:${userCtx}:${policyFingerprint(policy)}:${JSON.stringify([where.scene || '', where.platform || '', where.category || '', where.channelKey || '', cityName, keyword.toLowerCase(), sort, excludeTaobao ? 1 : 0, cityLikeFast ? 1 : 0, strictTokens ? 1 : 0, minPriceCents === null ? '' : minPriceCents, maxPriceCents === null ? '' : maxPriceCents, page, pageSize, nearby ? `${nearby.gridKey}:${nearby.radiusKm}` : '']) }`;
   // 关键词搜索时实时向美团检索当前城市可售套餐并落库，保证任意门店/品类/外卖套餐都能搜到；
   // 只等待很短预算（350ms）：超时先返回库里已有结果并标记 livePending，实时检索在后台继续，
   // 落库完成后失效当前缓存键，客户端稍后静默刷新即可补上新检索到的商品，避免每次搜索被外部接口拖到 7~10 秒
@@ -718,7 +726,8 @@ async function listProductsPublic(ctx, user, query = {}) {
         search: keyword ? {
           keyword,
           fields: ['title', 'spec', 'brand', 'platform', 'category'],
-          tokenGroups: parsedSearch ? parsedSearch.tokenGroups : undefined
+          tokenGroups: parsedSearch ? parsedSearch.tokenGroups : undefined,
+          andTokens: strictTokens || undefined
         } : undefined,
         orderBy, orderDir, limit: candidateLimit, offset: 0,
         skipCount: true
@@ -1003,8 +1012,23 @@ async function listProductsPublic(ctx, user, query = {}) {
       }
     } else {
       // 未指定场景：附近网格 + 当前城市全部本地品类（外卖/到店/酒店/门票/闪购）合并去重，全国场景单独取，统一排序分页
-      const keywordCityFast = !!keyword && !!cityName;
+      const keywordCityFast = !!keyword && !!cityName && !cityLikeFast;
       const localPromise = (async () => {
+        if (cityLikeFast && keyword && cityName) {
+          // 同城 LIKE 快速检索（查返利）：沿 (status, city, catalogScope, sortWeight, search_short) 覆盖索引按权重顺序扫描，
+          // 索引内完成 LIKE 过滤，命中 LIMIT 即停，毫秒级且能命中全城任意商品（不受头部候选池限制）
+          const spec = citySpec({}, Math.min(240, Math.max(80, pageSize * 8)));
+          spec.likeSearch = true;
+          spec.skipLikeOrder = true;
+          spec.forceIndex = 'idx_products_kw_city';
+          spec.maxExecutionMs = Math.max(800, keywordMaxMs);
+          const r = await ctx.store.query('products', spec).catch((e) => {
+            if (isQueryTimeoutError(e)) return { items: [] };
+            throw e;
+          });
+          const items = r && r.items ? r.items : [];
+          return { items, total: items.length };
+        }
         if (keywordCityFast) {
           // 同城全场景关键词：SQL 侧按城市顺序做 LIKE 排序会扫全城并 filesort（百万级库实测单次 10~180 秒），
           // 改为按城市+场景权重索引各取头部候选，在内存做相关度排序
@@ -1043,7 +1067,7 @@ async function listProductsPublic(ctx, user, query = {}) {
       const [localRes, natRes] = await Promise.all([
         localPromise,
         // 门店名搜索/同城关键词只聚焦本地结果，不混入全国电商全文检索（百万行级扫描且与本地场景无关）
-        (storeLikeKeyword || keywordCityFast) ? Promise.resolve({ items: [], total: 0 }) : queryNationalScenes((sc, ck) => baseSpec(ck ? { scene: sc, channelKey: ck } : { scene: sc }, undefined, true))
+        (storeLikeKeyword || keywordCityFast || cityLikeFast) ? Promise.resolve({ items: [], total: 0 }) : queryNationalScenes((sc, ck) => baseSpec(ck ? { scene: sc, channelKey: ck } : { scene: sc }, undefined, true))
       ]);
       res = mergeSorted(localRes, natRes);
     }
@@ -1685,7 +1709,8 @@ async function syncCatalogPublic(ctx, user, query = {}) {
       cityWarm = { count: 0, dataOk: true, syncing: false };
       if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: 0 });
     } else {
-      cityWarm = await warmCityCatalog(ctx, city, bootstrap ? { waitMs: 300 } : undefined);
+      const noSync = query.noSync === '1' || query.noSync === 1 || query.noSync === true;
+      cityWarm = await warmCityCatalog(ctx, city, Object.assign({ noSync }, bootstrap ? { waitMs: 300 } : {}));
       // 附近首屏不再阻塞完整目录：最多等 0.6 秒，避免带坐标切换城市时全量同步被附近同步拖慢
       if (coords) nearby = await resolveNearbyFast(ctx, city, query, { waitMs: bootstrap ? 0 : 600 });
     }
@@ -1995,13 +2020,13 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   if (!fullMode && since > 0) {
     try {
       const staleSpecs = [];
-      if (queryCityName) staleSpecs.push({ where: { city: queryCityName, catalogScope: 'city' } });
-      staleSpecs.push({ where: { catalogScope: 'city' }, in: { scene: NATIONAL_SCENES } });
-      if (nearby) staleSpecs.push({ where: { catalogScope: 'nearby', nearbyGrid: nearby.gridKey } });
+      if (queryCityName) staleSpecs.push({ where: { city: queryCityName, catalogScope: 'city' }, forceIndex: 'idx_products_city_scope_updated' });
+      staleSpecs.push({ where: { catalogScope: 'city' }, in: { scene: NATIONAL_SCENES }, forceIndex: 'idx_products_updated' });
+      if (nearby) staleSpecs.push({ where: { catalogScope: 'nearby', nearbyGrid: nearby.gridKey }, forceIndex: 'idx_products_scope_grid_updated' });
       // 必须强制走 updated_at 索引并按时间倒序取最近变更：否则会全表扫描 200 万行（实测长达 20 分钟）
-      const staleLists = await Promise.all(staleSpecs.map(({ where, in: inFields }) => ctx.store.query('products', {
+      const staleLists = await Promise.all(staleSpecs.map(({ where, in: inFields, forceIndex }) => ctx.store.query('products', {
         where, in: inFields, range: { updatedAt: { gte: since } },
-        orderBy: 'updatedAt', orderDir: 'desc', forceIndex: 'idx_products_updated',
+        orderBy: 'updatedAt', orderDir: 'desc', forceIndex,
         limit: 1200, offset: 0, skipCount: true, maxExecutionMs: 2500
       }).catch(() => ({ items: [] }))));
       removedIds = staleLists.flatMap(r => r.items || [])
@@ -3143,6 +3168,8 @@ async function lookupPaste(ctx, user, input) {
     } catch (e) { /* 短链展开失败时按原文继续 */ }
   }
   const keyword = cleanPasteKeyword(text);
+  // 同城查返利：客户端带当前城市（如“桂林市”），美团等本地生活商品按同城覆盖索引快速检索
+  const lookupCity = String(input.city || '').trim().slice(0, 30);
   const maxResults = Math.max(1, Math.min(50, Number(policy.lookupMaxResults) || 20));
   const base = {
     sourcePlatform, platformKey, itemId, token, keyword,
@@ -3183,6 +3210,25 @@ async function lookupPaste(ctx, user, input) {
     let exactMatches = [];
     let matches = [];
     const extraNotes = [];
+    // 同城商品关键词检索（粘贴标题查返利）：先严格全二元组命中（锁定完整标题对应的商品），无结果再用宽松匹配兜底；
+    // 平台过滤放在内存做（SQL 里带 platform 条件无法走 idx_products_kw_city 覆盖索引，需要逐行回表读平台字段，慢且易超时）
+    const cityKeywordSearch = async (kw, platformName, pageSize) => {
+      const opts = { keyword: kw, city: lookupCity, excludeTaobao: true, cityLikeFast: true, sort: 'relevance', pageSize, maxExecutionMs: 2000, skipLiveSearch: true };
+      const filterPlat = (items) => {
+        if (!platformName) return items || [];
+        return (items || []).filter(p => {
+          const pl = String((p && p.platform) || '');
+          return pl === platformName || pl.includes(platformName) || (platformName === '美团' && /^美团/.test(pl));
+        });
+      };
+      let r = await listProductsPublic(ctx, user, Object.assign({}, opts, { strictTokens: true })).catch(() => ({ items: [] }));
+      let list = filterPlat(r.items);
+      if (list.length) return { items: list };
+      r = await listProductsPublic(ctx, user, opts).catch(() => ({ items: [] }));
+      list = filterPlat(r.items);
+      if (list.length) return { items: list };
+      return searchPublicByKeyword(ctx, user, Object.assign({}, opts, { platform: platformName || undefined, skipLiveSearch: false, probeLimit: 1 })).catch(() => ({ items: [] }));
+    };
     // 优先反查本平台自己生成的口令 / 购买链接 / 点击记录：电商板块找到的商品复制回查返利应能精确命中
     try {
       const urlM = String(text).match(/https?:\/\/[^\s]+/i);
@@ -3263,9 +3309,14 @@ async function lookupPaste(ctx, user, input) {
       } else if (platformKey === 'jd' || platformKey === 'meituan' || platformKey === 'pdd') {
         // 按平台族检索（同时覆盖直连商品与聚合渠道导入商品）
         const platformName = platformKey === 'jd' ? '京东' : (platformKey === 'meituan' ? '美团' : '拼多多');
-        res = keyword
-          ? await searchPublicByKeyword(ctx, user, { keyword, platform: platformName, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS })
-          : await listProductsPublic(ctx, user, { platform: platformName, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS }).catch(() => ({ items: [] }));
+        if (platformKey === 'meituan' && lookupCity && keyword) {
+          // 美团商品是分城目录（180 万行），无城市全局关键词会超时扫表；带当前城市走同城覆盖索引快速检索
+          res = await cityKeywordSearch(keyword, '美团', maxResults);
+        } else {
+          res = keyword
+            ? await searchPublicByKeyword(ctx, user, { keyword, platform: platformName, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS })
+            : await listProductsPublic(ctx, user, { platform: platformName, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS }).catch(() => ({ items: [] }));
+        }
       } else {
         res = keyword
           ? await searchPublicByKeyword(ctx, user, { keyword, channelKey: platformKey, pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS })
@@ -3292,7 +3343,11 @@ async function lookupPaste(ctx, user, input) {
               res = await listProductsPublic(ctx, user, { keyword: ukw, platform: '淘宝', channelKey: 'jutuike', pageSize: maxResults, maxExecutionMs: UNION_MAX_MS }).catch(() => ({ items: [] }));
             } else if (platformKey === 'jd' || platformKey === 'meituan' || platformKey === 'pdd') {
               const platformName = platformKey === 'jd' ? '京东' : (platformKey === 'meituan' ? '美团' : '拼多多');
-              res = await searchPublicByKeyword(ctx, user, { keyword: ukw, platform: platformName, pageSize: maxResults, maxExecutionMs: UNION_MAX_MS });
+              if (platformKey === 'meituan' && lookupCity) {
+                res = await cityKeywordSearch(ukw, '美团', maxResults);
+              } else {
+                res = await searchPublicByKeyword(ctx, user, { keyword: ukw, platform: platformName, pageSize: maxResults, maxExecutionMs: UNION_MAX_MS });
+              }
             } else {
               res = await searchPublicByKeyword(ctx, user, { keyword: ukw, channelKey: platformKey, pageSize: maxResults, maxExecutionMs: UNION_MAX_MS });
             }
@@ -3311,7 +3366,8 @@ async function lookupPaste(ctx, user, input) {
         const hit = matches.find((m) => {
           const t = normTitle(m && (m.title || m.hotelName));
           if (!t || t.length < 6) return false;
-          return t === kwN || t.includes(kwN) || kwN.includes(t);
+          // 仅标题完全一致，或粘贴的是较长完整标题（≥8 字）且互相包含时才算精确命中，避免“火锅双人餐”这类短词被误判为精确商品
+          return t === kwN || (kwN.length >= 8 && (t.includes(kwN) || kwN.includes(t)));
         });
         if (hit) {
           exactMatches = [hit];
@@ -3435,14 +3491,25 @@ async function lookupPaste(ctx, user, input) {
   }
   // 纯关键词查返利：按已接入渠道并行做小范围索引扫描（每路 ≤1.2 秒硬超时），
   // 避免单条全局全文/全表扫描把查返利拖到 30 秒以上（Nginx 504）
+  // 带当前城市时优先同城全场景快速检索（能命中美团/本地生活全城商品），全国渠道只查小体量电商渠道，避免再扫 160 万行美团表
+  const kwTasks = [];
+  if (lookupCity) {
+    // 同城关键词检索：先严格全词命中（完整标题可直接锁定商品），无结果宽松兜底
+    kwTasks.push((async () => {
+      let r = await listProductsPublic(ctx, user, { keyword, city: lookupCity, excludeTaobao: true, cityLikeFast: true, strictTokens: true, sort: 'relevance', pageSize: maxResults, maxExecutionMs: 1500, skipLiveSearch: true }).catch(() => ({ items: [] }));
+      if ((r.items || []).length) return r;
+      r = await listProductsPublic(ctx, user, { keyword, city: lookupCity, excludeTaobao: true, cityLikeFast: true, sort: 'relevance', pageSize: maxResults, maxExecutionMs: 1500, skipLiveSearch: true }).catch(() => ({ items: [] }));
+      return r;
+    })());
+  }
   const kwChannels = Array.from(new Set([
     ...sellableChannelKeys(channels),
     'meituan', 'jd', 'haojingke', 'jutuike'
-  ])).filter(Boolean);
-  const kwResults = await Promise.all(kwChannels.map((ck) =>
+  ])).filter(ck => ck && !(lookupCity && ck === 'meituan'));
+  const kwResults = await Promise.all(kwTasks.concat(kwChannels.map((ck) =>
     listProductsPublic(ctx, user, { keyword, channelKey: ck, pageSize: maxResults, maxExecutionMs: 900, skipLiveSearch: true, excludeTaobao: true })
       .catch(() => ({ items: [] }))
-  ));
+  )));
   const mergedKw = [];
   const kwSeen = new Set();
   for (const r of kwResults) {
@@ -3459,17 +3526,47 @@ async function lookupPaste(ctx, user, input) {
     result = await searchPublicByKeyword(ctx, user, { keyword, pageSize: maxResults, maxExecutionMs: 900, probeLimit: 1 }).catch(() => ({ items: [] }));
   }
   const items = result.items || [];
+  // 直接粘贴完整商品标题（没有带平台前缀/链接）：若命中标题一致的已收录商品，直接给出“有返利 / 暂无返利”结论
+  const normK = (v) => String(v || '').toLowerCase().replace(/[\s【】\[\]()（）「」『』，。,.!?！？、~～:：\-_/\\|]+/g, '');
+  const kwN = normK(keyword);
+  let exactKw = null;
+  if (kwN.length >= 4) {
+    exactKw = items.find((m) => {
+      const t = normK(m && (m.title || m.hotelName));
+      if (!t || t.length < 4) return false;
+      return t === kwN || (kwN.length >= 8 && (t.includes(kwN) || kwN.includes(t)));
+    }) || null;
+  }
+  let kwVerdict = items.length ? 'keyword' : 'not_found';
+  let kwHasRebate = null;
+  let kwSummary = items.length ? `按关键词为你找到 ${items.length} 件商品，点开可查看预计返金豆` : '未找到相关商品，换个关键词试试';
+  let orderedItems = items;
+  if (exactKw) {
+    orderedItems = [exactKw].concat(items.filter(it => it.id !== exactKw.id));
+    const beans = Number(exactKw.estimateBeans) || 0;
+    const amt = Number(exactKw.estimateAmount) || 0;
+    if (beans > 0) {
+      kwVerdict = 'has_rebate'; kwHasRebate = true;
+      kwSummary = `有返利：预计返 ${beans} 金豆（约 ¥${amt}）`;
+    } else if (exactKw.rebateAvailable) {
+      kwVerdict = 'has_rebate'; kwHasRebate = true;
+      kwSummary = user ? '该商品支持返利，具体金豆以下单后结算为准' : '该商品支持返利，登录后查看预计返多少金豆';
+    } else {
+      kwVerdict = 'no_rebate'; kwHasRebate = false;
+      kwSummary = '该商品暂未查到可返金豆';
+    }
+  }
   return {
     ...base,
     connected: null,
     supported: true,
-    matches: items,
-    couponAvailable: items.some(m => m.hasCoupon),
+    matches: orderedItems,
+    couponAvailable: orderedItems.some(m => m.hasCoupon),
     reason: 'keyword_search',
-    verdict: items.length ? 'keyword' : 'not_found',
-    hasRebate: null,
-    topMatch: items[0] || null,
-    summary: items.length ? `按关键词为你找到 ${items.length} 件商品，点开可查看预计返金豆` : '未找到相关商品，换个关键词试试',
+    verdict: kwVerdict,
+    hasRebate: kwHasRebate,
+    topMatch: orderedItems[0] || null,
+    summary: kwSummary,
     note: connectedPlatforms.length
       ? `已按关键词匹配 ${items.length} 件；支持粘贴${supportedNames}商品链接、淘口令或分享文案`
       : '当前暂无已接入可售平台，无法查券'

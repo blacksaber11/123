@@ -43,6 +43,8 @@ function normSpec(spec = {}) {
   let search = null;
   if (spec.search && spec.search.keyword && Array.isArray(spec.search.fields) && spec.search.fields.length) {
     search = { keyword: String(spec.search.keyword).toLowerCase(), fields: spec.search.fields.map(String) };
+    // 严格全词命中（粘贴完整商品标题查返利）：所有二元组同时命中，锁定精确商品
+    if (spec.search.andTokens === true) search.andTokens = true;
     // 召回词分组（别名/拼音/同义词/二元组）：词内 OR、词间 AND
     if (Array.isArray(spec.search.tokenGroups)) {
       const groups = spec.search.tokenGroups
@@ -61,11 +63,14 @@ function normSpec(spec = {}) {
   const noIdOrder = spec.noIdOrder === true;
   const noOrder = spec.noOrder === true;
   const likeSearch = spec.likeSearch === true;
+  // skipLikeOrder：LIKE 检索不做「整词命中优先」排序，直接沿索引排序权重顺序扫描凑够 LIMIT 即停，
+  // 让同城查返利能在覆盖索引上边扫边过滤（无需回表、不 filesort）
+  const skipLikeOrder = spec.skipLikeOrder === true;
   const fulltextOrder = spec.fulltextOrder === true && !likeSearch && !!search && search.keyword.length >= 2;
   // 单条查询执行上限（毫秒）：通过 MySQL 优化器提示 MAX_EXECUTION_TIME 在服务端硬超时中止，
   // 避免百万级表上的大范围扫描/排序把连接池与磁盘 IO 拖垮，进而拖慢其它接口
   const maxExecutionMs = Math.max(0, Math.min(60000, Number(spec.maxExecutionMs) || 0));
-  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset, skipCount: spec.skipCount === true, fields, forceIndex, noIdOrder, noOrder, likeSearch, fulltextOrder, maxExecutionMs };
+  return { where, in: inMap, notIn: notInMap, range, search, orderBy: spec.orderBy || null, orderDir, limit, offset, skipCount: spec.skipCount === true, fields, forceIndex, noIdOrder, noOrder, likeSearch, skipLikeOrder, fulltextOrder, maxExecutionMs };
 }
 
 function matchesJs(doc, spec) {
@@ -296,7 +301,13 @@ function buildWhere(table, spec) {
       const groups = Array.isArray(spec.search.tokenGroups)
         ? spec.search.tokenGroups.map(g => (Array.isArray(g) ? g : []).filter(Boolean).slice(0, 8)).filter(g => g.length)
         : [];
-      if (groups.length) {
+      if (spec.search.andTokens === true) {
+        // 严格模式（粘贴完整商品标题查返利）：所有二元组同时命中，等价于精确标题子串匹配，
+        // 沿覆盖索引按权重扫描很快就能锁定目标商品，不会混入只命中一两个常见词的噪音
+        const tokens = likeTokens(keyword);
+        clauses.push(`(${tokens.map(() => `${haystack} LIKE ?`).join(' AND ')})`);
+        for (const t of tokens) params.push(`%${escapeLike(t)}%`);
+      } else if (groups.length) {
         // 多词检索：每个词内部 OR（别名/同义词/二元组），词与词之间 AND（类京东/淘宝多关键词同时命中）
         for (const group of groups) {
           clauses.push(`(${group.map(() => `${haystack} LIKE ?`).join(' OR ')})`);
@@ -391,8 +402,13 @@ function buildMysqlQuery(table, rawSpec) {
     const f = spec.orderBy ? assertField(spec.orderBy) : 'sortWeight';
     const d = colDef(table, f);
     const expr = f === 'id' ? 'id' : (d ? `\`${d.col}\`` : `JSON_EXTRACT(doc, '${jsonPath(f)}')`);
-    orderSql = ` ORDER BY (${haystack} LIKE ?) DESC, ${expr} ${dir}, id ${dir}`;
-    orderParams.push(`%${escapeLike(spec.search.keyword)}%`);
+    if (spec.skipLikeOrder) {
+      // 直接按权重列顺序扫描，命中 LIMIT 即提前结束（配合覆盖索引：索引里同时有条件列、权重列与 search_short）
+      orderSql = ` ORDER BY ${expr} ${dir}, id ${dir}`;
+    } else {
+      orderSql = ` ORDER BY (${haystack} LIKE ?) DESC, ${expr} ${dir}, id ${dir}`;
+      orderParams.push(`%${escapeLike(spec.search.keyword)}%`);
+    }
   } else if (spec.orderBy) {
     const f = assertField(spec.orderBy);
     const d = colDef(table, f);

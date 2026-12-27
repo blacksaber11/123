@@ -1,5 +1,6 @@
 const catalog = require('../../utils/catalog');
 const API = require('../../utils/api');
+const location = require('../../utils/location');
 const share = require('../../utils/share');
 
 function moneyText(n) {
@@ -86,7 +87,9 @@ Page({
     try {
       // 尽量先静默登录，登录后可直接显示预计返多少金豆
       try { await API.ensureLogin(); } catch (e) { /* 游客态也可查询，只是不展示预计金豆 */ }
-      const res = (await API.lookupPaste(text)) || {};
+      // 带上当前定位城市：美团等本地生活商品按同城目录检索，才能匹配到用户正在浏览的同城商品
+      const curCity = String(((location.cached() || location.current() || {}).city) || '').trim();
+      const res = (await API.lookupPaste(text, { city: curCity })) || {};
       const rawMatches = Array.isArray(res.matches) ? res.matches : [];
       const normalized = [];
       rawMatches.forEach((m) => {

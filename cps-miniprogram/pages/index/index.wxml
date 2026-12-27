@@ -88,11 +88,12 @@
           </view>
           <view class="hgh-r">
             <text class="hgh-refresh" wx:if="{{grp.batchCount > 1}}" data-cat="{{grp.key}}" catchtap="rotateGroup">换一批</text>
-            <text class="hgh-more" wx:if="{{grp.expandable}}" data-cat="{{grp.key}}" catchtap="toggleGroupExpand">{{grp.expanded ? '收起' : '展开 ›'}}</text>
+            <text class="hgh-more" wx:if="{{grp.brandMode}}" catchtap="tapBrandAll">附近大牌 ›</text>
+            <text class="hgh-more" wx:elif="{{grp.expandable}}" data-cat="{{grp.key}}" catchtap="toggleGroupExpand">{{grp.expanded ? '收起' : '展开 ›'}}</text>
           </view>
         </view>
         <!-- 大牌推荐：一个品牌一个合集窗口，点进去只展示该品牌全国连锁通用券 -->
-        <view class="brand-tip" wx:if="{{grp.brandMode}}">{{isEmployee ? '全国连锁通用券 · 到手价低于直接购买' : '全国连锁通用券 · 到手价低于直接购买 · 下单再返金豆'}}</view>
+        <view class="brand-tip" wx:if="{{grp.brandMode}}">{{grp.nearbyBrands ? '附近大牌 · 按离您最近的门店优先 · 点击品牌查看全部套餐' : (isEmployee ? '全国连锁通用券 · 到手价低于直接购买' : '全国连锁通用券 · 到手价低于直接购买 · 下单再返金豆')}}</view>
         <view class="brand-grid" wx:if="{{grp.brandMode}}">
           <view class="brand-win" wx:for="{{grp.brands}}" wx:for-item="b" wx:key="name" data-brand="{{b.name}}" bindtap="openBrand">
             <view class="bw-logo">
@@ -100,7 +101,7 @@
             </view>
             <view class="bw-name">{{b.name}}</view>
             <view class="bw-deal" wx:if="{{b.dealLabel}}">{{b.dealLabel}}</view>
-            <view class="bw-count">{{b.count}} 个套餐券</view>
+            <view class="bw-count">{{b.nearestKmText ? b.nearestKmText + ' · ' : ''}}{{b.count}} 个套餐券</view>
             <view class="bw-beans" wx:if="{{b.beansText}}">{{b.beansText}}</view>
           </view>
         </view>
@@ -126,8 +127,8 @@
             </view>
           </view>
         </view>
-        <!-- 展开后还有更多：点这里进入分组页看完整列表 -->
-        <view class="group-more" wx:if="{{grp.expanded && grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" bindtap="tapGroupMore">查看全部 {{grp.total}} 个 ›</view>
+        <!-- 还有其他商品：点这里进入分组页看完整列表（下方承接猜你喜欢），首屏保持只展示 6 个 -->
+        <view class="group-more" wx:if="{{grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" bindtap="tapGroupMore">查看全部 {{grp.total}} 个 ›</view>
       </view>
       <view class="load-progress home-load-more" wx:if="{{loadingMore}}">
         <view class="lp-track"><view class="lp-fill"></view></view>

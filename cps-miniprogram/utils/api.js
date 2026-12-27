@@ -492,9 +492,37 @@ API.syncCatalog = function (loc, opts) {
   return API.request('GET', '/api/catalog/sync?' + parts.join('&'), undefined, { timeoutMs: Number(opts.timeoutMs) || 30000 });
 };
 
-/** 粘贴商品链接 / 淘口令 / 分享文案识别查券（后端解析平台与商品） */
-API.lookupPaste = function (text) {
-  return API.request('POST', '/api/search/lookup', { text: String(text || '') }, { signed: false, timeoutMs: 20000 });
+/**
+ * 城市目录静态快照：离线任务生成、Nginx/CDN 直出的整城轻量 JSON（与 /api/catalog/sync 返回结构一致）。
+ * 小程序冷启动优先拉静态快照，不再占用 Node 与 MySQL；缺失或失败时自动回退实时接口。
+ */
+API.staticCatalog = function (city, timeoutMs) {
+  const c = String(city || '').trim();
+  if (!c) return Promise.reject(new Error('缺少城市'));
+  const url = API.getBase() + '/catalog-static/' + encodeURIComponent(c) + '.json';
+  return new Promise((resolve, reject) => {
+    wx.request({
+      url,
+      method: 'GET',
+      timeout: Number(timeoutMs) || 9000,
+      header: { Accept: 'application/json' },
+      dataType: 'json',
+      success: (res) => {
+        const d = res && res.data;
+        if (res && res.statusCode === 200 && d && Array.isArray(d.items) && d.items.length) resolve(d);
+        else reject(new Error('静态目录不可用'));
+      },
+      fail: (e) => reject(new Error((e && e.errMsg) || '静态目录请求失败'))
+    });
+  });
+};
+
+/** 粘贴商品链接 / 淘口令 / 分享文案识别查券（后端解析平台与商品；city 用于同城检索美团等本地生活商品） */
+API.lookupPaste = function (text, opts) {
+  const o = opts || {};
+  const body = { text: String(text || '') };
+  if (o.city) body.city = String(o.city);
+  return API.request('POST', '/api/search/lookup', body, { signed: false, timeoutMs: Number(o.timeoutMs) || 20000 });
 };
 
 /** 全品类搜索：后端按关键词跨全部场景/平台检索，默认按匹配度 + 佣金优先排序 */

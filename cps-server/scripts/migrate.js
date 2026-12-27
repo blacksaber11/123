@@ -65,7 +65,9 @@ const INDEX_SPECS = {
     ['idx_products_status_item', '(g_status, g_itemId)'],
     ['idx_products_status_sku', '(g_status, g_skuId)'],
     ['idx_products_status_synthetic', '(g_status, g_synthetic)'],
-    ['idx_products_status_scene_showcase', '(g_status, g_scene, g_showcaseScore)']
+    ['idx_products_status_scene_showcase', '(g_status, g_scene, g_showcaseScore)'],
+    ['idx_products_city_scope_updated', '(g_status, g_city, g_catalogScope, g_updatedAt)'],
+    ['idx_products_scope_grid_updated', '(g_status, g_catalogScope, g_nearbyGrid, g_updatedAt)']
   ],
   orders: [
     ['idx_orders_status_settle', '(g_status, g_settleAt)'],

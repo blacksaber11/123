@@ -941,29 +941,9 @@ function stopWarmup() {
  * 避免服务重启/冷启动后每个城市的第一次搜索都要冷盘扫描整段索引（小内存云盘上可达十几秒）。
  */
 async function prewarmSearchIndex(ctx, opts = {}) {
-  const list = Array.isArray(opts.cities) && opts.cities.length ? opts.cities : WARM_PRIORITY;
-  const startedAt = Date.now();
-  let warmed = 0;
-  for (const name of list) {
-    const city = findCity(name);
-    if (!city) continue;
-    try {
-      const rec = await ctx.store.get('city_catalogs', city.name).catch(() => null);
-      if (!rec || (Number(rec.richVersion) || 0) < CATALOG_VERSION) continue;
-      await ctx.store.query('products', {
-        where: { status: 'active', city: city.name, catalogScope: 'city' },
-        search: { keyword: 'zzzzzz', fields: ['title', 'spec', 'brand', 'platform', 'category'] },
-        likeSearch: true,
-        forceIndex: 'idx_products_kw_city',
-        orderBy: 'sortWeight', orderDir: 'desc',
-        limit: 1, offset: 0, skipCount: true
-      });
-      warmed += 1;
-      await delay(200);
-    } catch (e) { /* 预热失败不影响业务 */ }
-  }
-  console.log(`[cityCatalog] search index prewarmed cities=${warmed} elapsed=${Date.now() - startedAt}ms`);
-  return { warmed };
+  // 已停用“整城 LIKE 扫描预热”：每个城市要扫完整段 idx_products_kw_city（大城数秒~数十秒），
+  // 每次服务重启/深度同步后批量跑会把磁盘 IO 打满拖慢线上接口；真实搜索请求会自然把索引页读进缓冲池。
+  return { warmed: 0, skipped: true };
 }
 
 module.exports = {

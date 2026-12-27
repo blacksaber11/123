@@ -1585,7 +1585,8 @@ Page({
     if (this.data.ptMode === 'paste') {
       this.setData({ ptError: '', ptLookupNote: '', ptLoading: true });
       try {
-        const res = await API.lookupPaste(text);
+        const curCity = String(((location.cached() || location.current() || {}).city) || '').trim();
+        const res = await API.lookupPaste(text, { city: curCity });
         const rawMatches = (res && Array.isArray(res.matches)) ? res.matches : [];
         const views = rawMatches.map(m => {
           const p = catalog.normalizeProduct(m);

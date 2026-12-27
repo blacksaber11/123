@@ -333,6 +333,15 @@ function computeRegionScope(products, loc) {
       scope
     };
   }
+  // 商品没有区县/街道标签时，按附近网格距离字段（distanceKm）判断：有附近商品就明确提示“已优先展示附近”
+  const nearCount = local.filter(p => p && p.distanceKm !== null && p.distanceKm !== undefined && Number.isFinite(Number(p.distanceKm))).length;
+  if (nearCount >= 4) {
+    return {
+      active: true, matchedLevel: 'nearby', fallbackLevel: 'nearby',
+      hint: `已优先展示您附近 3 公里内的商品（共 ${nearCount} 个，其余为${scope.city}全城推荐）`,
+      scope
+    };
+  }
   const areaName = scope.district || scope.street || scope.community;
   return {
     active: false, matchedLevel: 'city', fallbackLevel: 'city',
@@ -1401,7 +1410,14 @@ async function doLoad(force) {
     const syncVersion = Number(meta && meta.catalogVersion) || 8;
     // 同城切换小区/街道：主目录走增量（或首屏快照），附近商品单独走轻量 nearbyOnly 叠加当前网格，不再整城重新加载
     const hasCoords = !!(loc && loc.precise !== false && loc.lat !== null && loc.lat !== undefined && loc.lng !== null && loc.lng !== undefined);
-    const needNearOnly = !!(citySameRefresh && hasCoords && (metaCitySame ? canDelta : true));
+    // 静态快照优先：需要整城全量（无缓存/无增量）时先拉 Nginx/CDN 直出的静态 JSON（430KB gzip，毫秒级，不占 Node/MySQL），
+    // 1.8 秒内未返回或文件缺失则自动回退实时 /api/catalog/sync，保证可用性
+    const needStatic = !bootFresh && since === 0;
+    const staticReq = needStatic && API.staticCatalog ? API.staticCatalog(loc.city, 9000).catch(() => null) : null;
+    const needNearOnly = !!(
+      (citySameRefresh && hasCoords && (metaCitySame ? canDelta : true)) ||
+      (hasCoords && staticReq)
+    );
     const nearOnlyReq = needNearOnly
       ? API.syncCatalog(loc, { since: 0, v: syncVersion, light: 1, nearbyOnly: 1, timeoutMs: 8000 }).catch(() => null)
       : null;
@@ -1409,7 +1425,14 @@ async function doLoad(force) {
     const syncReq = bootFresh
       ? Promise.resolve(null)
       : loginGate
-        .then(() => {
+        .then(async () => {
+          if (staticReq) {
+            const snap = await Promise.race([
+              staticReq,
+              new Promise((resolve) => setTimeout(() => resolve(null), 1800))
+            ]);
+            if (snap && Array.isArray(snap.items) && snap.items.length) return snap;
+          }
           uTag = userCacheTag();
           return API.syncCatalog(loc, { since, v: syncVersion, light: 1 });
         })
@@ -1510,7 +1533,10 @@ async function doLoad(force) {
         state.needsFull = false;
         state.deltaCount = incoming.length + nearItems.length;
       } else {
-        products = incoming.concat(nearItems.filter(n => !incoming.some(x => x.id === n.id)));
+        // 附近网格商品与同城目录同 id 时用附近记录覆盖（补齐距离/地址字段），其余同城商品保留
+        const nearById = new Map();
+        nearItems.forEach(n => { if (n && n.id) nearById.set(n.id, n); });
+        products = incoming.map(p => nearById.get(p.id) || p).concat(nearItems.filter(n => !incoming.some(x => x.id === n.id)));
         // 无缓存首次打开/切换城市时 bootstrap 已先展示了首批商品：若全量同步刚好在分批落库空窗期返回空，保留已有商品不闪空
         if (!products.length && state.products.length && cityStillSyncing) {
           products = state.products;
@@ -1633,9 +1659,19 @@ async function doLoad(force) {
       notifyUpdate();
       (async () => {
         if (firstRes.type !== 'home') { try { await pendingHome; } catch (e) { /* 首页兜底失败不影响目录同步 */ } }
-        const syncRes = await syncReq.catch(() => null);
-        if (!isCurrentLoad(scopeKey, generation)) return;
+        // 附近网格（nearbyOnly）先到先叠加：约 300~600ms 内把附近距离/附近大牌补上，不必等主增量同步完成
         const nearOnlyRes = nearOnlyReq ? await nearOnlyReq.catch(() => null) : null;
+        if (nearOnlyRes && Array.isArray(nearOnlyRes.items) && nearOnlyRes.items.length && isCurrentLoad(scopeKey, generation)) {
+          const quickNear = filterCityProducts(nearOnlyRes.items.map(p => normalizeProduct(p)).filter(Boolean), loc);
+          if (quickNear.length) {
+            const byId = new Map(state.products.map(p => [p.id, p]));
+            quickNear.forEach(n => { if (n && n.id) byId.set(n.id, n); });
+            state.products = Array.from(byId.values());
+            applyLocationScope(loc);
+            notifyUpdate();
+          }
+        }
+        const syncRes = await syncReq.catch(() => null);
         if (!isCurrentLoad(scopeKey, generation)) return;
         await applySync(syncRes, nearOnlyRes);
         state.loaded = true;
@@ -3078,10 +3114,9 @@ function diversifyByStore(list, keyOf) {
 function inHomeCategory(p, catKey) {
   if (!p) return false;
   if (catKey === 'brand') {
-    // 只推荐本地生活连锁大牌：全国多城可用的通用券/套餐券，且到手价（含返现）低于直接购买价
+    // 本地生活连锁大牌：既包含全国通用连锁券，也包含用户附近门店的大牌套餐（定位后优先展示附近门店，不再把门店券过滤掉）
     if (LOCAL_LIFE_SCENES.indexOf(p.scene) < 0) return false;
     if (!bigBrandOf(p)) return false;
-    if (!isNationwideOffer(p)) return false;
     return isFairPrice(p);
   }
   if (catKey === 'food') {
@@ -3103,7 +3138,8 @@ function inHomeCategory(p, catKey) {
 function homeFeed(catKey) {
   let list = state.products.filter(p => HOME_PLATFORMS.indexOf(p.platform) >= 0 && inHomeCategory(p, catKey));
   if (catKey === 'brand') {
-    list = dedupeOffersExact(dedupeOffers(list));
+    // 大牌保留门店维度（同一套餐不同门店均有最近距离），仅去除完全同店同价重复
+    list = dedupeOffersExact(list);
   } else {
     // 本地生活 / 电商同样只展示不高于直接购买价（含返现后更低）的商品
     list = dedupeOffersExact(list.filter(isFairPrice));
@@ -3111,8 +3147,9 @@ function homeFeed(catKey) {
   return rankByValue(list);
 }
 
-/** 大牌品牌窗口：一个品牌一个窗口，按品牌内最高佣金（预计返现金豆）从高到低排 */
-function homeBrands(platform) {
+/** 大牌品牌窗口：一个品牌一个窗口；定位后优先展示附近有门店的大牌（按最近门店距离分层），再按品牌知名度与返现金豆排序 */
+function homeBrands(platform, opts) {
+  const o = opts || {};
   const map = new Map();
   homeFeed('brand').forEach(p => {
     if (platform && p.platform !== platform) return;
@@ -3120,10 +3157,24 @@ function homeBrands(platform) {
     if (!brand) return;
     let st = map.get(brand);
     if (!st) {
-      st = { name: brand, count: 0, bestScore: 0, bestBeans: 0, beansText: '', cover: '', emoji: BRAND_EMOJI[brand] || '🍽️', bg: p.bg || 'linear-gradient(140deg,#FFF4E5,#FFE7CC)', sampleTitle: p.title || '', cityCount: 0, poiCount: 0 };
+      st = {
+        name: brand, count: 0, bestScore: 0, bestBeans: 0, beansText: '', cover: '',
+        emoji: BRAND_EMOJI[brand] || '🍽️', bg: p.bg || 'linear-gradient(140deg,#FFF4E5,#FFE7CC)',
+        sampleTitle: p.title || '', cityCount: 0, poiCount: 0,
+        nearestKm: null, nearestStore: '', nearbyCount: 0
+      };
       map.set(brand, st);
     }
     st.count += 1;
+    // 附近门店距离：取该品牌所有附近商品中的最近距离，用于「附近大牌」排序与卡片展示
+    if (p.distanceKm !== null && p.distanceKm !== undefined && Number.isFinite(Number(p.distanceKm))) {
+      const d = Number(p.distanceKm);
+      st.nearbyCount += 1;
+      if (st.nearestKm === null || d < st.nearestKm) {
+        st.nearestKm = d;
+        st.nearestStore = p.storeName || p.shopName || st.nearestStore || '';
+      }
+    }
     // 品牌排序同样看“接受区间内的返利”：超出消费区间的高价高佣套餐降权
     const accept = priceAcceptance(p);
     const score = beansScore(p) * (accept >= 2 ? 1 : (accept === 1 ? 0.45 : 0.2));
@@ -3134,24 +3185,38 @@ function homeBrands(platform) {
       st.emoji = BRAND_EMOJI[brand] || st.emoji;
       st.bg = p.bg || st.bg;
       st.sampleTitle = p.title || st.sampleTitle;
-      st.cityCount = Number(p.availablePoiCityNum) || st.cityCount;
-      st.poiCount = Number(p.availablePoiNum) || st.poiCount;
+      st.cityCount = Math.max(st.cityCount, Number(p.availablePoiCityNum) || 0);
+      st.poiCount = Math.max(st.poiCount, Number(p.availablePoiNum) || 0);
     }
     if (!st.cover && p.imageUrl) st.cover = p.imageUrl;
   });
-  // 只展示有官方品牌 logo 的大牌，避免用商品图/符号冒充品牌图标
-  // 大品牌 → 小品牌：先按品牌知名度分层，同层级内再按返现金豆（佣金）从高到低
-  return Array.from(map.values())
-    .filter(s => !!brandLogoOf(s.name))
-    .sort((a, b) => (brandTier(a.name) - brandTier(b.name)) || (b.bestScore - a.bestScore) || (b.count - a.count) || a.name.localeCompare(b.name, 'zh-CN'))
-    .map(s => ({
-      name: s.name, count: s.count, bestBeans: s.bestBeans, beansText: s.beansText, cover: s.cover, emoji: s.emoji, bg: s.bg,
-      logo: brandLogoOf(s.name),
-      tier: brandTier(s.name), sampleTitle: s.sampleTitle, cityCount: s.cityCount, poiCount: s.poiCount,
-      dealLabel: brandDealOf(s.name) ? '官方点餐' : '',
-      rangeText: s.cityCount >= NATIONWIDE_MIN_CITIES ? ('全国 ' + s.cityCount + ' 城可用') : (s.poiCount > 0 ? ('可用门店 ' + s.poiCount + ' 家') : '')
-    }))
-    .slice(0, 40);
+  const nearTierOf = (km) => {
+    if (km === null || km === undefined) return 9;
+    if (km <= 1) return 0;
+    if (km <= 3) return 1;
+    if (km <= 5) return 2;
+    if (km <= 10) return 3;
+    return 4;
+  };
+  const list = Array.from(map.values()).filter(s => !!brandLogoOf(s.name));
+  // 定位后（存在带距离的附近商品）：附近有门店的大牌优先，按最近距离分层排序；未定位商品排在后面仍可浏览
+  const hasNearby = list.some(s => s.nearestKm !== null);
+  list.sort((a, b) => {
+    if (hasNearby && o.skipNearby !== true) {
+      const na = nearTierOf(a.nearestKm); const nb = nearTierOf(b.nearestKm);
+      if (na !== nb) return na - nb;
+    }
+    return (brandTier(a.name) - brandTier(b.name)) || (b.bestScore - a.bestScore) || (b.count - a.count) || a.name.localeCompare(b.name, 'zh-CN');
+  });
+  return list.map(s => ({
+    name: s.name, count: s.count, bestBeans: s.bestBeans, beansText: s.beansText, cover: s.cover, emoji: s.emoji, bg: s.bg,
+    logo: brandLogoOf(s.name),
+    tier: brandTier(s.name), sampleTitle: s.sampleTitle, cityCount: s.cityCount, poiCount: s.poiCount,
+    dealLabel: brandDealOf(s.name) ? '官方点餐' : '',
+    nearestKm: s.nearestKm, nearestStore: s.nearestStore, nearby: s.nearestKm !== null,
+    nearestKmText: s.nearestKm !== null ? ('距您 ' + (s.nearestKm < 1 ? Math.max(0.1, Math.round(s.nearestKm * 10) / 10) + 'km' : Math.round(s.nearestKm) + 'km')) : '',
+    rangeText: s.cityCount >= NATIONWIDE_MIN_CITIES ? ('全国 ' + s.cityCount + ' 城可用') : (s.poiCount > 0 ? ('可用门店 ' + s.poiCount + ' 家') : '')
+  })).slice(0, 60);
 }
 
 /** 首页可展示的单一平台列表（仅含已接入且首页有商品的平台） */

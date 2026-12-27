@@ -1,10 +1,10 @@
 <view class="page {{bounce ? 'lm-bounce' : ''}}">
   <view class="grp-head">
     <view class="grp-title">{{name}}</view>
-    <view class="grp-count">{{brandMode ? total + ' 个大牌合集' : total + ' 个可选'}}</view>
+    <view class="grp-count">{{brandMode ? total + ' 个附近大牌' : total + ' 个可选'}}</view>
   </view>
   <view class="brand-tip" wx:if="{{brand}}">全国连锁通用券 · 以实际下单为准，若已有优惠券，价格会更低{{brandDeal ? ' · 大牌在线点单不返金豆' : ''}}</view>
-  <view class="brand-tip" wx:if="{{brandMode && !brand}}">全国连锁大牌通用券 · 点击品牌查看全部套餐</view>
+  <view class="brand-tip" wx:if="{{brandMode && !brand}}">{{brandNearby ? '按离您最近的门店优先展示 · 点击品牌查看全部套餐' : '全国连锁大牌通用券 · 点击品牌查看全部套餐'}}</view>
   <view class="pill-tabs" wx:if="{{brandMode && platforms.length > 1}}">
     <view class="pill {{platform === item ? 'on' : ''}}" wx:for="{{platforms}}" wx:key="*this" data-value="{{item}}" bindtap="switchPlatform">{{item}}</view>
   </view>
@@ -18,7 +18,7 @@
         </view>
         <view class="bw-name">{{item.name}}</view>
         <view class="bw-deal" wx:if="{{item.dealLabel}}">{{item.dealLabel}}</view>
-        <view class="bw-count">{{item.count}} 个套餐券</view>
+        <view class="bw-count">{{item.nearestKmText ? item.nearestKmText + ' · ' : ''}}{{item.count}} 个套餐券</view>
         <view class="bw-beans" wx:if="{{item.beansText}}">{{item.beansText}}</view>
       </view>
     </view>

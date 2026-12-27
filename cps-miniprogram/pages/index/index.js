@@ -18,9 +18,9 @@ const HOME_EXPAND_LIMIT = 24;
 const HOME_MAX_PREVIEW = 24;
 // 首页分组「换一批」每批跨度 6 个（与首屏 2×3 展示数量一致）：小品类也能轮换出下一批，点一次即可看到新商品
 const HOME_ROTATE_BATCH = 6;
-// 大牌推荐：一个品牌一个窗口（3 列 × 2 行 = 6 个），展开后最多 24 个
-const HOME_BRAND_PREVIEW = 6;
-const HOME_BRAND_ROTATE_BATCH = 6;
+// 大牌推荐：一个品牌一个窗口（4 列 × 2 行 = 8 个）；点击右侧「附近大牌」进入独立页面查看全部附近大牌
+const HOME_BRAND_PREVIEW = 8;
+const HOME_BRAND_ROTATE_BATCH = 8;
 const HOME_BRAND_MAX = 24;
 // 首页分组轮换（换一批）持久化：同一自然日内每次重新打开首页自动换到下一批人气美食，
 // 用户也可随时点分组右上角「换一批」立即看到新商品，不再固定只展示同样的 12 个
@@ -496,21 +496,17 @@ Page({
         // 大牌推荐：只推荐本地生活商品，一个品牌一个窗口，高佣金大牌排前面
         const wins = catalog.homeBrands(platform);
         if (!wins.length) return null;
-        const wExpanded = !!expandedMap[c.key];
+        // 大牌推荐首屏固定展示 8 个（4 列 × 2 行）；点击右侧「附近大牌」进入独立页面查看全部附近大牌
         const wBatches = Math.max(1, Math.min(24, Math.floor(wins.length / HOME_BRAND_ROTATE_BATCH)));
         const wRot = ((Number(rotMap.brand) || 0) % wBatches + wBatches) % wBatches;
         const wStart = wRot * HOME_BRAND_ROTATE_BATCH;
-        const wAvailable = Math.max(0, wins.length - wStart);
-        const wLimit = wExpanded ? HOME_BRAND_MAX : HOME_BRAND_PREVIEW;
-        const top = wins.slice(wStart, wStart + wLimit);
-        const wHasMore = wAvailable > top.length;
+        const top = wins.slice(wStart, wStart + HOME_BRAND_PREVIEW);
         return {
           key: c.key, name: c.name, platform, brandMode: true,
           brands: top,
           total: wins.length,
-          expanded: wExpanded,
-          expandable: wAvailable > HOME_BRAND_PREVIEW,
-          hasMore: wHasMore,
+          nearbyBrands: wins.some(b => b.nearestKm !== null && b.nearestKm !== undefined),
+          expandable: false,
           batchCount: wBatches, rotate: wRot + 1,
           best: 1e6 + (Number(top[0].bestBeans) || 0), idx
         };
@@ -565,6 +561,10 @@ Page({
     const brand = e.currentTarget.dataset.brand || '';
     if (!brand) return;
     wx.navigateTo({ url: '/pages/group/group?cat=brand&platform=' + encodeURIComponent(this.data.platform || '') + '&brand=' + encodeURIComponent(brand) });
+  },
+  /** 大牌推荐右侧「附近大牌」：进入独立页面展示全部附近大牌，下方承接猜你喜欢 */
+  tapBrandAll() {
+    wx.navigateTo({ url: '/pages/group/group?cat=brand&platform=' + encodeURIComponent(this.data.platform || '') });
   },
   onPullDownRefresh() {
     // 下拉刷新同时换一批人气美食，让用户立即感知到内容有更新
