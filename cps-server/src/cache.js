@@ -5,6 +5,9 @@
  * 提供 single-flight 防缓存击穿；可选 stale-while-revalidate（过期后先返回旧值并后台刷新）。
  * 多实例部署时各实例缓存短 TTL（秒级）可接受；强一致配置（分润配置）不走缓存。
  */
+// 返回值带此标记时跳过写入缓存（如查询硬超时返回的降级结果，避免把 0 结果缓存 60 秒）
+const NO_CACHE = Symbol('noCache');
+
 class TtlCache {
   constructor(opts = {}) {
     this.maxEntries = Math.max(1, Number(opts.maxEntries) || 5000);
@@ -52,6 +55,8 @@ class TtlCache {
   _refresh(key, ttlMs, fn, staleMs, storedAt) {
     if (this.inflight.has(key)) return this.inflight.get(key);
     const p = Promise.resolve().then(fn).then((value) => {
+      // 超时降级等临时结果不写入缓存，下一次请求立即重试
+      if (value && value[NO_CACHE]) return value;
       // TTL 增加 ±15% 抖动，避免大量缓存同时过期造成雪崩
       const jittered = Math.max(200, Math.round(ttlMs * (0.85 + Math.random() * 0.3)));
       this.set(key, value, jittered, staleMs);
@@ -100,4 +105,4 @@ class TtlCache {
   clear() { this.map.clear(); }
 }
 
-module.exports = { TtlCache };
+module.exports = { TtlCache, NO_CACHE };

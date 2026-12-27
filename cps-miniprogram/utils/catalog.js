@@ -2036,13 +2036,20 @@ function productSearchFields(p) {
 const ACCESSORY_SUFFIX_RE = /^(贴|套|袋|盒|架|膜|罩|垫|刷|夹|挂|扣|带|绳|灯|除|去|清|洗|味|臭|霉|菌|剂|液|粉|喷|布|纸|棉|铲|刀|槽|层|收纳|适用|专用|通用|配件|装饰|保护|防|盖|塞|伴侣|周边|壳|支架|充电|数据线|连接线|电源)/;
 const ACCESSORY_BEFORE_RE = /(?:适用|专用|通用|用于|适配|兼容|搭配)$/;
 const ACCESSORY_KW_END_RE = /(?:贴|套|袋|盒|架|膜|罩|垫|刷|夹|挂|扣|带|绳|灯|铲|刀|槽|壳|配件|周边)$/;
+const SERVICE_WORD_RE = /维修|修理|加氟|加雪种|回收|安装|移机|清洗|上门|拆装|保养|检修|检测/;
 function isAccessoryTitleMatch(q, title) {
   if (!q || q.length > 4 || ACCESSORY_KW_END_RE.test(q)) return false;
-  const idx = String(title || '').indexOf(q);
+  const t = String(title || '');
+  const idx = t.indexOf(q);
   if (idx < 0) return false;
-  const after = title.slice(idx + q.length, idx + q.length + 3);
-  const before = title.slice(Math.max(0, idx - 3), idx);
-  return ACCESSORY_SUFFIX_RE.test(after) || ACCESSORY_BEFORE_RE.test(before);
+  const after = t.slice(idx + q.length, idx + q.length + 3);
+  const before = t.slice(Math.max(0, idx - 3), idx);
+  if (ACCESSORY_SUFFIX_RE.test(after) || ACCESSORY_BEFORE_RE.test(before)) return true;
+  if (!SERVICE_WORD_RE.test(q)) {
+    const window = t.slice(Math.max(0, idx - 4), idx + q.length + 8);
+    if (SERVICE_WORD_RE.test(window)) return true;
+  }
+  return false;
 }
 function termMatchScore(p, info) {
   const f = productSearchFields(p);

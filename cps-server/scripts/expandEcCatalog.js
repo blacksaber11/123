@@ -41,11 +41,20 @@ const KEYWORDS = Array.from(new Set([
   // 家纺 / 家居 / 厨具 / 灯具 / 五金
   '家纺', '四件套', '枕头', '被子', '窗帘', '地垫', '厨具', '锅具', '餐具', '水杯', '保温杯', '灯具', '台灯', '五金工具', '电动工具', '收纳柜',
   // 汽车 / 宠物 / 图书文具 / 健身 / 保健
-  '汽车用品', '行车记录仪', '宠物粮', '猫砂', '图书', '文具', '健身器材', '瑜伽垫', '户外帐篷', '登山鞋', '雨伞', '眼镜', '手表', '保健品', '维生素'
+  '汽车用品', '行车记录仪', '宠物粮', '猫砂', '图书', '文具', '健身器材', '瑜伽垫', '户外帐篷', '登山鞋', '雨伞', '眼镜', '手表', '保健品', '维生素',
+  // 长尾品类补充：家具 / 清洁电器 / 厨房小电 / 个护 / 家纺 / 宠物 / 户外运动 / 食品饮料
+  '沙发', '床垫', '衣柜', '书桌', '餐桌', '鞋柜', '餐边柜', '置物架',
+  '洗地机', '空气净化器', '除湿机', '电烤箱', '电煮锅', '豆浆机', '电磁炉', '榨汁机', '咖啡机', '挂烫机',
+  '落地灯', '吸顶灯', '浴巾', '毛巾', '牙刷', '牙线', '护手霜', '身体乳', '染发剂', '润唇膏',
+  '凉席', '蚊帐', '拖鞋', '拖鞋男', '雨衣', '宠物零食', '狗粮', '猫抓板', '猫窝', '仓鼠笼',
+  '哑铃', '跳绳', '瑜伽服', '冲锋衣', '登山包', '露营椅', '保温饭盒', '饮用水', '气泡水', '酸奶', '巧克力', '果冻'
 ]));
 
+// 高频搜索品类额外深挖（京东翻到第 4~8 页）：避免“冰箱/空调/抽纸”等大词滑到底只有两三页商品
+const DEEP_KEYWORDS = ['冰箱', '洗衣机', '空调', '电视', '手机', '抽纸', '洗衣液', '洗发水', '零食', '牛奶', '面膜', '奶粉', '运动鞋', '四件套', '锅具'];
+
 (async () => {
-  const pages = Math.max(1, Math.min(2, Number(arg('pages', 2)) || 2));
+  const pages = Math.max(1, Math.min(3, Number(arg('pages', 2)) || 2));
   const sources = String(arg('sources', 'jd,pdd')).split(',').map(s => s.trim().toLowerCase()).filter(s => ['jd', 'pdd', 'taobao'].includes(s));
   const delayMs = Math.max(0, Math.min(1000, Number(arg('delay', 80)) || 0));
   const maxKeywords = Math.max(0, Number(arg('max-keywords', 0)) || 0);
@@ -62,63 +71,82 @@ const KEYWORDS = Array.from(new Set([
   const t0 = Date.now();
   const stats = { apiCalls: 0, fetched: 0, inserted: 0, updated: 0, skipped: 0, errors: [] };
   const seenAll = new Set();
-  for (const source of sources) {
-    for (const kw of keywords) {
-      for (let page = 1; page <= pages; page += 1) {
-        let res = { items: [] };
-        try {
-          stats.apiCalls += 1;
-          res = await jutuike.searchEcommerceGoods({ pubId, sid, keyword: kw, source, page, pageSize: 20, timeoutMs: 8000, fetchImpl: fetch });
-        } catch (e) {
-          stats.errors.push(`${source}/${kw}/p${page}: ${String(e && e.message || e).slice(0, 80)}`);
-          break;
-        }
-        const items = res.items || [];
-        stats.fetched += items.length;
-        if (!items.length) break;
-        const now = Date.now();
-        const docs = [];
-        for (const g of items) {
-          const g2 = Object.assign({}, g, {
-            goodsName: g.goodsName || g.title || g.name || '',
-            goodsThumbUrl: g.goodsThumbUrl || g.goodsImg || g.goodsImage || g.imageUrl || g.picUrl || '',
-            price: g.price !== undefined ? g.price : (g.priceAfter !== undefined ? g.priceAfter : 0),
-            marketPrice: g.marketPrice !== undefined ? g.marketPrice : (g.linePrice !== undefined ? g.linePrice : g.price),
-            commission: g.commission !== undefined ? g.commission : (g.commissionAmount !== undefined ? g.commissionAmount : 0),
-            commissionRate: g.commissionRate !== undefined ? g.commissionRate : (g.cosRatio !== undefined ? g.cosRatio : 0)
-          });
-          const doc = jutuikeSync.normalizeEcommerceProduct(g2, source, '', now);
-          if (!doc || seenAll.has(doc.id)) { stats.skipped += 1; continue; }
-          seenAll.add(doc.id);
-          docs.push(doc);
-        }
-        if (docs.length) {
-          try {
-            for (let i = 0; i < docs.length; i += 20) {
-              const chunk = docs.slice(i, i + 20);
-              await store.transaction(async (tx) => {
-                for (const d of chunk) {
-                  const existing = await tx.get('products', d.id);
-                  if (existing) {
-                    if (existing.manual) continue;
-                    await tx.update('products', d.id, Object.assign({}, d, { createdAt: existing.createdAt || now, updatedAt: now }), { expectedVersion: existing._v });
-                    stats.updated += 1;
-                  } else {
-                    await tx.insert('products', d.id, d);
-                    stats.inserted += 1;
-                  }
-                }
-              });
+  const logProgress = () => {
+    if ((stats.apiCalls % 40) === 0 && stats.apiCalls) {
+      console.log(`[expandEc] api=${stats.apiCalls} fetched=${stats.fetched} +${stats.inserted} ~${stats.updated} (${Math.round((Date.now() - t0) / 1000)}s)`);
+    }
+  };
+  const fetchAndStore = async (source, kw, page) => {
+    let res = { items: [] };
+    try {
+      stats.apiCalls += 1;
+      res = await jutuike.searchEcommerceGoods({ pubId, sid, keyword: kw, source, page, pageSize: 20, timeoutMs: 8000, fetchImpl: fetch });
+    } catch (e) {
+      stats.errors.push(`${source}/${kw}/p${page}: ${String(e && e.message || e).slice(0, 80)}`);
+      return -1;
+    }
+    const items = res.items || [];
+    stats.fetched += items.length;
+    if (!items.length) return 0;
+    const now = Date.now();
+    const docs = [];
+    for (const g of items) {
+      const g2 = Object.assign({}, g, {
+        goodsName: g.goodsName || g.title || g.name || '',
+        goodsThumbUrl: g.goodsThumbUrl || g.goodsImg || g.goodsImage || g.imageUrl || g.picUrl || '',
+        price: g.price !== undefined ? g.price : (g.priceAfter !== undefined ? g.priceAfter : 0),
+        marketPrice: g.marketPrice !== undefined ? g.marketPrice : (g.linePrice !== undefined ? g.linePrice : g.price),
+        commission: g.commission !== undefined ? g.commission : (g.commissionAmount !== undefined ? g.commissionAmount : 0),
+        commissionRate: g.commissionRate !== undefined ? g.commissionRate : (g.cosRatio !== undefined ? g.cosRatio : 0)
+      });
+      const doc = jutuikeSync.normalizeEcommerceProduct(g2, source, '', now);
+      if (!doc || seenAll.has(doc.id)) { stats.skipped += 1; continue; }
+      seenAll.add(doc.id);
+      docs.push(doc);
+    }
+    if (docs.length) {
+      try {
+        for (let i = 0; i < docs.length; i += 20) {
+          const chunk = docs.slice(i, i + 20);
+          await store.transaction(async (tx) => {
+            for (const d of chunk) {
+              const existing = await tx.get('products', d.id);
+              if (existing) {
+                if (existing.manual) continue;
+                await tx.update('products', d.id, Object.assign({}, d, { createdAt: existing.createdAt || now, updatedAt: now }), { expectedVersion: existing._v });
+                stats.updated += 1;
+              } else {
+                await tx.insert('products', d.id, d);
+                stats.inserted += 1;
+              }
             }
-          } catch (e) {
-            stats.errors.push(`write/${kw}: ${String(e && e.message || e).slice(0, 80)}`);
-          }
+          });
         }
-        if (delayMs) await new Promise(r => setTimeout(r, delayMs));
+      } catch (e) {
+        stats.errors.push(`write/${kw}: ${String(e && e.message || e).slice(0, 80)}`);
       }
-      if ((stats.apiCalls % 40) === 0 && stats.apiCalls) {
-        console.log(`[expandEc] api=${stats.apiCalls} fetched=${stats.fetched} +${stats.inserted} ~${stats.updated} (${Math.round((Date.now() - t0) / 1000)}s)`);
+    }
+    if (delayMs) await new Promise(r => setTimeout(r, delayMs));
+    return items.length;
+  };
+  const deepOnly = arg('deep-only', false) === true || arg('deep-only', '') === '1';
+  if (!deepOnly) {
+    for (const source of sources) {
+      for (const kw of keywords) {
+        for (let page = 1; page <= pages; page += 1) {
+          const n = await fetchAndStore(source, kw, page);
+          logProgress();
+          if (n <= 0) break;
+        }
       }
+    }
+  }
+  // 热门品类深挖：京东额外翻到第 4~8 页，保证冰箱/空调/抽纸等高频搜索词有足够可翻页的商品储备
+  for (const kw of DEEP_KEYWORDS) {
+    for (let page = 4; page <= 8; page += 1) {
+      const n = await fetchAndStore('jd', kw, page);
+      logProgress();
+      if (n <= 0) break;
     }
   }
   console.log(`[expandEc] 完成：${JSON.stringify({ ...stats, errors: stats.errors.slice(0, 5), errorCount: stats.errors.length })}，耗时 ${Math.round((Date.now() - t0) / 1000)}s`);

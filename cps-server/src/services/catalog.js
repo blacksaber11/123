@@ -27,7 +27,7 @@ const clientConfigSvc = require('./clientConfig');
 async function clientRuntimeConfig(ctx) {
   return clientConfigSvc.getClientConfig(ctx);
 }
-const { TtlCache } = require('../cache');
+const { TtlCache, NO_CACHE } = require('../cache');
 const { getSharedCache } = require('../cacheRedis');
 const NEARBY_QUERY_BUFFER_KM = 0.8;
 
@@ -855,6 +855,7 @@ async function listProductsPublic(ctx, user, query = {}) {
   let liveTask = null;
   let livePending = false;
   if (city && keyword && (keyword.length >= 2 || /^[\u4e00-\u9fa5]$/.test(keyword)) && query.skipLiveSearch !== true
+    && query.skipCityLive !== true
     && (!where.scene || LOCAL_SCENE_SET.has(where.scene))) {
     liveTask = Promise.resolve(cityCatalog.searchCityLive(ctx, city, liveKeyword, {
       lat: coords && coords.lat, lng: coords && coords.lng, scene: where.scene || ''
@@ -1121,9 +1122,11 @@ async function listProductsPublic(ctx, user, query = {}) {
     const liveEcomRequested = !!(keyword && keyword.length >= 2 && !quickSearch && !skipLiveFlag
       && excludeTaobao && query.liveEcom !== false && (where.scene === 'ec' || (!where.scene && !!cityName)));
     const liveEcomPromise = liveEcomRequested
-      ? liveEcommerceSearch(ctx, keyword, { source: 'jd', pages: 2, timeoutMs: 2000 }).catch(() => [])
+      ? liveEcommerceSearch(ctx, keyword, { source: 'jd', pages: 3, timeoutMs: 2000 }).catch(() => [])
       : Promise.resolve([]);
     let res;
+    // 任一关键词查询触发 MySQL 硬超时：结果可能不完整，标记为不写缓存，避免空结果/残缺结果缓存 60 秒
+    let searchTimedOut = false;
     try {
     if (!cityName || (where.scene && NATIONAL_SCENE_SET.has(where.scene))) {
       res = await ctx.store.query('products', baseSpec({}));
@@ -1140,6 +1143,7 @@ async function listProductsPublic(ctx, user, query = {}) {
         spec.maxExecutionMs = Math.max(1500, keywordMaxMs);
         const r = await ctx.store.query('products', spec).catch((e) => {
           if (isQueryTimeoutError(e)) {
+            searchTimedOut = true;
             if (ctx.cache && typeof ctx.cache.invalidate === 'function') ctx.cache.invalidate(cacheKey);
             return { items: [] };
           }
@@ -1213,13 +1217,14 @@ async function listProductsPublic(ctx, user, query = {}) {
           const r = await ctx.store.query('products', spec).catch((e) => {
             if (isQueryTimeoutError(e)) {
               // 查询硬超时：不要把空结果写进 60 秒列表缓存，避免一次抖动让同城搜索 1 分钟内持续无结果
+              searchTimedOut = true;
               if (ctx.cache && typeof ctx.cache.invalidate === 'function') ctx.cache.invalidate(cacheKey);
               return { items: [] };
             }
             throw e;
           });
           const items = r && r.items ? r.items : [];
-          return { items, total: items.length };
+          return { items, total: items.length, ...(searchTimedOut ? { [NO_CACHE]: true } : {}) };
         }
         if (keywordCityFast) {
           if (excludeTaobao) {
@@ -1231,15 +1236,16 @@ async function listProductsPublic(ctx, user, query = {}) {
             localSpec.likeSearch = true;
             localSpec.skipLikeOrder = true;
             localSpec.forceIndex = 'idx_products_kw_city';
-            localSpec.maxExecutionMs = Math.max(1500, keywordMaxMs);
+            localSpec.maxExecutionMs = Math.max(3000, keywordMaxMs);
             const natSpec = baseSpec({ scene: 'ec' }, undefined, false);
             natSpec.likeSearch = true;
             natSpec.skipLikeOrder = true;
             natSpec.forceIndex = 'idx_products_kw_scene_channel';
-            natSpec.limit = quickSearch ? 160 : 420;
-            natSpec.maxExecutionMs = Math.max(1500, keywordMaxMs);
+            natSpec.limit = quickSearch ? 160 : 480;
+            natSpec.maxExecutionMs = Math.max(3000, keywordMaxMs);
             const softQuery = (spec) => ctx.store.query('products', spec).catch((e) => {
               if (isQueryTimeoutError(e)) {
+                searchTimedOut = true;
                 if (ctx.cache && typeof ctx.cache.invalidate === 'function') ctx.cache.invalidate(cacheKey);
                 return { items: [] };
               }
@@ -1250,7 +1256,7 @@ async function listProductsPublic(ctx, user, query = {}) {
               softQuery(natSpec).catch(() => ({ items: [] }))
             ]);
             const merged = dedupLocal([lRes, nRes]);
-            return { items: merged, total: merged.length };
+            return { items: merged, total: merged.length, ...(searchTimedOut ? { [NO_CACHE]: true } : {}) };
           }
           // 非小程序搜索（不排除淘宝）：保持原有按场景头部候选池
           const lists = await Promise.all(Array.from(LOCAL_SCENE_SET).map(sc => {
@@ -1294,15 +1300,18 @@ async function listProductsPublic(ctx, user, query = {}) {
     }
     } catch (e) {
       if (!isQueryTimeoutError(e)) throw e;
+      searchTimedOut = true;
       if (ctx.cache && typeof ctx.cache.invalidate === 'function') ctx.cache.invalidate(cacheKey);
       res = { items: [], total: 0 };
     }
     // 合并实时补充的京东全品类商品（最多等 1.4 秒；超时由后台继续落库，下次搜索自动命中本地索引）
     if (liveEcomRequested) {
       let liveTimedOut = false;
+      // 本地已有充足结果时缩短等待窗口：实时商品仍在后台落库，下次搜索/静默刷新即可命中本地索引
+      const ecomWaitMs = (res && Array.isArray(res.items) && res.items.length >= pageSize * 2) ? 550 : 850;
       const liveDocs = await Promise.race([
         liveEcomPromise,
-        new Promise((resolve) => setTimeout(() => { liveTimedOut = true; resolve(null); }, 850))
+        new Promise((resolve) => setTimeout(() => { liveTimedOut = true; resolve(null); }, ecomWaitMs))
       ]);
       // 实时补充超时：后台完成后让本次列表缓存失效，用户下次刷新/翻页即可看到新落库的商品
       if (liveTimedOut && liveEcomPromise && ctx.cache && typeof ctx.cache.invalidate === 'function') {
@@ -1547,7 +1556,7 @@ async function listProductsPublic(ctx, user, query = {}) {
         const rec = recommendationFor(v);
         return rec ? { ...v, recommendation: rec } : v;
       });
-    return { total, page, pageSize, items, fuzzy: fuzzyUsed, recommendationFallback, fallback: recommendationMeta, livePending, city: cityName, nearby: nearby ? { gridKey: nearby.gridKey, radiusKm: nearby.radiusKm, areaId: nearby.areaId } : null, policy: { allowNoCouponProducts: policy.allowNoCouponProducts !== false, noCouponRebateEnabled: policy.noCouponRebateEnabled !== false } };
+    return { total, page, pageSize, items, fuzzy: fuzzyUsed, recommendationFallback, fallback: recommendationMeta, livePending, city: cityName, nearby: nearby ? { gridKey: nearby.gridKey, radiusKm: nearby.radiusKm, areaId: nearby.areaId } : null, policy: { allowNoCouponProducts: policy.allowNoCouponProducts !== false, noCouponRebateEnabled: policy.noCouponRebateEnabled !== false }, ...(searchTimedOut ? { [NO_CACHE]: true } : {}) };
   }, { staleMs: 120000 });
 }
 
@@ -2650,13 +2659,21 @@ function fuzzyScoreText(text, q) {
 const ACCESSORY_SUFFIX_RE = /^(贴|套|袋|盒|架|膜|罩|垫|刷|夹|挂|扣|带|绳|灯|除|去|清|洗|味|臭|霉|菌|剂|液|粉|喷|布|纸|棉|铲|刀|槽|层|收纳|适用|专用|通用|配件|装饰|保护|防|盖|塞|伴侣|周边|壳|支架|充电|数据线|连接线|电源)/;
 const ACCESSORY_BEFORE_RE = /(?:适用|专用|通用|用于|适配|兼容|搭配)$/;
 const ACCESSORY_KW_END_RE = /(?:贴|套|袋|盒|架|膜|罩|垫|刷|夹|挂|扣|带|绳|灯|铲|刀|槽|壳|配件|周边)$/;
+// 维修/加氟/回收/安装等本地服务类词：搜索实体品类词（冰箱/空调）时降权，避免维修服务排在实体商品前面
+const SERVICE_WORD_RE = /维修|修理|加氟|加雪种|回收|安装|移机|清洗|上门|拆装|保养|检修|检测/;
 function isAccessoryTitleMatch(q, title) {
   if (!q || q.length > 4 || ACCESSORY_KW_END_RE.test(q)) return false;
-  const idx = String(title || '').indexOf(q);
+  const t = String(title || '');
+  const idx = t.indexOf(q);
   if (idx < 0) return false;
-  const after = title.slice(idx + q.length, idx + q.length + 3);
-  const before = title.slice(Math.max(0, idx - 3), idx);
-  return ACCESSORY_SUFFIX_RE.test(after) || ACCESSORY_BEFORE_RE.test(before);
+  const after = t.slice(idx + q.length, idx + q.length + 3);
+  const before = t.slice(Math.max(0, idx - 3), idx);
+  if (ACCESSORY_SUFFIX_RE.test(after) || ACCESSORY_BEFORE_RE.test(before)) return true;
+  if (!SERVICE_WORD_RE.test(q)) {
+    const window = t.slice(Math.max(0, idx - 4), idx + q.length + 8);
+    if (SERVICE_WORD_RE.test(window)) return true;
+  }
+  return false;
 }
 function termMatchScore(p, info) {
   const f = searchFields(p);
@@ -2878,7 +2895,8 @@ async function searchProducts(ctx, user, query = {}) {
     ? storeIndex.searchStores(ctx, cityObj.name, kw, 20).catch(() => [])
     : Promise.resolve([]);
   const liveQuery = { ...query, scene: sceneKey, keyword: kw };
-  const localPromise = listProductsPublic(ctx, user, { ...query, scene: sceneKey, keyword: kw, sort, pageSize });
+  // 实时门店检索由 searchProducts 统一负责（上面已启动 livePromise），列表内部不再重复等待同城实时检索预算
+  const localPromise = listProductsPublic(ctx, user, { ...query, scene: sceneKey, keyword: kw, sort, pageSize, skipCityLive: true });
   let res = null;
   let live = null;
   let liveViews = [];
@@ -2886,17 +2904,24 @@ async function searchProducts(ctx, user, query = {}) {
   let localPending = false;
   let livePending = false;
   if (livePromise) {
-    // 先等本地索引候选检索（约 0.3~1 秒）；本地已有精确命中时只给上游实时检索一个短暂窗口，
+    // 先等本地索引候选检索（通常 0.3~1.5 秒）；本地已有精确命中时只给上游实时检索一个短暂窗口，
     // 上游未返回则先返回本地结果并标记 livePending，由客户端稍后静默刷新补全实时门店套餐。
-    const localOut = await raceWithTimeout(localPromise, 2600);
+    const localOut = await raceWithTimeout(localPromise, 3600);
     if (localOut && !localOut.timeout && localOut.v) res = localOut.v;
+    // 本地库偶发慢查询（大城市冷查询/数据库 IO 抖动）时再多等一段宽限，避免本地真实商品（如冰箱）
+    // 被实时门店的维修/代金券结果整页替换（此前 2.6 秒超时会导致北京/成都只剩 40 条美团维修服务）
+    if (!res) {
+      const lateLocal = await raceWithTimeout(localPromise, 2600);
+      if (lateLocal && !lateLocal.timeout && lateLocal.v) res = lateLocal.v;
+    }
     // 只有“完整关键词”命中本地商品才算精确命中（避免只命中“十足”子串的噪音压缩实时门店等待窗口）
     const kwCompact = storeIndex.compactKw(kw);
     const localExact = !!(res && res.recommendationFallback !== true && Array.isArray(res.items)
       && res.items.some(p => p && !p.recommendation && storeIndex.compactKw(
         [p.title, p.storeName, p.brand, p.spec].filter(Boolean).join(' ')
       ).includes(kwCompact)));
-    const liveOut = await raceWithTimeout(livePromise, localExact ? 900 : 2800);
+    const localEnough = !!(res && localExact && (Number(res.total) || 0) >= pageSize * 2);
+    const liveOut = await raceWithTimeout(livePromise, res ? (localExact ? (localEnough ? 350 : 900) : 1600) : 1800);
     live = liveOut && liveOut.v ? liveOut.v : null;
     const liveSettled = !!(liveOut && !liveOut.timeout);
     if (live && Array.isArray(live.items) && live.items.length) {
@@ -2918,17 +2943,12 @@ async function searchProducts(ctx, user, query = {}) {
           }
         };
       } else {
-        // 本地库慢查询兜底：最多再给一小段宽限，超时直接返回空壳 + livePending，由客户端静默刷新补齐
-        const lateLocal = await raceWithTimeout(localPromise, 2000);
-        if (lateLocal && !lateLocal.timeout && lateLocal.v) res = lateLocal.v;
-        else {
-          res = {
-            total: 0, page: pageNum, pageSize, items: [],
-            fuzzy: false, recommendationFallback: false, fallback: null,
-            city: cityObj.name, nearby: null,
-            policy: { allowNoCouponProducts: true, noCouponRebateEnabled: true }
-          };
-        }
+        res = {
+          total: 0, page: pageNum, pageSize, items: [],
+          fuzzy: false, recommendationFallback: false, fallback: null,
+          city: cityObj.name, nearby: null,
+          policy: { allowNoCouponProducts: true, noCouponRebateEnabled: true }
+        };
       }
     }
     if (!liveViews.length && !liveSettled) livePending = true;
@@ -2971,7 +2991,9 @@ async function searchProducts(ctx, user, query = {}) {
           liveSearch.count = liveViews.length;
         } else {
           const seen = new Set(localItems.map(x => x && x.id));
-          const mergedLive = liveViews.filter(v => !seen.has(v.id));
+          // 实时门店结果过滤维修/加氟/回收等与实体商品无关的服务项（搜索“冰箱/空调”时不混入上门维修服务）
+          const mergedLive = liveViews.filter(v => !seen.has(v.id)
+            && !(v && !v.recommendation && isAccessoryTitleMatch(kw, v.title || '')));
           liveSearch.count = mergedLive.length;
           if (mergedLive.length) {
             // 实时搜到的同城门店套餐与本地库结果合并（本地结果保留原分页总量；排序统一交给下方相关度排序，
@@ -3046,6 +3068,10 @@ async function searchProducts(ctx, user, query = {}) {
         currentKw: kw, nowMs: Date.now(),
         radiusKm: (res.nearby && Number(res.nearby.radiusKm)) || 0
       });
+      // 本地/电商结果充足时首屏严格按 pageSize 返回，避免把补充的实时门店结果全部堆在第一页
+      if (pageNum === 1 && !storeFocus && Number(res.total) >= pageSize * 2 && res.items.length > pageSize) {
+        res.items = res.items.slice(0, pageSize);
+      }
       if (res.items.some(p => p && !p.recommendation)) storeGroups = liveStoreSearch.buildStoreGroups(res.items);
     }
   } catch (e) { /* 画像解析失败时保持基础排序 */ }
@@ -3520,7 +3546,7 @@ async function lookupPaste(ctx, user, input) {
     // 同城商品关键词检索（粘贴标题查返利）：先严格全二元组命中（锁定完整标题对应的商品），无结果再用宽松匹配兜底；
     // 平台过滤放在内存做（SQL 里带 platform 条件无法走 idx_products_kw_city 覆盖索引，需要逐行回表读平台字段，慢且易超时）
     const cityKeywordSearch = async (kw, platformName, pageSize) => {
-      const opts = { keyword: kw, city: lookupCity, excludeTaobao: true, cityLikeFast: true, sort: 'relevance', pageSize, maxExecutionMs: 2000, skipLiveSearch: true };
+      const opts = { keyword: kw, city: lookupCity, excludeTaobao: true, cityLikeFast: true, sort: 'relevance', pageSize, maxExecutionMs: 2600, skipLiveSearch: true };
       const filterPlat = (items) => {
         if (!platformName) return items || [];
         return (items || []).filter(p => {
@@ -3823,9 +3849,9 @@ async function lookupPaste(ctx, user, input) {
   if (lookupCity) {
     // 同城关键词检索：先严格全词命中（完整标题可直接锁定商品），无结果宽松兜底
     kwTasks.push((async () => {
-      let r = await listProductsPublic(ctx, user, { keyword, city: lookupCity, excludeTaobao: true, cityLikeFast: true, strictTokens: true, sort: 'relevance', pageSize: maxResults, maxExecutionMs: 1500, skipLiveSearch: true }).catch(() => ({ items: [] }));
+      let r = await listProductsPublic(ctx, user, { keyword, city: lookupCity, excludeTaobao: true, cityLikeFast: true, strictTokens: true, sort: 'relevance', pageSize: maxResults, maxExecutionMs: 2600, skipLiveSearch: true }).catch(() => ({ items: [] }));
       if ((r.items || []).length) return r;
-      r = await listProductsPublic(ctx, user, { keyword, city: lookupCity, excludeTaobao: true, cityLikeFast: true, sort: 'relevance', pageSize: maxResults, maxExecutionMs: 1500, skipLiveSearch: true }).catch(() => ({ items: [] }));
+      r = await listProductsPublic(ctx, user, { keyword, city: lookupCity, excludeTaobao: true, cityLikeFast: true, sort: 'relevance', pageSize: maxResults, maxExecutionMs: 2600, skipLiveSearch: true }).catch(() => ({ items: [] }));
       return r;
     })());
   }
