@@ -19,6 +19,7 @@ const liveStoreSearch = require('./liveStoreSearch');
 const storeIndex = require('./storeIndex');
 const searchPersonalize = require('./searchPersonalize');
 const channelPriority = require('./channelPriority');
+const channelPool = require('./channelPool');
 const promotionPriority = require('./promotionPriority');
 const activityEntries = require('./activityEntries');
 
@@ -1540,8 +1541,9 @@ async function listProductsPublic(ctx, user, query = {}) {
       decorated.sort((a, b) => (a.d === b.d ? (a.i - b.i) : (a.d - b.d)));
       visibleRaw = decorated.map(x => x.p);
     }
-    // 同款选源强约束：直连渠道优先；同层级选净佣金最高的渠道；按平台/场景/门店隔离同款范围
-    visibleRaw = channelPriority.selectBestOffers(visibleRaw, channels);
+    // 同款选源强约束：用户到手价最低优先；同款同价时优先渠道池当前评选出的最优渠道 → 直连 → 净佣金更高
+    const poolWinners = await channelPool.getWinnerMap(ctx).catch(() => null);
+    visibleRaw = channelPriority.selectBestOffers(visibleRaw, channels, { winnerFor: channelPool.makeWinnerFor(poolWinners) });
     // 未搜索且综合排序：本地生活按“附近 3 公里优先 + 中低价格带性价比”推荐；非本地场景仍按活动优先
     if (!keyword && (sort === 'default' || sort === 'recommend')) {
       const localScene = localRecommendSceneOf(where.scene, visibleRaw);
@@ -2071,7 +2073,11 @@ async function syncCatalogPublic(ctx, user, query = {}) {
         }
         const visibleN = mergedN.filter(p => p && !p.synthetic && !isHiddenProduct(p) && isPublicProductAllowed(p)
           && !PUBLIC_BLOCKED_CHANNELS.has(p.channelKey) && p.status === 'active');
-        const pickedN = channelPriority.selectBestOffers(visibleN, channels);
+        const poolWinnersN = await channelPool.getWinnerMap(ctx).catch(() => null);
+        const pickedN = channelPool.preferWinnerOrder(
+          channelPriority.selectBestOffers(visibleN, channels, { winnerFor: channelPool.makeWinnerFor(poolWinnersN) }),
+          poolWinnersN
+        );
         const configN = await getCommissionConfig(ctx.store);
         const enrichedN = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
         const nowN = Date.now();
@@ -2274,7 +2280,12 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const visibleRawBase = merged.filter(p => p && !p.synthetic && !isHiddenProduct(p) && isPublicProductAllowed(p) && !PUBLIC_BLOCKED_CHANNELS.has(p.channelKey) && p.status === 'active');
   // 同款选源强约束：直连优先 → 同层净佣金最高；去重后再做限额采样，避免聚合同款挤占直连商品名额
   // 活动优先：采样前先按活动力度排序，保证各场景限额名额优先给活动商品（同层净佣金高者在前）
-  const promoOrdered = promotionPriority.sortByPromotion(channelPriority.selectBestOffers(visibleRawBase, channels));
+  const poolWinnersSync = await channelPool.getWinnerMap(ctx).catch(() => null);
+  const promoOrderedBase = promotionPriority.sortByPromotion(
+    channelPriority.selectBestOffers(visibleRawBase, channels, { winnerFor: channelPool.makeWinnerFor(poolWinnersSync) })
+  );
+  // 渠道池当前最优渠道的商品在「场景+平台」分组内优先进入各场景配额与首屏，其余渠道作为补充供给
+  const promoOrdered = channelPool.preferWinnerOrder(promoOrderedBase, poolWinnersSync);
   const sourceRaw = (light || bootstrap) ? capLightProducts(promoOrdered, capQuotaMap) : promoOrdered;
   // 增量同步（delta）时大牌代表券始终随包下发：即使这些券本身没变更，也保证老缓存用户能立即补出首页大牌窗口
   const brandIdSet = new Set((brandItems || []).map(p => p && p.id).filter(Boolean));
@@ -3166,8 +3177,9 @@ async function getHomeCatalog(ctx, user, query = {}) {
       if (cityName && LOCAL_SCENE_SET.has(p.scene) && cityCatalog.normalizeCityInput(p.city) !== cityName) continue;
       pickedRaw.push(p);
     }
-    // 首页坑位也执行同款选源：直连优先 → 同层净佣金最高；同款选源后按活动优先排序
-    for (const p of promotionPriority.sortByPromotion(channelPriority.selectBestOffers(pickedRaw, channels))) {
+    // 首页坑位也执行同款选源：用户到手价最低 → 渠道池最优渠道 → 直连 → 净佣金最高；同款选源后按活动优先排序
+    const homeWinners = await channelPool.getWinnerMap(ctx).catch(() => null);
+    for (const p of promotionPriority.sortByPromotion(channelPriority.selectBestOffers(pickedRaw, channels, { winnerFor: channelPool.makeWinnerFor(homeWinners) }))) {
       const view = userProductView(p, { user: enrichedUser, config, channels, policy, nowMs: Date.now() });
       if (!view.pending && view.price != null) products.push(view);
     }
@@ -4510,6 +4522,7 @@ function clearCatalogCaches(ctx, city) {
   }
   try { syncNatCache.clear(); } catch (e) { /* ignore */ }
   try { taobaoShowcaseCache.clear(); } catch (e) { /* ignore */ }
+  try { channelPriority.clearPreferredCache(); } catch (e) { /* ignore */ }
   if (ctx && ctx.cache && typeof ctx.cache.invalidatePrefix === 'function') ctx.cache.invalidatePrefix('catalog:');
 }
 

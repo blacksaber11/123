@@ -53,7 +53,8 @@ function ts() { return new Date().toISOString(); }
     maxAgeHours: Math.max(1, Number(arg('maxAgeHours', 20)) || 20),
     writePauseMs: arg('writePauseMs', undefined) === undefined ? 500 : Math.max(0, Number(arg('writePauseMs')) || 0),
     force: flag('force'),
-    probe: !flag('no-probe')
+    probe: !flag('no-probe'),
+    patrol: !flag('no-patrol')
   };
   console.log(`[${ts()}] 开始每日核对：${JSON.stringify({ activities: opts.activities, ecommerce: opts.ecommerce, cities: opts.cities, city: opts.city || '-', cityLimit: opts.cityLimit, force: opts.force })}`);
   const res = await jobs.withLock(ctx, 'job:daily_refresh', 4 * 3600 * 1000, async () => {

@@ -7,8 +7,10 @@
  * 产出当前最优渠道排名与推荐渠道，供运营切换主渠道、排查渠道质量。
  *
  * 说明：
- * - 商品详情/搜索/推荐读取时仍使用 channelPriority.selectBestOffers 逐商品选源（同款最低到手价优先）；
- *   本模块负责按时间周期做渠道级体检与推荐，二者口径一致。
+ * - 本模块按周期比较渠道池并产出「当前最优渠道（winner）」；
+ * - 用户端目录/搜索/首页读取时，会通过 getWinnerMap() 读取最近一轮 winner：
+ *   同款同价优先 winner 渠道，且同一「场景+平台」分组内 winner 渠道商品优先进入配额与首屏，其余渠道作为补充供给；
+ * - 商品详情/转链读取时仍使用 channelPriority 逐商品选源（用户到手价最低优先，同价再按渠道池 winner/直连/净佣金）；
  * - 未接入/未连接的渠道自动跳过；后续接入拼多多、抖音、唯品会、飞猪等渠道后无需改代码，
  *   只需渠道状态变为 connected，下一次到期比较会自动纳入。
  */
@@ -25,31 +27,31 @@ const REPORT_ID = 'channel_pool_report';
 // 渠道池评分权重（总和 1）：用户到手价 40% ＞ 净佣金 30% ＞ 商品覆盖 15% ＞ 同款胜率 10% ＞ 稳定性 5%
 // 与用户端逐商品选源口径一致：先保证用户更便宜，再保证平台/返利佣金空间，覆盖与稳定性用于避免选到缺货渠道
 const DEFAULT_WEIGHTS = { price: 0.40, commission: 0.30, coverage: 0.15, winRate: 0.10, stability: 0.05 };
-// 主渠道防抖：候选渠道需「到手价便宜 ≥1%」或「净佣金高 ≥5%」才切换；同一池切换后 6 小时内不重复切换
-const DEFAULT_THRESHOLDS = { switchPricePct: 1, switchCommissionPct: 5, cooldownMinutes: 360 };
+// 主渠道防抖：候选渠道需「到手价便宜 ≥1%」或「净佣金高 ≥5%」才切换；同一池切换后 3 小时内不重复切换
+const DEFAULT_THRESHOLDS = { switchPricePct: 1, switchCommissionPct: 5, cooldownMinutes: 180 };
 
 /** 默认渠道池：按「场景 + 平台」划分，channels 为候选渠道 key（未连接自动跳过） */
 const POOL_DEFS = [
-  { key: 'ec_jd', name: '电商隐藏券 · 京东', scene: 'ec', platform: '京东', channels: ['jd', 'jutuike'], intervalMinutes: 240 },
-  { key: 'ec_taobao', name: '电商隐藏券 · 淘宝', scene: 'ec', platform: '淘宝', channels: ['taobao', 'jutuike'], intervalMinutes: 240 },
-  { key: 'ec_pdd', name: '电商隐藏券 · 拼多多', scene: 'ec', platform: '拼多多', channels: ['pdd', 'haojingke', 'jutuike'], intervalMinutes: 240 },
-  { key: 'ec_douyin', name: '电商隐藏券 · 抖音电商', scene: 'ec', platform: '抖音', channels: ['douyin_ec', 'jutuike'], intervalMinutes: 240 },
-  { key: 'ec_vip', name: '电商隐藏券 · 唯品会', scene: 'ec', platform: '唯品会', channels: ['vipshop', 'jutuike'], intervalMinutes: 360 },
-  { key: 'waimai', name: '外卖', scene: 'waimai', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 60 },
-  { key: 'groupbuy_meituan', name: '到店团购 · 美团', scene: 'groupbuy', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 120 },
-  { key: 'groupbuy_douyin', name: '到店团购 · 抖音团购', scene: 'groupbuy', platform: '抖音', channels: ['douyin_local', 'jutuike'], intervalMinutes: 120 },
-  { key: 'instant', name: '闪购 / 即时零售', scene: 'instant', platform: '美团', channels: ['meituan', 'taobao', 'jutuike'], intervalMinutes: 60 },
-  { key: 'hotel_meituan', name: '酒店民宿 · 美团', scene: 'hotel', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 120 },
-  { key: 'hotel_fliggy', name: '酒店民宿 · 飞猪（OTA）', scene: 'hotel', platform: '飞猪', channels: ['fliggy', 'jutuike'], intervalMinutes: 120 },
-  { key: 'hotel_tongcheng', name: '酒店民宿 · 同程（OTA）', scene: 'hotel', platform: '同程', channels: ['tongcheng', 'jutuike'], intervalMinutes: 120 },
-  { key: 'hotel_ctrip', name: '酒店民宿 · 携程 / 去哪儿（OTA）', scene: 'hotel', platform: '携程', channels: ['ctrip', 'jutuike'], intervalMinutes: 120 },
-  { key: 'ticket_meituan', name: '景点门票 · 美团', scene: 'ticket', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 120 },
-  { key: 'ticket_fliggy', name: '景点门票 · 飞猪', scene: 'ticket', platform: '飞猪', channels: ['fliggy', 'jutuike'], intervalMinutes: 120 },
-  { key: 'movie', name: '电影票 / 会员卡券', scene: 'movie', platform: '', channels: ['meituan', 'jutuike'], intervalMinutes: 360 },
-  { key: 'ride', name: '打车出行', scene: 'ride', platform: '', channels: ['jutuike'], intervalMinutes: 360 },
-  { key: 'express', name: '寄件', scene: 'express', platform: '', channels: ['jutuike'], intervalMinutes: 360 },
-  { key: 'software', name: '会员权益 / 软件', scene: 'software', platform: '', channels: ['jutuike'], intervalMinutes: 360 },
-  { key: 'travel', name: '机票火车 / 旅行', scene: 'travel', platform: '', channels: ['jutuike', 'fliggy', 'tongcheng', 'ctrip'], intervalMinutes: 360 }
+  { key: 'ec_jd', name: '电商隐藏券 · 京东', scene: 'ec', platform: '京东', channels: ['jd', 'jutuike'], intervalMinutes: 120 },
+  { key: 'ec_taobao', name: '电商隐藏券 · 淘宝', scene: 'ec', platform: '淘宝', channels: ['taobao', 'jutuike'], intervalMinutes: 120 },
+  { key: 'ec_pdd', name: '电商隐藏券 · 拼多多', scene: 'ec', platform: '拼多多', channels: ['pdd', 'haojingke', 'jutuike'], intervalMinutes: 120 },
+  { key: 'ec_douyin', name: '电商隐藏券 · 抖音电商', scene: 'ec', platform: '抖音', channels: ['douyin_ec', 'jutuike'], intervalMinutes: 120 },
+  { key: 'ec_vip', name: '电商隐藏券 · 唯品会', scene: 'ec', platform: '唯品会', channels: ['vipshop', 'jutuike'], intervalMinutes: 180 },
+  { key: 'waimai', name: '外卖', scene: 'waimai', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 30 },
+  { key: 'groupbuy_meituan', name: '到店团购 · 美团', scene: 'groupbuy', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 60 },
+  { key: 'groupbuy_douyin', name: '到店团购 · 抖音团购', scene: 'groupbuy', platform: '抖音', channels: ['douyin_local', 'jutuike'], intervalMinutes: 60 },
+  { key: 'instant', name: '闪购 / 即时零售', scene: 'instant', platform: '美团', channels: ['meituan', 'taobao', 'jutuike'], intervalMinutes: 30 },
+  { key: 'hotel_meituan', name: '酒店民宿 · 美团', scene: 'hotel', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 60 },
+  { key: 'hotel_fliggy', name: '酒店民宿 · 飞猪（OTA）', scene: 'hotel', platform: '飞猪', channels: ['fliggy', 'jutuike'], intervalMinutes: 60 },
+  { key: 'hotel_tongcheng', name: '酒店民宿 · 同程（OTA）', scene: 'hotel', platform: '同程', channels: ['tongcheng', 'jutuike'], intervalMinutes: 60 },
+  { key: 'hotel_ctrip', name: '酒店民宿 · 携程 / 去哪儿（OTA）', scene: 'hotel', platform: '携程', channels: ['ctrip', 'jutuike'], intervalMinutes: 60 },
+  { key: 'ticket_meituan', name: '景点门票 · 美团', scene: 'ticket', platform: '美团', channels: ['meituan', 'jutuike'], intervalMinutes: 60 },
+  { key: 'ticket_fliggy', name: '景点门票 · 飞猪', scene: 'ticket', platform: '飞猪', channels: ['fliggy', 'jutuike'], intervalMinutes: 60 },
+  { key: 'movie', name: '电影票 / 会员卡券', scene: 'movie', platform: '', channels: ['meituan', 'jutuike'], intervalMinutes: 180 },
+  { key: 'ride', name: '打车出行', scene: 'ride', platform: '', channels: ['jutuike'], intervalMinutes: 180 },
+  { key: 'express', name: '寄件', scene: 'express', platform: '', channels: ['jutuike'], intervalMinutes: 180 },
+  { key: 'software', name: '会员权益 / 软件', scene: 'software', platform: '', channels: ['jutuike'], intervalMinutes: 180 },
+  { key: 'travel', name: '机票火车 / 旅行', scene: 'travel', platform: '', channels: ['jutuike', 'fliggy', 'tongcheng', 'ctrip'], intervalMinutes: 180 }
 ];
 
 const POOL_MAP = new Map(POOL_DEFS.map(p => [p.key, p]));
@@ -168,6 +170,65 @@ async function saveConfig(ctx, actor, body, meta = {}) {
 
 function agentName(actor) {
   return (actor && (actor.name || actor.username || actor.id)) || 'admin';
+}
+
+// 读取最近一轮渠道池比较产出的「各功能+平台主渠道」，供用户端目录选源/排序实时使用（60 秒内复用）
+let winnerMemo = { at: 0, map: null };
+async function getWinnerMap(ctx) {
+  const now = Date.now();
+  if (winnerMemo.map && now - winnerMemo.at < 60000) return winnerMemo.map;
+  const report = await getReport(ctx).catch(() => null);
+  const byPool = {};
+  for (const def of POOL_DEFS) {
+    const rep = report && report.pools && report.pools[def.key];
+    if (!rep || !rep.winner || rep.status === 'pending' || rep.status === 'error') continue;
+    const scene = String(def.scene || '').trim();
+    const plat = def.platform ? channelPriority.canonicalPlatform({ platform: def.platform }) : '';
+    byPool[plat ? `${scene}|${plat}` : `${scene}|*`] = String(rep.winner);
+  }
+  winnerMemo = { at: now, map: { byPool } };
+  return winnerMemo.map;
+}
+function winnerChannelOf(map, scene, platform) {
+  const byPool = map && map.byPool;
+  if (!byPool) return '';
+  const s = String(scene || '').trim();
+  const plat = channelPriority.canonicalPlatform({ platform: platform || '' });
+  return byPool[`${s}|${plat}`] || byPool[`${s}|*`] || '';
+}
+function makeWinnerFor(map) {
+  return (p) => {
+    if (!p) return false;
+    const w = winnerChannelOf(map, p.scene, p.platform);
+    return !!(w && String(p.channelKey || '') === w);
+  };
+}
+/** 同一「场景+平台」分组内，把渠道池当前最优渠道的商品前移（不改变其他分组及相对顺序），让主渠道优先进入配额与首屏 */
+function preferWinnerOrder(list, map) {
+  const arr = Array.isArray(list) ? list : [];
+  if (!map || !map.byPool || !Object.keys(map.byPool).length) return arr;
+  const buckets = new Map();
+  arr.forEach((p, i) => {
+    if (!p) return;
+    const plat = channelPriority.canonicalPlatform({ platform: p.platform || '' });
+    const k = `${String(p.scene || '').trim()}|${plat}`;
+    if (!buckets.has(k)) buckets.set(k, { indices: [], items: [] });
+    const b = buckets.get(k);
+    b.indices.push(i);
+    b.items.push(p);
+  });
+  const out = arr.slice();
+  buckets.forEach((b) => {
+    if (b.items.length < 2) return;
+    const winner = winnerChannelOf(map, b.items[0].scene, b.items[0].platform);
+    if (!winner) return;
+    const hasWinner = b.items.some(p => String(p.channelKey || '') === winner);
+    if (!hasWinner) return;
+    const ordered = b.items.filter(p => String(p.channelKey || '') === winner)
+      .concat(b.items.filter(p => String(p.channelKey || '') !== winner));
+    b.indices.forEach((pos, idx) => { out[pos] = ordered[idx]; });
+  });
+  return out;
 }
 
 async function getReport(ctx) {
@@ -573,5 +634,6 @@ async function getAdminState(ctx) {
 module.exports = {
   POOL_DEFS, DEFAULT_CONFIG, DEFAULT_WEIGHTS, DEFAULT_THRESHOLDS,
   applyWinnerHysteresis,
-  getConfig, saveConfig, getReport, getAdminState, runCompare, runDueComparisons, comparePool, sanitizeConfig
+  getConfig, saveConfig, getReport, getAdminState, runCompare, runDueComparisons, comparePool, sanitizeConfig,
+  getWinnerMap, winnerChannelOf, makeWinnerFor, preferWinnerOrder
 };

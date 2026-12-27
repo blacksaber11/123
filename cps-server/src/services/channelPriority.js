@@ -97,13 +97,19 @@ function effectiveCouponCents(product) {
  * 排序比较：负数表示 a 优先
  * 用户到手价低优先 → 同价下优惠券高优先 → 直连优先 → 同层净佣金高优先 → 毛佣金 → 更新时间 → id 稳定排序
  */
-function compareOffers(a, b, channels) {
+function compareOffers(a, b, channels, winnerFor) {
   const pa = effectivePriceCents(a);
   const pb = effectivePriceCents(b);
   if (pa !== pb) return pa - pb;
   const ca = effectiveCouponCents(a);
   const cb = effectiveCouponCents(b);
   if (ca !== cb) return cb - ca;
+  // 渠道池主渠道优先：同款同价同券时优先渠道池定期评选出的最优渠道，其余情况仍严格按用户到手价排序
+  if (typeof winnerFor === 'function') {
+    const wa = winnerFor(a) ? 1 : 0;
+    const wb = winnerFor(b) ? 1 : 0;
+    if (wa !== wb) return wb - wa;
+  }
   const ta = channelTier(a, channels);
   const tb = channelTier(b, channels);
   if (ta !== tb) return ta - tb;
@@ -119,12 +125,12 @@ function compareOffers(a, b, channels) {
   return String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
 }
 
-function pickBestOffer(list, channels) {
+function pickBestOffer(list, channels, winnerFor) {
   const arr = (Array.isArray(list) ? list : []).filter(Boolean);
   if (!arr.length) return null;
   let best = arr[0];
   for (let i = 1; i < arr.length; i += 1) {
-    if (compareOffers(arr[i], best, channels) < 0) best = arr[i];
+    if (compareOffers(arr[i], best, channels, winnerFor) < 0) best = arr[i];
   }
   return best;
 }
@@ -146,7 +152,7 @@ function selectBestOffers(list, channels, opts = {}) {
       return;
     }
     const idx = keyIndex.get(key);
-    if (compareOffers(p, slots[idx].p, channels) < 0) slots[idx].p = p;
+    if (compareOffers(p, slots[idx].p, channels, opts.winnerFor) < 0) slots[idx].p = p;
   });
   return slots.map(s => s.p);
 }
@@ -187,7 +193,7 @@ async function findPreferredProduct(ctx, product, channels, opts = {}) {
   if (channelTier(product, channels) === 0) return product;
   const key = offerKey(product);
   if (!key) return product;
-  const ttlMs = Math.max(5000, Number(opts.ttlMs) || 60000);
+  const ttlMs = Math.max(5000, Number(opts.ttlMs) || 30000);
   const cached = preferredCache.get(key);
   if (cached && cached.exp > Date.now()) {
     if (!cached.id || cached.id === product.id) return product;

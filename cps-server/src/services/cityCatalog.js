@@ -10,7 +10,8 @@ const CITIES = require('../data/meituanCities.json');
 const channelSync = require('../integrations/channelSync');
 const storeIndex = require('./storeIndex');
 
-const SYNC_TTL_MS = 24 * 60 * 60 * 1000;
+// 价格/供给刷新周期：完整目录 12 小时、按需快同步 1 小时（热门城市有访问即自动刷新价格，降低“比美团贵/过期价”概率）
+const SYNC_TTL_MS = 12 * 60 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 60 * 1000;
 const FEED_CONCURRENCY = 5;
 // 每个 worker 同时只跑 1 个城市同步（2 workers 合计 2 个）：避免多城市快同步同时抢占上游/数据库把接口拖到 20 秒；
@@ -198,7 +199,7 @@ const CITY_FAST_FEEDS = [
 ];
 // 快同步版本升级（1→2）：老城市下次访问自动补拉扩充后的团购/酒店/门票/外卖供给
 const FAST_VERSION = 2;
-const FAST_TTL_MS = 6 * 60 * 60 * 1000;
+const FAST_TTL_MS = 60 * 60 * 1000;
 
 // 深度同步（每日刷新/重点城市/管理端触发）：控制在中等深度供给（约百来个 feed），
 // 不再跑 500+ feed 的整城全量（实测单城要 11 分钟，会把同步槽位占满，期间其他城市用户切城只能拿到残缺数据）
