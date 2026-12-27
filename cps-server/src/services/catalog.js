@@ -3461,6 +3461,7 @@ async function lookupPaste(ctx, user, input) {
   const PLATFORM_NAMES = { jd: '京东', taobao: '淘宝', meituan: '美团', pdd: '拼多多', fliggy: '飞猪', vipshop: '唯品会', douyin_ec: '抖音电商', douyin_local: '抖音团购' };
   const CHANNEL_PLATFORMS = {
     jd: ['jd'], taobao: ['taobao'], meituan: ['meituan'], pdd: ['pdd'], haojingke: ['pdd'],
+    jutuike: ['pdd', 'jd', 'taobao', 'meituan'],
     fliggy: ['fliggy'], vipshop: ['vipshop'], douyin_ec: ['douyin_ec'], douyin_local: ['douyin_local']
   };
   // 同一平台可由多个渠道供货（如拼多多：多多进宝 / 香折联盟 / 聚推客）

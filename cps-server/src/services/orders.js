@@ -112,9 +112,6 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
       const product = await tx.get('products', productId);
       if (!product || (product.status !== 'active' && !opts.allowInactiveProduct) || (!opts.internal && isPublicChannelBlocked(product.channelKey))) throw notFound('商品不存在或已下架');
       if (product.pending) throw badRequest('该平台待接入，不支持下单');
-      const channel = await tx.get('channels', product.channelKey);
-      if (!channel || channel.status !== 'connected') throw badRequest('该平台待接入，不支持下单');
-      if (channel.guideOnly) throw badRequest('该场景仅导购，不支持返现与下单');
       const sysParams = await getSystemParams(tx);
       const attributionWindowMs = (sysParams.attributionWindowDays || 15) * 86400000;
       const click = await tx.get('click_logs', clickToken);
@@ -122,10 +119,20 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
       if (click.userId !== buyer.id) throw forbidden('归因点击与下单用户不一致');
       if (Date.now() - click.createdAt > attributionWindowMs) throw badRequest('归因窗口已过期，请重新进入商品页');
       if (click.productId !== product.id) throw badRequest('归因商品与下单商品不一致');
+      // 直连商品（如京东）直连转链不可用时回退聚推客聚合转链：点击归属聚推客、订单由聚推客回传，
+      // 属正常兜底链路，允许内部订单同步按聚推客渠道建单；其余跨渠道点击仍严格拦截。
+      const clickChannelKey = String(click.channelKey || '');
+      const productChannelKey = String(product.channelKey || '');
+      const jutuikeFallback = !!opts.internal && clickChannelKey === 'jutuike'
+        && !!productChannelKey && clickChannelKey !== productChannelKey
+        && click.source === 'jutuike_ecommerce';
       // 渠道隔离：点击记录所属渠道必须与商品渠道一致，禁止跨渠道归因下单
-      if (click.channelKey && product.channelKey && String(click.channelKey) !== String(product.channelKey)) {
+      if (clickChannelKey && productChannelKey && clickChannelKey !== productChannelKey && !jutuikeFallback) {
         throw badRequest('归因点击与商品所属渠道不一致，请重新进入商品页');
       }
+      const channel = await tx.get('channels', jutuikeFallback ? 'jutuike' : product.channelKey);
+      if (!channel || channel.status !== 'connected') throw badRequest('该平台待接入，不支持下单');
+      if (channel.guideOnly) throw badRequest('该场景仅导购，不支持返现与下单');
       const promotersSvc = require('./promoters');
       const activeInviterRel = await promotersSvc.getActiveInviteRelation(tx, buyer.id, Date.now());
       let sharer = null;

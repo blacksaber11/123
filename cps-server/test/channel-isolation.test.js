@@ -160,3 +160,60 @@ test('渠道隔离：美团直连与聚推客点击/订单互不混用，死信�
     /跨渠道|属于渠道/
   );
 });
+
+test('渠道隔离：京东直连商品回退聚推客转链的点击可按聚推客订单建单，仍拦截其它跨渠道点击', async (t) => {
+  const app = await createApp({
+    NODE_ENV: 'test', DB_DRIVER: 'file', DATA_DIR: tmpDir(), HOST: '127.0.0.1', PORT: '0',
+    APP_SECRET: 'test-app-secret-0123456789abcdef', SEED_ADMIN_USERNAME: 'admin', SEED_ADMIN_PASSWORD: '123456',
+    REQUIRE_SIGNED_WRITES: 'true', COOKIE_SECURE: 'false',
+    RATE_LIMIT_GLOBAL: '200000', RATE_LIMIT_LOGIN: '2000', RATE_LIMIT_USER_WRITE: '50000', RATE_LIMIT_ADMIN_WRITE: '50000',
+    RATE_LIMIT_ORDER_PLACE: '5000', RATE_LIMIT_EXCHANGE: '5000', RATE_LIMIT_WITHDRAW: '5000', RATE_LIMIT_REFUND: '5000'
+  });
+  const addr = await app.listen(0, '127.0.0.1');
+  const base = addr.url;
+  const ctx = app.ctx;
+  t.after(async () => { await app.close(); });
+  const ordersSvc = require('../src/services/orders');
+
+  const buyer = await loginUser(base, 'iso_buyer_jd_fallback', '京东回退测试买家');
+  const now = Date.now();
+  const productId = 'jd_fallback_test_1';
+  await ctx.store.insert('products', productId, {
+    id: productId, scene: 'ec', platform: '京东', channelKey: 'jd', channelType: 'direct', status: 'active',
+    title: '京东直连兜底商品', priceCents: 4200, origPriceCents: 18800, cGrossCents: 2104, feeRateBps: 0,
+    netCCents: 2104, otherDeductCents: 0, createdAt: now, updatedAt: now
+  });
+  const clickOk = 'jtk_fallback_click_001';
+  await ctx.store.insert('click_logs', clickOk, {
+    id: clickOk, clickToken: clickOk, productId, channelKey: 'jutuike', platform: '京东',
+    source: 'jutuike_ecommerce', prompt: null, userId: buyer.user.id, promoterId: null, sid: clickOk,
+    createdAt: now, updatedAt: now
+  });
+  const buyerDoc = await ctx.store.get('users', buyer.user.id);
+  // 内部订单同步（聚推客回传）按聚推客渠道建单，不再因商品原属直连渠道而失败
+  const res = await ordersSvc.placeOrder(ctx, buyerDoc, {
+    productId, clickToken: clickOk, requestId: 'jtk_fallback_req_001'
+  }, {}, { internal: true });
+  const created = await ctx.store.get('orders', res.orderId);
+  assert.ok(created, '聚推客兜底订单应成功建单');
+  assert.equal(created.channelKey, 'jutuike');
+  assert.equal(created.buyerId, buyer.user.id);
+  assert.equal(created.productId, productId);
+
+  // 非聚推客电商兜底来源的跨渠道点击仍必须拦截
+  const clickBad = 'jtk_fallback_click_002';
+  await ctx.store.insert('click_logs', clickBad, {
+    id: clickBad, clickToken: clickBad, productId, channelKey: 'jutuike', platform: '京东',
+    source: 'jutuike_act', userId: buyer.user.id, promoterId: null, sid: clickBad,
+    createdAt: now, updatedAt: now
+  });
+  await assert.rejects(
+    () => ordersSvc.placeOrder(ctx, buyerDoc, { productId, clickToken: clickBad, requestId: 'jtk_fallback_req_002' }, {}, { internal: true }),
+    /归因点击与商品所属渠道不一致/
+  );
+  // 非内部同步路径不允许按聚推客兜底放行跨渠道点击
+  await assert.rejects(
+    () => ordersSvc.placeOrder(ctx, buyerDoc, { productId, clickToken: clickOk, requestId: 'jtk_fallback_req_003' }, {}, { internal: false }),
+    /归因点击与商品所属渠道不一致/
+  );
+});

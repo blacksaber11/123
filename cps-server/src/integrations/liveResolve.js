@@ -183,7 +183,8 @@ async function resolveUnionText(ctx, { text, channel, timeoutMs } = {}) {
   if (hit && hit.exp > Date.now()) return hit.val;
   const adapter = channelAdapters.getAdapter('haojingke');
   if (!adapter || typeof adapter.parseUnionText !== 'function') return null;
-  if (!channel || channel.status !== 'connected' || channel.guideOnly) return null;
+  // 仅导购渠道（如香折联盟，未接入订单回传）不可用于下单返利，但其全网链接识别仅解析商品标题，仍可复用
+  if (!channel || channel.status !== 'connected') return null;
   const config = decryptChannelConfig(ctx, channel);
   if (!config.apiKey) return null;
   let val = null;
