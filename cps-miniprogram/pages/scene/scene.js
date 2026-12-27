@@ -35,13 +35,12 @@ const PLACEHOLDERS = {
 
 /** 重新进入功能页时的默认筛选/搜索状态：不保留上次搜索词、品类、平台、排序、价格/距离筛选与查券内容 */
 function defaultSceneFilters(key) {
-  const loc = location.cached() || location.current() || {};
-  const exact = !!(loc && loc.precise && loc.lat != null && loc.lng != null);
   return {
     kw: '', cat: '全部', movieCat: '全部',
     sort: '综合', sortKey: 'default',
     priceBand: '全部',
-    distBand: (key === 'hotel' && exact) ? '5' : '不限',
+    // 酒店等场景默认展示全城，不再自动套用附近 5 公里筛选，由用户按需手动选择距离
+    distBand: '不限',
     sortMenuOpen: false, filterDrawerOpen: false,
     ptMode: 'keyword', ptText: '', ptSearched: false, ptLoading: false,
     ptLookupNote: '', ptError: '', ptResults: [], ptResultTotal: 0, ptPlatform: '', ptPlatforms: [],
@@ -703,11 +702,6 @@ Page({
     const cityNow = (locNow && locNow.city) || '';
     const cityChanged = !!(this._locCity && cityNow && this._locCity !== cityNow);
     this._locCity = cityNow || this._locCity || '';
-    // 酒店民宿：有精确定位时默认展示 5 公里内（比餐饮稍远更符合住宿需求），用户可随时切 10km / 全城
-    if (this.data.key === 'hotel' && !this._userPickedDist) {
-      const exactNow = !!(locNow && locNow.precise && locNow.lat != null && locNow.lng != null);
-      if (exactNow && this.data.distBand === '不限') this.setData({ distBand: '5' });
-    }
     // 已有快照内容时不再让整页进入 loading 占位，仅在顶部显示细进度条（切城/首次进入保底提示）
     const needProgress = cityChanged || ((!this._loadedOnce || !!force) && !this._hasView);
     if (needProgress) {
@@ -1066,9 +1060,8 @@ Page({
     const loc = location.cached() || location.current();
     return !!(loc && loc.precise && loc.lat != null && loc.lng != null);
   },
-  /** 酒店默认展示 5 公里内（有精确定位时）；用户手动改过距离后不再自动覆盖 */
+  /** 默认展示全城（不限距离），由用户手动筛选距离；重置筛选时也回到全城 */
   _defaultDistBand() {
-    if (this.data.key === 'hotel' && !this._userPickedDist && this._locExactNow()) return '5';
     return '不限';
   },
   setDistBand(e) {
@@ -1499,7 +1492,7 @@ Page({
       ? (exactLoc
         ? (distAutoWidened
           ? ('已定位' + (areaLabel ? '·' + areaLabel : '') + '：' + distBandBefore + ' 公里内住宿较少，已为你展示 ' + distBand + ' 公里内，可按距离 / 价格筛选')
-          : ('已定位' + (areaLabel ? '·' + areaLabel : '') + '：优先展示 ' + (key === 'hotel' && distBand !== '不限' ? distBand + ' 公里内酒店民宿' : '3 公里内好店') + '，可按距离 / 价格筛选'))
+          : ('已定位' + (areaLabel ? '·' + areaLabel : '') + '：优先展示 ' + (key === 'hotel' ? (distBand !== '不限' ? distBand + ' 公里内酒店民宿' : '全城酒店民宿') : '3 公里内好店') + '，可按距离 / 价格筛选'))
         : '点这里选择小区 / 街道，按位置推荐附近好店')
       : (exactLoc
         ? ('已优先推荐' + areaLabel + '附近商品' + (showPlatTabs ? ' · 按平台分开展示' : ''))
