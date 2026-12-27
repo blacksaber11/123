@@ -1992,6 +1992,9 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   // 只有“完全无本地数据、正在首轮快同步”时才用秒级短缓存挡风暴；已有目录的城市后台刷新期间照常使用分钟级缓存，避免每次请求都重查全城
   const cityColdSyncing = citySyncingNow && !cityHasData;
   const policy = await getProductPolicy(ctx.store);
+  // noPriceGuard：目录展示口径（含静态快照）需要全量商品，只按用户返利规则给出预估，不因推荐位价格门槛裁剪列表
+  const noPriceGuard = query.noPriceGuard === '1' || query.noPriceGuard === 1 || query.noPriceGuard === true;
+  const viewPolicy = noPriceGuard ? Object.assign({}, policy, { meituanPriceGuardEnabled: false }) : policy;
   const channels = await cachedChannels(ctx);
   const sellable = sellableChannelKeys(channels);
   const clientVersion = Number(query.v) || 0;
@@ -2073,7 +2076,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
         const enrichedN = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
         const nowN = Date.now();
         nearbyItems = pickedN
-          .map(p => userProductView(p, { user: enrichedN, config: configN, channels, policy, nowMs: nowN }))
+          .map(p => userProductView(p, { user: enrichedN, config: configN, channels, policy: viewPolicy, nowMs: nowN }))
           .filter(v => !v.pending && v.price != null && v.recommendable !== false)
           .map(slimSyncView);
       } catch (e) { nearbyItems = []; }
@@ -2282,7 +2285,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
   const nowMs = Date.now();
   let items = picked
-    .map(p => userProductView(p, { user: enrichedUser, config, channels, policy, nowMs }))
+    .map(p => userProductView(p, { user: enrichedUser, config, channels, policy: viewPolicy, nowMs }))
     .filter(v => !v.pending && v.price != null)
     // 价格治理：客户端目录（首页/场景/分组/猜你喜欢）默认不包含到手价不低于美团会员/神券基准价的美团系商品
     .filter(v => v.recommendable !== false);

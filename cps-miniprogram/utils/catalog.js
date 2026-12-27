@@ -1300,14 +1300,22 @@ function load(force) {
 const enrichInflight = {};
 function productsNeedEstimateEnrich() {
   const list = state.products || [];
-  const n = Math.min(list.length, 80);
+  const n = Math.min(list.length, 120);
+  if (!n) return false;
+  let unenriched = 0;
   for (let i = 0; i < n; i++) {
     const p = list[i];
     if (!p) continue;
-    if (p.estEnriched === true || p.hideCommission === true) return false;
-    if ((Number(p.estimateBeans) || 0) > 0 || (Number(p.shareEstimateBeans) || 0) > 0 || (Number(p.sharePreviewBeans) || 0) > 0) return false;
+    // 不返利/员工隐藏商品本来就不展示金豆，跳过，不能因为样本里有一个隐藏商品就认为全部已回填
+    if (p.hideCommission === true) continue;
+    if (p.estEnriched === false) { unenriched += 1; continue; }
+    if (p.estEnriched === true) continue;
+    // 兼容旧缓存（无 estEnriched 标记）：没有任何金豆/分享预估说明还是匿名目录数据
+    const hasAnyEstimate = (Number(p.estimateBeans) || 0) > 0
+      || (Number(p.shareEstimateBeans) || 0) > 0 || (Number(p.sharePreviewBeans) || 0) > 0;
+    if (!hasAnyEstimate) unenriched += 1;
   }
-  return n > 0;
+  return unenriched > 0;
 }
 function maybeEnrichEstimates(loc, scopeKey, generation, syncVersion) {
   const key = String(scopeKey || '');
@@ -1317,22 +1325,36 @@ function maybeEnrichEstimates(loc, scopeKey, generation, syncVersion) {
     const u = await API.ensureLogin().catch(() => null);
     if (!u) return;
     if (!productsNeedEstimateEnrich()) return;
-    const res = await API.syncCatalog(loc, { since: 0, v: Number(syncVersion) || 8, light: 1, timeoutMs: 15000 }).catch(() => null);
+    // noPriceGuard=1：目录口径需要全量商品（否则登录态会被推荐位价格门槛裁掉大部分本地商品），只回填用户返利预估
+    const res = await API.syncCatalog(loc, { since: 0, v: Number(syncVersion) || 8, light: 1, noPriceGuard: 1, timeoutMs: 15000 }).catch(() => null);
     if (!res || !Array.isArray(res.items) || !res.items.length) return;
     if (!isCurrentLoad(scopeKey, generation)) return;
-    const rawById = new Map();
-    res.items.forEach(r => { if (r && r.id) rawById.set(String(r.id), r); });
-    let changed = false;
-    const patched = state.products.map(p => {
-      if (!p || !rawById.has(String(p.id))) return p;
-      const np = normalizeProduct(rawById.get(String(p.id)));
-      if (!np) return p;
-      ['estimateBeans', 'estimateAmount', 'finalPrice', 'priceNote', 'shareEstimateBeans', 'shareEstimateAmount',
-        'sharePreviewBeans', 'sharePreviewAmount', 'shareOpened', 'rebateAvailable', 'hideCommission', 'estEnriched',
-        'recommendable', 'priceVerdict', 'promo', 'tags'].forEach(k => { if (np[k] !== undefined) p[k] = np[k]; });
-      changed = true;
-      return p;
+    const resNorm = new Map();
+    res.items.forEach(r => {
+      const np = normalizeProduct(r);
+      if (np && np.id) resNorm.set(String(np.id), np);
     });
+    if (!resNorm.size) return;
+    let changed = false;
+    const merged = [];
+    const seenIds = new Set();
+    (state.products || []).forEach(p => {
+      if (!p || !p.id || seenIds.has(String(p.id))) return;
+      seenIds.add(String(p.id));
+      const np = resNorm.get(String(p.id));
+      if (np) { merged.push(np); changed = true; return; }
+      // 已用登录身份完成一次全量回填：未命中的历史/非活跃商品不再反复触发回填
+      if (p.estEnriched !== true && p.hideCommission !== true) { p.estEnriched = true; changed = true; }
+      merged.push(p);
+    });
+    resNorm.forEach(np => {
+      const id = String(np.id);
+      if (seenIds.has(id)) return;
+      seenIds.add(id);
+      merged.push(np);
+      changed = true;
+    });
+    const patched = merged;
     if (!changed) return;
     state.products = patched;
     if (API.user) { state.user = API.user; state.opened = !!API.user.opened; }

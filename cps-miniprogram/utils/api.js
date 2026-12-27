@@ -487,6 +487,7 @@ API.syncCatalog = function (loc, opts) {
   if (opts.since) parts.push('since=' + encodeURIComponent(String(opts.since)));
   if (opts.v) parts.push('v=' + encodeURIComponent(String(opts.v)));
   if (opts.light) parts.push('light=1');
+  if (opts.noPriceGuard) parts.push('noPriceGuard=1');
   if (opts.bootstrap) parts.push('bootstrap=1');
   if (opts.nearbyOnly) parts.push('nearbyOnly=1');
   return API.request('GET', '/api/catalog/sync?' + parts.join('&'), undefined, { timeoutMs: Number(opts.timeoutMs) || 30000 });
