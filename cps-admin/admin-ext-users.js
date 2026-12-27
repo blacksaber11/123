@@ -4,6 +4,8 @@
   const Ext = window.AdminExt, V = window.Viz;
   const esc = s => String(s === null || s === undefined ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const dt = ts => { if (!ts) return '—'; if (window.fmtTime) return fmtTime(ts); const d = new Date(Number(ts)); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+  // 金额展示：此前详情抽屉里直接调用 admin-live.js 内部私有的 yuan()，有订单/分润流水的用户会抛 ReferenceError 导致详情打不开
+  const yuan = v => '¥' + (Number(v) || 0).toFixed(2);
   const RISK_LABEL = { normal: '正常', frozen: '已冻结', banned: '已封禁' };
   const ROLE_BADGE = { normal: 'off', promoter: 'info', leader: 'warn', region_agent: 'purple', employee: 'danger' };
   const ROLE_LABEL = { normal: '普通用户', promoter: '推客', leader: '团长', region_agent: '区域代理', employee: '员工' };
