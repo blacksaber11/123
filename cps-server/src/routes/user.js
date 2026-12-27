@@ -379,8 +379,8 @@ function registerUserRoutes(router) {
       store.findBy('orders', 'sharerId', user.id),
       store.findBy('notifications', 'userId', user.id)
     ]);
-    const validSelfOrders = selfOrders.filter(o => !['refunded', 'reversed'].includes(o.status));
-    const savedCents = validSelfOrders.reduce((sum, o) => sum + (o.savedCents || 0), 0);
+    // 累计已省 = 全部已入账返现金豆折合金额（100 金豆 = ¥1；退款冲正会在 totalEarnedBeans 中扣减）
+    const savedYuan = yuan(Number(beanAccount.totalEarnedBeans || 0));
     let claimStats = { total: 0, claimed: 0, ordered: 0, completed: 0, refunded: 0, savedYuan: 0, rebateYuan: 0 };
     try {
       const c = await claimsSvc.listUserClaims(h.ctx, user, { limit: 1 });
@@ -391,7 +391,7 @@ function registerUserRoutes(router) {
       stats: {
         ...base.stats,
         shareOrders: user.opened ? shareOrders.filter(o => o.buyerId !== user.id).length : 0,
-        savedYuan: yuan(savedCents),
+        savedYuan,
         unreadNotifications: notifications.filter(n => !n.read).length,
         claimsTotal: claimStats.total
       },

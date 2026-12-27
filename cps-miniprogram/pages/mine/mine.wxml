@@ -41,14 +41,14 @@
       <block wx:else>
         <view class="benefit-board">
           <view class="bw">
-            <text>累计收益</text>
+            <text>可用金豆</text>
             <b class="hl">¥{{earnedYuan}}</b>
             <em>{{beansText}} 金豆可用</em>
           </view>
           <view class="bw">
             <text>累计已省</text>
             <b>¥{{savedYuan}}</b>
-            <em>{{selfOrderCount}} 笔自购订单</em>
+            <em>累计入账 {{totalBeans}} 金豆</em>
           </view>
           <view class="bw">
             <text>返现到账</text>
