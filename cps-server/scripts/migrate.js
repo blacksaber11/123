@@ -173,6 +173,7 @@ async function applyQueryOptimizations(conn, database) {
   }
   for (const [idx, cols] of [
     ['idx_products_kw_city', '(g_status, g_city, g_catalogScope, g_sortWeight, g_search_short)'],
+    ['idx_products_kw_city_scene', '(g_status(16), g_city(16), g_catalogScope(16), g_scene(16), g_sortWeight, g_search_short)'],
     ['idx_products_kw_scene_channel', '(g_status(16), g_scene(16), g_channelKey(32), g_sortWeight, g_search_short)']
   ]) {
     try {

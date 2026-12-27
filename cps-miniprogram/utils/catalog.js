@@ -2033,6 +2033,17 @@ function productSearchFields(p) {
   };
   return f;
 }
+const ACCESSORY_SUFFIX_RE = /^(贴|套|袋|盒|架|膜|罩|垫|刷|夹|挂|扣|带|绳|灯|除|去|清|洗|味|臭|霉|菌|剂|液|粉|喷|布|纸|棉|铲|刀|槽|层|收纳|适用|专用|通用|配件|装饰|保护|防|盖|塞|伴侣|周边|壳|支架|充电|数据线|连接线|电源)/;
+const ACCESSORY_BEFORE_RE = /(?:适用|专用|通用|用于|适配|兼容|搭配)$/;
+const ACCESSORY_KW_END_RE = /(?:贴|套|袋|盒|架|膜|罩|垫|刷|夹|挂|扣|带|绳|灯|铲|刀|槽|壳|配件|周边)$/;
+function isAccessoryTitleMatch(q, title) {
+  if (!q || q.length > 4 || ACCESSORY_KW_END_RE.test(q)) return false;
+  const idx = String(title || '').indexOf(q);
+  if (idx < 0) return false;
+  const after = title.slice(idx + q.length, idx + q.length + 3);
+  const before = title.slice(Math.max(0, idx - 3), idx);
+  return ACCESSORY_SUFFIX_RE.test(after) || ACCESSORY_BEFORE_RE.test(before);
+}
 function termMatchScore(p, info) {
   const f = productSearchFields(p);
   let best = { score: 0, kind: '', fuzzy: false, synonym: false };
@@ -2046,8 +2057,21 @@ function termMatchScore(p, info) {
     else if (f.title === q) { score = 960; kind = 'titleExact'; }
     else if (f.brand.indexOf(q) === 0 || f.store.indexOf(q) === 0) { score = 900; kind = 'brandStarts'; }
     else if (f.brand.indexOf(q) >= 0 || f.store.indexOf(q) >= 0) { score = 840; kind = 'brandContains'; }
-    else if (f.title.indexOf(q) === 0) { score = 820; kind = 'titleStarts'; }
-    else if (f.title.indexOf(q) >= 0) { score = 760 - Math.min(80, f.title.indexOf(q) * 2); kind = 'titleContains'; }
+    else if (f.title.indexOf(q) === 0) {
+      if (isAccessoryTitleMatch(q, f.title)) { score = 340; kind = 'titleAccessory'; }
+      else { score = 820; kind = 'titleStarts'; }
+    }
+    else if (f.title.indexOf(q) >= 0) {
+      const idx = f.title.indexOf(q);
+      // 与服务端一致：配件/周边/清洁类词组降权（搜“冰箱”时冰箱贴/除臭剂/适用密封袋排在真正冰箱后面）
+      if (isAccessoryTitleMatch(q, f.title)) { score = 330 - Math.min(60, idx * 2); kind = 'titleAccessory'; }
+      else {
+        const endsWith = idx + q.length === f.title.length;
+        score = 760 - Math.min(80, idx * 2) - Math.min(70, Math.max(0, f.title.length - q.length) * 2);
+        if (endsWith) score += 70;
+        kind = 'titleContains';
+      }
+    }
     else if (f.extra.indexOf(q) >= 0) { score = 460; kind = 'extra'; }
     else if (q.length >= 2) {
       const fz = Math.max(
@@ -2080,7 +2104,7 @@ function evaluateProduct(p, parsed) {
     if (r.fuzzy || r.synonym) fuzzy = true;
     const t = r.kind === 'brandExact' ? 9 : r.kind === 'titleExact' ? 8
       : (r.kind === 'brandStarts' || r.kind === 'brandContains') ? 7
-        : r.kind === 'titleStarts' ? 6 : r.kind === 'titleContains' ? 5 : r.kind === 'extra' ? 3 : 1;
+        : r.kind === 'titleStarts' ? 6 : r.kind === 'titleContains' ? 5 : r.kind === 'titleAccessory' ? 4 : r.kind === 'extra' ? 3 : 1;
     if (t > tier) tier = t;
   });
   if (!matched) return { score: 0, matched: 0, allMatched: false, fuzzy: true, tier: 0 };

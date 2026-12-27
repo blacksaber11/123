@@ -82,8 +82,10 @@ async function main() {
   } else {
     let cursor = 0;
     try { cursor = Number(JSON.parse(fs.readFileSync(CURSOR_FILE, 'utf8')).cursor) || 0; } catch (e) { cursor = 0; }
-    const refreshTop = prio.slice(0, 15).map(c => c.id);
-    const restIds = rest.map(c => c.id);
+    // 每次固定刷新最热 15 城；其余城市（含重点城市名单后半段）按游标轮转，避免只刷新前 15 个重点城市
+    const allIds = prio.map(c => c.id).concat(rest.map(c => c.id));
+    const refreshTop = allIds.slice(0, 15);
+    const restIds = allIds.slice(15);
     const need = Math.max(0, limit - refreshTop.length);
     const picked = [];
     for (let i = 0; i < need && restIds.length; i += 1) {
