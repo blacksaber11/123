@@ -70,18 +70,25 @@ async function main() {
     const budget = budgetLeft();
     if (budget <= 0) return 0;
     if (ids.length > budget) ids = ids.slice(0, budget);
-    const ph = ids.map(() => '?').join(',');
-    await conn.beginTransaction();
-    try {
-      await conn.query(`INSERT IGNORE INTO products_archive (id, doc, version, created_at, updated_at, archived_at, reason)
-        SELECT id, doc, version, created_at, updated_at, NOW(), ? FROM products WHERE id IN (${ph})`, [reason, ...ids]);
-      await conn.query(`DELETE FROM products WHERE id IN (${ph})`, ids);
-      await conn.commit();
-    } catch (e) {
-      await conn.rollback();
-      throw e;
+    // 小批量事务 + 强制主键索引：MySQL 对 1000 个 id 的 IN 列表可能误选 idx_products_updated 全索引扫描（247 万行），
+    // 在事务内长时间锁住整张 products 表，导致在线转链接口 SELECT ... FOR UPDATE 全部 lock wait timeout。
+    const CHUNK = 200;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      const ph = chunk.map(() => '?').join(',');
+      await conn.beginTransaction();
+      try {
+        await conn.query(`INSERT IGNORE INTO products_archive (id, doc, version, created_at, updated_at, archived_at, reason)
+          SELECT p.id, p.doc, p.version, p.created_at, p.updated_at, NOW(), ?
+          FROM products AS p FORCE INDEX (PRIMARY) WHERE p.id IN (${ph})`, [reason, ...chunk]);
+        await conn.query(`DELETE p FROM products AS p FORCE INDEX (PRIMARY) WHERE p.id IN (${ph})`, chunk);
+        await conn.commit();
+      } catch (e) {
+        await conn.rollback();
+        throw e;
+      }
+      movedTotal += chunk.length;
     }
-    movedTotal += ids.length;
     return ids.length;
   };
 
@@ -95,7 +102,7 @@ async function main() {
     if (!rows.length) break;
     const n = await moveIds(rows.map(r => r.id), 'offline');
     stats.offline += n;
-    if (dry) break;
+    if (dry || !n || budgetLeft() <= 0) break;
   }
   console.log(`[archive] offline 归档 ${stats.offline}${dry ? '（dry-run）' : ''}`);
 
@@ -122,6 +129,7 @@ async function main() {
             if (!rows.length) break;
             const n = await moveIds(rows.map(r => r.id), 'city_cap:' + scene);
             stats.city += n;
+            if (!n) break;
           }
         }
       }
@@ -149,6 +157,7 @@ async function main() {
             if (!rows.length) break;
             const n = await moveIds(rows.map(r => r.id), 'nearby_cap:' + scene);
             stats.nearby += n;
+            if (!n) break;
           }
         }
       }
