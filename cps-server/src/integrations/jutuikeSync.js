@@ -297,6 +297,8 @@ async function listActiveSceneProducts(store, scene, opts = {}) {
       if (fields) spec.fields = fields;
       res = await store.query('products', spec);
     } catch (e) {
+      // MySQL 下 product 表百万级，退回 store.list 会整表 JSON 解析并拖垮服务；失败交由下轮同步重试
+      if (store.driver === 'mysql') return [];
       return store.list('products', p => p && p.scene === scene && p.status === 'active' && (!channelKey || p.channelKey === channelKey));
     }
     const items = (res && res.items) || [];
@@ -1343,12 +1345,27 @@ async function refreshOrderCommissions(ctx, opts = {}) {
   if (!channel || channel.status !== 'connected') return { skipped: true, reason: 'channel_not_connected' };
   const apiKey = opts.apiKey || getApiKey(ctx, channel);
   const since = now - days * 86400000;
-  let list = await ctx.store.list('orders', (o) => o
-    && o.channelKey === 'jutuike' && o.upstreamOrderId
-    && Number(o.createdAt) >= since
-    && !['refunded', 'reversed'].includes(o.status)
-    && ((Number(o.netCCents) || 0) <= 0 || o.commissionSource !== 'actual'));
-  list.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  // 走 (channelKey, createdAt) 联合索引按时间窗口查，避免订单表增长后整表扫描
+  let list = [];
+  try {
+    const res = await ctx.store.query('orders', {
+      where: { channelKey: 'jutuike' },
+      range: { createdAt: { gte: since } },
+      orderBy: 'createdAt', orderDir: 'desc', limit: 2000, skipCount: true
+    });
+    list = ((res && res.items) || []).filter((o) => o
+      && o.channelKey === 'jutuike' && o.upstreamOrderId
+      && Number(o.createdAt) >= since
+      && !['refunded', 'reversed'].includes(o.status)
+      && ((Number(o.netCCents) || 0) <= 0 || o.commissionSource !== 'actual'));
+  } catch (e) {
+    list = await ctx.store.list('orders', (o) => o
+      && o.channelKey === 'jutuike' && o.upstreamOrderId
+      && Number(o.createdAt) >= since
+      && !['refunded', 'reversed'].includes(o.status)
+      && ((Number(o.netCCents) || 0) <= 0 || o.commissionSource !== 'actual'));
+    list.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  }
   list = list.slice(0, maxOrders);
   let checked = 0;
   let updated = 0;

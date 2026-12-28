@@ -236,6 +236,7 @@ function makeIndexedTx(rawTx, readOnly = false) {
     list: (col, filter) => rawTx.list(col, filter),
     findBy: (col, indexName, ...args) => findByRaw(rawTx, col, indexName, args)
   };
+  if (typeof rawTx.query === 'function') tx.query = (col, spec) => rawTx.query(col, spec);
   if (readOnly) return tx;
   tx.bulkUpsert = (col, rows, opts = {}) => bulkUpsertInTx(rawTx, tx, col, rows, opts);
   tx.reserve = (s, k, d) => rawTx.reserve(s, k, d);

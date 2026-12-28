@@ -21,6 +21,27 @@ function parseDoc(raw) {
 }
 
 /**
+ * 列表过滤的索引下推：对象型过滤里能命中已建生成列索引的等值条件先下推到 SQL，
+ * 仍保留 JS matches 做二次精确过滤（语义不变）。避免 IN 列表 / 过滤条件退化为全表扫描。
+ */
+function buildEqualityWhere(col, filter) {
+  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return null;
+  const map = COLUMN_MAP[String(col)];
+  if (!map) return null;
+  const clauses = [];
+  const params = [];
+  for (const [k, v] of Object.entries(filter)) {
+    if (v === undefined || v === null || v === '' || typeof v === 'object') continue;
+    const def = map[k];
+    if (!def) continue;
+    clauses.push('`' + def.col + '` = ?');
+    params.push(def.bool ? (v ? 1 : 0) : (def.num ? Number(v) : String(v)));
+  }
+  if (!clauses.length) return null;
+  return { sql: ` WHERE ${clauses.join(' AND ')}`, params };
+}
+
+/**
  * MySQL 存储（生产推荐）：mysql2 连接池，事务内行锁 + 版本号 CAS。
  * 每个集合对应白名单文档表（见 db/schema.sql）；所有 SQL 使用占位符，表名来自固定白名单。
  */
@@ -123,13 +144,39 @@ class MysqlStore {
         },
         async list(col, filter) {
           const table = tableOf(col);
-          const [rows] = await conn.query(`SELECT doc FROM ${table}`);
+          const push = buildEqualityWhere(col, filter);
+          const [rows] = push
+            ? await conn.query(`SELECT doc FROM ${table}${push.sql}`, push.params)
+            : await conn.query(`SELECT doc FROM ${table}`);
           const out = [];
           for (const r of rows) {
             const d = parseDoc(r.doc);
             if (d && matches(d, filter)) out.push(d);
           }
           return out;
+        },
+        /** 事务内只读查询（与 store.query 同口径，复用同一连接，避免事务内全表 list 扫大表） */
+        async query(col, spec = {}) {
+          const table = tableOf(col);
+          const q = buildMysqlQuery(table, spec);
+          const [countRows] = q.countSql ? await conn.query(q.countSql, q.countParams) : [[]];
+          const [rows] = await conn.query(q.dataSql, q.dataParams);
+          const items = [];
+          if (q.fields && q.fields.length) {
+            for (const r of rows) {
+              const d = { id: r.id };
+              for (let i = 0; i < q.fields.length; i += 1) {
+                const f = q.fields[i];
+                if (f === 'id') continue;
+                const v = r[`f${i}`];
+                d[f] = q.fieldNums[i] ? (v === null || v === undefined ? null : Number(v)) : v;
+              }
+              items.push(d);
+            }
+          } else {
+            for (const r of rows) { const d = parseDoc(r.doc); if (d) items.push(d); }
+          }
+          return { total: Number(countRows[0] && countRows[0].c || 0), limit: q.limit, offset: q.offset, items };
         },
         async reserve(scope, key, docId) {
           const table = tableOf('unique_keys');
@@ -158,7 +205,9 @@ class MysqlStore {
           const lockSql = opts.lock === false ? '' : ' FOR UPDATE';
           for (let i = 0; i < list.length; i += 500) {
             const chunk = list.slice(i, i + 500);
-            const [rows] = await conn.query(`SELECT doc FROM ${table} WHERE id IN (?)${lockSql}`, [chunk]);
+            // MySQL 优化器对 IN (500 个 id) 可能误走二级索引全扫描（products 247 万行）并在事务内锁全表；
+            // 强制主键范围查找，只锁目标行。
+            const [rows] = await conn.query(`SELECT doc FROM ${table} FORCE INDEX (PRIMARY) WHERE id IN (?)${lockSql}`, [chunk]);
             for (const r of rows) { const d = parseDoc(r.doc); if (d) out.push(d); }
           }
           return out;
@@ -187,7 +236,8 @@ class MysqlStore {
           let removed = 0;
           for (let i = 0; i < list.length; i += 500) {
             const chunk = list.slice(i, i + 500);
-            const [res] = await conn.query(`DELETE FROM ${table} WHERE id IN (?)`, [chunk]);
+            // 与 bulkGet 同理：DELETE ... WHERE id IN (...) 优化器也可能选错索引，强制主键查找
+            const [res] = await conn.query(`DELETE t FROM ${table} AS t FORCE INDEX (PRIMARY) WHERE t.id IN (?)`, [chunk]);
             removed += Number(res.affectedRows || 0);
           }
           return removed;
@@ -216,7 +266,10 @@ class MysqlStore {
         },
         async list(col, filter) {
           const table = tableOf(col);
-          const [rows] = await conn.query(`SELECT doc FROM ${table}`);
+          const push = buildEqualityWhere(col, filter);
+          const [rows] = push
+            ? await conn.query(`SELECT doc FROM ${table}${push.sql}`, push.params)
+            : await conn.query(`SELECT doc FROM ${table}`);
           const out = [];
           for (const r of rows) { const d = parseDoc(r.doc); if (d && matches(d, filter)) out.push(d); }
           return out;

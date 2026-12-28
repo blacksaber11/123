@@ -930,8 +930,8 @@ async function releaseAgentUserBindings(tx, agent, now = Date.now()) {
   if (!agent || !agent.id) return 0;
   let users = [];
   try {
-    if (typeof tx.list === 'function') users = await tx.list('users', { regionAgentId: agent.id });
-    else if (typeof tx.query === 'function') users = await fetchAll(tx, 'users', { regionAgentId: agent.id }, 20000);
+    if (typeof tx.query === 'function') users = await fetchAll(tx, 'users', { regionAgentId: agent.id }, 20000);
+    else if (typeof tx.list === 'function') users = await tx.list('users', { regionAgentId: agent.id });
   } catch (e) { return 0; }
   let count = 0;
   for (const u of users || []) {
@@ -952,8 +952,8 @@ async function assignCityUsersToAgent(tx, agent, now = Date.now()) {
   const norm = normalizeCityName(agent.cityName);
   if (!norm) return 0;
   let users = [];
-  if (typeof tx.list === 'function') users = await tx.list('users', {});
-  else if (typeof tx.query === 'function') users = await fetchAll(tx, 'users', {}, 50000);
+  if (typeof tx.query === 'function') users = await fetchAll(tx, 'users', {}, 50000);
+  else if (typeof tx.list === 'function') users = await tx.list('users', {});
   let count = 0;
   for (const u of users || []) {
     if (!u || u.regionAgentId || isEmployeeUser(u)) continue;

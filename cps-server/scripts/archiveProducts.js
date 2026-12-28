@@ -138,9 +138,8 @@ async function main() {
 
     // 3) 附近网格超上限部分归档（按距离保留最近）
     if (!dry) {
-      const [grids] = await conn.query(
-        "SELECT DISTINCT g_nearbyGrid AS grid FROM products FORCE INDEX(idx_products_status_scope_grid_dist) WHERE g_status='active' AND g_catalogScope='nearby'"
-      );
+      // 附近网格清单直接取 nearby_catalogs（小表），避免对百万级 products 附近索引做 DISTINCT 全扫描
+      const [grids] = await conn.query('SELECT id AS grid FROM nearby_catalogs ORDER BY id');
       for (const { grid } of grids) {
         if (!grid) continue;
         if (budgetLeft() <= 0) { console.log(`[archive] 达到单次上限 ${maxRows}，附近网格留待下次`); break; }
