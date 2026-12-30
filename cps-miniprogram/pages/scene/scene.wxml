@@ -218,9 +218,9 @@
           </view>
         </view>
       </view>
-      <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{offers.length && offers.length < offerTotal}}">
+      <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{offers.length && offers.length < offerTotal}}" bindtap="loadMoreTap">
         <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
-        <text wx:else>上拉加载更多</text>
+        <text wx:else>上拉或点击加载更多（已展示 {{offers.length}} / {{offerTotal}} 个）</text>
       </view>
       <view wx:if="{{!offers.length && !acts.length}}" class="card">
         <view class="empty">
@@ -518,6 +518,6 @@
   </block>
 
   <!-- 当前品类商品全部展示完后，才向下承接“猜你喜欢”：只补当前页面同场景、同平台、同品类的其他商品（本地生活不混电商，电商不混本地生活） -->
-  <ec-reco wx:if="{{listAllShown}}" id="ecReco" page-key="scene-{{key}}" seed="{{recoSeed}}"
+  <ec-reco wx:if="{{listAllShown && !(isPriceTool && ptMode === 'paste')}}" id="ecReco" page-key="scene-{{key}}" seed="{{recoSeed}}"
     mode="scene" scene="{{key}}" platform="{{recoPlatform}}" category="{{cat}}" exclude-ids="{{recoExcludeIds}}" />
 </view>

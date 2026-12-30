@@ -14,7 +14,12 @@ test('返利场景白名单：列出的场景有返利，打车加油/快递及�
     ['instant', '美团闪购 纯牛奶', '美团'],
     ['travel', '三亚旅行套餐', '飞猪'],
     ['travel', '沐风影院公寓(星火路地铁站店)', '同程旅行'],
-    ['hotel', '影院主题酒店大床房', '美团']
+    ['hotel', '影院主题酒店大床房', '美团'],
+    // 美团优惠券（通用券/神券/红包/赏金红包）转链下单按正常订单返利，不再排除
+    ['waimai', '美团通用神券红包', '美团'],
+    ['groupbuy', '通用优惠券满减包', '美团'],
+    ['waimai', '美团赏金红包', '美团'],
+    ['waimai', '自建爆单商家订单+评价-订单量1', '美团']
   ];
   for (const [scene, title, platform] of allowed) {
     const r = rules.detectRebateExclusion({ scene, title, platform });
@@ -26,8 +31,6 @@ test('返利场景白名单：列出的场景有返利，打车加油/快递及�
     [{ scene: 'ec', title: '电影票双人套餐', platform: '京东' }, 'movie_ticket'],
     [{ scene: 'software', title: '腾讯视频 VIP 月卡', platform: '腾讯视频' }, 'software_membership'],
     [{ scene: 'groupbuy', title: '肯德基在线点单套餐', platform: '美团' }, 'brand_online_order'],
-    [{ scene: 'waimai', title: '美团通用神券红包', platform: '美团' }, 'generic_coupon_local_life'],
-    [{ scene: 'groupbuy', title: '通用优惠券满减包', platform: '美团' }, 'generic_coupon_local_life'],
     [{ scene: 'ride', title: '高德打车 10 元券', platform: '高德打车' }, 'ride_service'],
     [{ scene: 'ec', title: '滴滴出行 20 元打车券', platform: '聚推客' }, 'ride_service'],
     [{ scene: 'ec', title: '中石化加油券 200 元', platform: '聚推客' }, 'ride_service'],

@@ -47,7 +47,7 @@ const BEAN_FLOW_FILTERS = [
   { key: 'employee_contribution', label: '员工贡献' }, { key: 'exchange', label: '金豆换钱' },
   { key: 'refund', label: '退款冲正' }, { key: 'adjust', label: '调整' }
 ];
-// 团长中心佣金记录分类（按收益来源拆分，老师 / 团员 / 团长奖励一眼看清）
+// 团长中心佣金记录分类（按收益来源拆分，推客 / 团员 / 团长奖励一眼看清）
 const LEADER_FLOW_CATS = [
   { key: '', label: '全部' },
   { key: 'leader_award', label: '团长管理津贴' },
@@ -189,7 +189,6 @@ Page({
     receiverBound: false,
     receiverRequired: false,
     receiverReady: false,
-    receiverOpenidMask: '',
     receiverLastError: '',
     receiverBinding: false,
     realNameInput: '',
@@ -208,6 +207,7 @@ Page({
     docSheet: null,
     contactSheet: false,
     teamInvite: null,
+    teamManage: null,
     acting: false,
     appVersion: config.APP_VERSION,
     genderLabel: '不设置',
@@ -223,12 +223,17 @@ Page({
     const docName = String((query && query.doc) || '').trim();
     const docSheet = docName && DOCS[docName] ? { name: docName, paragraphs: DOCS[docName] } : null;
     this.setData({ type, title: TITLES[type] || '算利聚合', appVersion, employeeBlocked: blocked, genderLabel: pl.gender, ageLabel: pl.ageGroup, docSheet });
-    // 先用上次进入该子页的快照秒开，再后台刷新，避免跳转后先看到空白加载
-    const cached = pageCache.get(subKey(type));
-    if (cached) {
-      this._hasView = true;
-      this.setData(Object.assign({}, cached, { type, title: TITLES[type] || '算利聚合', appVersion, loading: false, acting: false, docSheet }));
-    }
+    // 先用上次进入该子页的快照秒开：延后恢复，避免 onLoad 同步读存储 + setData 阻塞转场
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      try {
+        const cached = pageCache.get(subKey(type));
+        if (cached) {
+          this._hasView = true;
+          this.setData(Object.assign({}, cached, { type, title: TITLES[type] || '算利聚合', appVersion, loading: false, acting: false, docSheet }));
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
     if (wx.setNavigationBarTitle) wx.setNavigationBarTitle({ title: TITLES[type] || '算利聚合' });
   },
   onShow() {
@@ -402,7 +407,6 @@ Page({
         receiverBound: !!rc.bound,
         receiverRequired: rc.required != null ? !!rc.required : !!rc.profitSharingReady,
         receiverReady: !!rc.profitSharingReady,
-        receiverOpenidMask: rc.openidMask || '',
         receiverLastError: rc.lastError || '',
         // 今日次数仅统计有效申请（驳回 / 失败 / 撤销不计入）
         withdrawDayCount: (ws || []).filter(w => Number(w.createdAt || 0) >= todayStart && ['rejected', 'failed', 'cancelled', 'canceled'].indexOf(String(w.status || '')) < 0).length,
@@ -455,7 +459,7 @@ Page({
         validInvitees: Number((inv && inv.validInvitees) || 0),
         inviteItems: ((inv && inv.items) || []).map(it => ({
           name: it.nickname || '好友', valid: !!it.valid,
-          timeText: fmtTime(it.lockedUntil ? Number(it.lockedUntil) - 30 * 86400000 : 0)
+          timeText: fmtTime(it.boundAt || (it.lockedUntil ? Number(it.lockedUntil) - 30 * 86400000 : 0))
         }))
       });
     } else if (type === 'rules') {
@@ -467,21 +471,27 @@ Page({
       if (lp && lp.plan) {
         const plan = lp.plan;
         const yuan = (c) => (Number(c || 0) / 100).toFixed(2).replace(/\.00$/, '');
+        const procIcons = [['idcard', 'orange', '#FFF3EA'], ['shield', 'blue2', '#EAF2FF'], ['headset', 'teal', '#E7F8F1'], ['team', 'purple', '#F1EDFF']];
+        const defProc = [
+          { title: '在线提交团长申请', desc: '填写申请信息与手机号/微信号，方便审核与联系' },
+          { title: '资质审核', desc: '审核推广经验与账号情况，通过后按付款说明付款并上传凭证' },
+          { title: '确认收款并开通', desc: '确认收款后为账号开通团长权限并设置有效期' },
+          { title: '进入团长中心', desc: '开通后可在推客中心「团长中心 / 我的团队」查看团队并邀请团员加入' }
+        ];
+        const rawProc = (Array.isArray(lp.process) && lp.process.length) ? lp.process : defProc;
         this.setData({
           leaderApply: {
             name: plan.name || '推客团长',
             priceYuan: yuan(plan.priceCents),
             promoPriceYuan: plan.promoPriceCents ? yuan(plan.promoPriceCents) : '',
             periodDays: Number(plan.periodDays) || 365,
-            contactNote: lp.contactNote || '团长可在线提交申请：提交申请与联系方式 → 平台资质审核 → 按付款说明付款并上传凭证 → 平台确认收款后开通团长身份并设置有效期。',
-            benefits: (intro.benefits && intro.benefits.leader) || [],
-            process: [
-              '在小程序在线提交团长申请，并填写手机号或微信号方便平台联系',
-              '平台审核资质，通过后按付款说明付款并上传凭证',
-              '平台确认收款后为账号开通团长权限并设置有效期',
-              '开通后可在推客中心「我的团队」查看团队并邀请团员加入'
-            ],
-            rulesItems: (intro.rules && Array.isArray(intro.rules.items)) ? intro.rules.items : []
+            contactNote: lp.contactNote || '团长可在线提交申请：提交申请与联系方式 → 资质审核 → 按付款说明付款并上传凭证 → 确认收款后开通团长身份并设置有效期。',
+            benefits: (lp.benefits && lp.benefits.length ? lp.benefits : ((intro.benefits && intro.benefits.leader) || [])),
+            process: rawProc.map((p, i) => {
+              const ic = procIcons[i % procIcons.length];
+              return { title: `${i + 1}. ${p.title || ''}`, desc: p.desc || '', icon: ic[0], color: ic[1], bg: ic[2] };
+            }),
+            rulesItems: (lp.rulesItems && lp.rulesItems.length ? lp.rulesItems : ((intro.rules && Array.isArray(intro.rules.items)) ? intro.rules.items : []))
           }
         });
       } else {
@@ -511,6 +521,11 @@ Page({
             level: Number(r.level || 1), orders: Number(r.orders || 0), isMe: !!r.isMe
           })),
           inviteCode: ov.inviteCode || '',
+          teamDescription: ov.teamDescription || '',
+          teamNotice: ov.teamNotice || '',
+          allowMemberInvite: !!ov.allowMemberInvite,
+          showLeaderboard: ov.showLeaderboard !== false,
+          teamSettings: ov.teamSettings || { name: ov.teamName || '', description: ov.teamDescription || '', notice: ov.teamNotice || '', allowMemberInvite: !!ov.allowMemberInvite, showLeaderboard: ov.showLeaderboard !== false },
           bindingNote: rules.bindingNote || '加入团队后团员与团长的绑定关系长期有效，不因一段时间未下单自动解除'
         }
       });
@@ -537,6 +552,7 @@ Page({
       });
       const activeCat = this.data.leaderFlowCat || '';
       const members = (lc.teamMembers || []).map(m => ({
+        userId: m.userId || '',
         name: m.nickname || m.name || '团员', shortName: String(m.nickname || m.name || '团').slice(0, 1),
         level: Number(m.level || 1),
         orders: Number(m.orders || 0),
@@ -547,9 +563,14 @@ Page({
           valid: !!d.valid, timeText: fmtTime(d.boundAt)
         }))
       }));
+      const leaderStatus = String((lc.leader && lc.leader.status) || '');
+      const teamSettings = lc.teamSettings || { name: (lc.leader && lc.leader.teamName) || '我的团队', description: '', notice: '', allowMemberInvite: false, showLeaderboard: true };
       this.setData({
         leaderData: {
-          teamName: (lc.leader && lc.leader.teamName) || '我的团队',
+          teamName: (lc.leader && lc.leader.teamName) || teamSettings.name || '我的团队',
+          teamSettings,
+          protected: leaderStatus === 'protected',
+          suspended: leaderStatus === 'suspended',
           qualified: !!mp.qualified,
           teamCount: members.length,
           teamDownlineCount: Number(lc.teamDownlineCount || members.reduce((s, m) => s + m.downlineCount, 0)),
@@ -786,7 +807,6 @@ Page({
         receiverBinding: false,
         receiverBound: bound,
         receiverRequired: true,
-        receiverOpenidMask: r.openidMask || this.data.receiverOpenidMask,
         receiverLastError: ''
       });
       wx.showToast({ title: res && res.already ? '微信账户已绑定' : '绑定成功，可发起提现', icon: 'success' });
@@ -923,11 +943,12 @@ Page({
     if (this.data.acting) return;
     this.setData({ acting: true });
     try {
-      const res = await API.leaderTeamInvite();
+      const isMember = !!(this.data.teamData && this.data.teamData.role === 'member');
+      const res = isMember ? await API.memberTeamInvite() : await API.leaderTeamInvite();
       this.setData({
         teamInvite: {
           inviteCode: (res && res.inviteCode) || '',
-          teamName: (res && res.teamName) || (this.data.leaderData && this.data.leaderData.teamName) || '我的团队'
+          teamName: (res && res.teamName) || (this.data.teamData && this.data.teamData.teamName) || (this.data.leaderData && this.data.leaderData.teamName) || '我的团队'
         }
       });
     } catch (e) {
@@ -937,6 +958,95 @@ Page({
     }
   },
   closeTeamInvite() { this.setData({ teamInvite: null }); },
+  /* ===== 管理团队 ===== */
+  openTeamManage() {
+    const ld = this.data.leaderData || {};
+    const td = this.data.teamData || {};
+    const s = ld.teamSettings || td.teamSettings || {};
+    this.setData({
+      teamManage: {
+        name: s.name || ld.teamName || td.teamName || '',
+        description: s.description || '',
+        notice: s.notice || '',
+        allowMemberInvite: !!s.allowMemberInvite,
+        showLeaderboard: s.showLeaderboard !== false,
+        saving: false
+      }
+    });
+  },
+  closeTeamManage() {
+    if (this.data.teamManage && this.data.teamManage.saving) return;
+    this.setData({ teamManage: null });
+  },
+  onTeamManageInput(e) {
+    const field = e.currentTarget.dataset.field;
+    if (!field) return;
+    this.setData({ [`teamManage.${field}`]: e.detail.value });
+  },
+  onTeamManageSwitch(e) {
+    const field = e.currentTarget.dataset.field;
+    if (!field) return;
+    this.setData({ [`teamManage.${field}`]: !!e.detail.value });
+  },
+  async saveTeamManage() {
+    const tm = this.data.teamManage;
+    if (!tm || tm.saving) return;
+    const name = String(tm.name || '').trim();
+    if (name.length < 2) { wx.showToast({ title: '团队名称至少 2 个字', icon: 'none' }); return; }
+    if (name.length > 20) { wx.showToast({ title: '团队名称最多 20 个字', icon: 'none' }); return; }
+    this.setData({ 'teamManage.saving': true });
+    try {
+      const res = await API.leaderTeamUpdate({
+        name,
+        description: String(tm.description || '').trim(),
+        notice: String(tm.notice || '').trim(),
+        allowMemberInvite: !!tm.allowMemberInvite,
+        showLeaderboard: !!tm.showLeaderboard
+      });
+      const saved = (res && res.teamSettings) || {};
+      wx.showToast({ title: '团队设置已保存', icon: 'success' });
+      this.setData({ teamManage: null });
+      await this.load();
+      if (saved.name) {
+        const ld = this.data.leaderData;
+        if (ld) this.setData({ leaderData: Object.assign({}, ld, { teamName: saved.name, teamSettings: saved }) });
+      }
+    } catch (e) {
+      wx.showToast({ title: friendlyErr(e, '保存失败，请稍后重试'), icon: 'none' });
+      this.setData({ 'teamManage.saving': false });
+    }
+  },
+  removeTeamMember(e) {
+    const uid = String((e.currentTarget.dataset && e.currentTarget.dataset.uid) || '');
+    if (!uid) return;
+    const leaderData = this.data.leaderData || {};
+    const member = (leaderData.members || []).find(m => m.userId === uid);
+    const name = (member && member.name) || '该团员';
+    wx.showModal({
+      title: '移除团员',
+      content: `确认将 ${name} 移出团队？移除后 30 天内不可加入新团队`,
+      editable: true,
+      placeholderText: '请输入移除原因（必填）',
+      confirmText: '确认移除',
+      confirmColor: '#E8430C',
+      success: async (res) => {
+        if (!res.confirm) return;
+        const reason = String(res.content || '').trim();
+        if (!reason) { wx.showToast({ title: '请填写移除原因', icon: 'none' }); return; }
+        if (this.data.acting) return;
+        this.setData({ acting: true });
+        try {
+          await API.leaderRemoveMember(uid, { reason });
+          wx.showToast({ title: '已移除团员', icon: 'success' });
+          await this.load();
+        } catch (err) {
+          wx.showToast({ title: friendlyErr(err, '移除失败，请稍后重试'), icon: 'none' });
+        } finally {
+          this.setData({ acting: false });
+        }
+      }
+    });
+  },
   goOrders() { nav.push('/pages/orders/orders'); },
   shareTeamInvite() {
     const t = this.data.teamInvite;

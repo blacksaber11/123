@@ -5,6 +5,9 @@
  * paid（待收货 / 团购待核销）→ pending_review（待审核，售后期计时）→ credited（已入账）| completed（已完成，无奖励）
  * 异常分支：refunded（入账前退款 / 取消，终态）| reversed（入账后退款已冲正，终态）| suspended（挂起 / 异常待处理）
  */
+// 外卖订单消费即时、完成后基本无售后，回传「已完成」后售后期按 7 天计，期满由系统自动核对佣金并入账
+const SCENE_SETTLE_DAYS = { waimai: 7 };
+
 const STATUS = {
   PAID: 'paid',
   PENDING_REVIEW: 'pending_review',
@@ -61,4 +64,4 @@ function isFirstOrderStatus(status) {
   return ['paid', 'pending_review', 'credited', 'completed'].includes(status);
 }
 
-module.exports = { STATUS, STATUS_LABEL, TRANSITIONS, canTransition, assertTransition, refundable, isFinal, isFirstOrderStatus };
+module.exports = { STATUS, STATUS_LABEL, TRANSITIONS, canTransition, assertTransition, refundable, isFinal, isFirstOrderStatus, SCENE_SETTLE_DAYS };

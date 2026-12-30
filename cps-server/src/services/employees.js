@@ -20,6 +20,11 @@ function normalizeOwnerType(t) {
   return '';
 }
 
+const INVITE_WINDOW_MS = 15 * 86400000;
+function isActiveInviteRelation(r, now = Date.now()) {
+  return !!r && r.status === 'active' && (Number(r.expiresAt) || ((Number(r.lastOrderAt) || Number(r.boundAt) || Number(r.createdAt) || 0) + INVITE_WINDOW_MS)) > now;
+}
+
 async function getEmployeePolicy(ctx) {
   const doc = await ctx.store.get('system_params', 'employee_report_policy').catch(() => null);
   const v = (doc && doc.value) || {};
@@ -381,6 +386,116 @@ async function adminTransferEmployee(ctx, actor, id, input = {}, meta = {}) {
   });
 }
 
+/** 内部：上传并立即生效（合作伙伴 / 平台管理员通用） */
+async function directUploadInTx(ctx, tx, { owner, phones, name, remark, actor, partnerAccountId, meta, source }) {
+  const now = Date.now();
+  const created = [];
+  const skipped = [];
+  for (const phone of phones) {
+    const phoneHash = blindIndex(phone, ctx.config.appSecret);
+    const chk = await checkReportableInTx(tx, { phone, phoneHash, owner, admin: { userId: null }, now });
+    if (chk.skip) { skipped.push({ phoneMask: maskPhone(phone), reason: chk.skip }); continue; }
+    const report = await tx.insert('employee_reports', newId('erp'), {
+      phoneEnc: encryptField(phone, ctx.config.fieldKey), phoneMask: maskPhone(phone), phoneHash,
+      name: name || (chk.user && chk.user.nickname ? maskNickname(chk.user.nickname) : ''),
+      remark, ownerType: owner.ownerType, ownerId: owner.ownerId, orgId: owner.orgId, orgName: owner.orgName,
+      ownerUserId: owner.ownerUserId, partnerAccountId: partnerAccountId || null, status: 'pending', createdAt: now, updatedAt: now
+    });
+    const ok = await approveReportInTx(tx, report, actor, { ...meta, reason: source });
+    const fresh = await tx.get('employee_reports', report.id).catch(() => null);
+    if (ok && fresh && fresh.status === 'approved') {
+      created.push({ ...publicReport(fresh), status: 'approved', statusLabel: '已生效' });
+    } else {
+      skipped.push({ phoneMask: maskPhone(phone), reason: (fresh && fresh.rejectReason) || '绑定失败' });
+    }
+  }
+  await audit(tx, { action: 'employee_direct_upload', module: 'employees', actor, target: owner.ownerId, detail: { source, ownerType: owner.ownerType, ownerId: owner.ownerId, count: created.length, skipped: skipped.length }, ip: meta.ip, requestId: meta.requestId });
+  return { created, skipped, direct: true, autoApprove: true, pendingCount: 0 };
+}
+
+/** 合作伙伴（区域代理 / 团长）上传员工：立即生效，不再等待平台审核 */
+async function partnerUploadEmployees(ctx, partnerAdmin, input = {}, meta = {}) {
+  const { store } = ctx;
+  const phones = parsePhoneList(input);
+  const name = String(input.name || '').trim().slice(0, 20);
+  const remark = String(input.remark || '').trim().slice(0, 100);
+  const now = Date.now();
+  return store.transaction(async (tx) => {
+    const freshAdmin = await tx.get('admin_users', partnerAdmin.id);
+    if (!freshAdmin || freshAdmin.status !== 'active') throw forbidden('账号不可用');
+    if (freshAdmin.expireAt && Number(freshAdmin.expireAt) <= now) throw forbidden('授权已到期，无法上传员工');
+    const owner = await orgInfoFromPartnerAdmin(tx, freshAdmin, String(input.agentId || input.orgId || '').trim() || null);
+    const actor = { type: 'partner', id: freshAdmin.id, name: freshAdmin.name || '', role: freshAdmin.partnerRole || 'region_agent' };
+    return directUploadInTx(ctx, tx, {
+      owner, phones, name, remark, actor, partnerAccountId: freshAdmin.id, meta, source: 'partner_upload'
+    });
+  });
+}
+
+/** 平台管理员上传员工：指定归属组织后立即生效 */
+async function adminUploadEmployees(ctx, actor, input = {}, meta = {}) {
+  const { store } = ctx;
+  const ownerType = normalizeOwnerType(input.ownerType || input.targetOwnerType);
+  const ownerId = String(input.ownerId || input.orgId || input.targetOwnerId || '').trim();
+  if (!ownerType || !ownerId) throw badRequest('请选择员工归属组织');
+  const phones = parsePhoneList(input);
+  const name = String(input.name || '').trim().slice(0, 20);
+  const remark = String(input.remark || '').trim().slice(0, 100);
+  const now = Date.now();
+  return store.transaction(async (tx) => {
+    let ownerUserId = null;
+    let orgName = '';
+    if (ownerType === 'leader') {
+      const team = await tx.get('teams', ownerId).catch(() => null);
+      if (!team || team.status !== 'active') throw badRequest('目标团队不存在或已停用');
+      const leader = await tx.get('users', team.leaderId).catch(() => null);
+      if (!leader || leader.role !== 'leader' || (leader.roleExpireAt && Number(leader.roleExpireAt) <= now)) throw badRequest('目标团长已失效');
+      ownerUserId = leader.id;
+      orgName = team.name || '';
+    } else {
+      const agent = await tx.get('region_agents', ownerId).catch(() => null);
+      if (!agent || agent.status !== 'active' || Number(agent.expireAt) <= now) throw badRequest('目标区域代理未生效');
+      ownerUserId = agent.userId;
+      orgName = `${agent.cityName}区域代理`;
+    }
+    const partnerAcc = (await tx.list('admin_users', a => a.accountType === 'partner' && a.partnerRole === ownerType && (a.orgId === ownerId || (Array.isArray(a.orgIds) && a.orgIds.includes(ownerId))) && a.status === 'active'))[0] || null;
+    const owner = {
+      ownerType, ownerId, orgId: ownerId, ownerUserId, orgName,
+      partnerAccountId: partnerAcc ? partnerAcc.id : null
+    };
+    return directUploadInTx(ctx, tx, {
+      owner, phones, name, remark, actor, partnerAccountId: owner.partnerAccountId, meta, source: 'admin_upload'
+    });
+  });
+}
+
+/** 平台管理员删除员工：解除员工身份并删除员工记录（订单历史贡献保留） */
+async function adminDeleteEmployee(ctx, actor, id, input = {}, meta = {}) {
+  const empId = String(id || '').trim();
+  const reason = String(input.reason || '').trim().slice(0, 200);
+  return ctx.store.transaction(async (tx) => {
+    const emp = await tx.get('employees', empId).catch(() => null);
+    if (!emp) throw notFound('员工记录不存在');
+    const now = Date.now();
+    if (emp.employeeUserId) {
+      const user = await tx.get('users', emp.employeeUserId).catch(() => null);
+      if (user && (user.role === 'employee' || user.isEmployee || user.employeeId === emp.id)) {
+        const role = restoreRoleOf(emp, user, now);
+        await tx.update('users', user.id, {
+          isEmployee: false, role, employeeId: null, employeeOrgType: null, employeeOwnerId: null, employeeOwnerUserId: null, updatedAt: now
+        }, { expectedVersion: user._v });
+        await tx.insert('notifications', newId('ntf'), {
+          userId: user.id, type: 'employee_unbound', title: '员工身份已解除',
+          content: '平台管理员已删除您的员工记录，小程序已恢复正常视图', read: false, createdAt: now
+        });
+      }
+    }
+    await tx.remove('employees', emp.id);
+    await audit(tx, { action: 'employee_delete', module: 'employees', actor, target: emp.id, detail: { employeeUserId: emp.employeeUserId || null, ownerType: emp.ownerType, ownerId: emp.ownerId, orgName: emp.orgName || '', status: emp.status, reason }, ip: meta.ip, requestId: meta.requestId });
+    return { id: emp.id, deleted: true, employeeUserId: emp.employeeUserId || null };
+  });
+}
+
 /* ============ 组织视角：统计与列表 ============ */
 
 async function countOrgEmployeeMetrics(storeOrTx, ownerType, ownerId) {
@@ -426,7 +541,7 @@ async function countOrgEmployeeMetrics(storeOrTx, ownerType, ownerId) {
   }
   for (const uid of empUserIds) {
     const rels = await storeOrTx.findBy('user_relations', 'inviterId', uid).catch(() => []);
-    for (const r of rels) if (r.status === 'active') expandUsers.add(r.inviteeId);
+    for (const r of rels) if (isActiveInviteRelation(r)) expandUsers.add(r.inviteeId);
   }
   // 以真实入账流水校正贡献金额（退款冲正后自动一致）
   try {
@@ -488,7 +603,7 @@ async function listPartnerEmployees(ctx, partnerAdmin, query = {}) {
     const consumptionOrders = orders.filter(o => o.buyerId === e.employeeUserId).length;
     const expandOrders = orders.filter(o => o.sharerId === e.employeeUserId).length;
     const contributionCents = validOrders.reduce((s, o) => s + (Number(o.commissionSnapshot && (Number(o.commissionSnapshot.employeeOrderContributionCents) + Number(o.commissionSnapshot.employeeExpandContributionCents))) || 0), 0);
-    const inv = e.employeeUserId ? (await ctx.store.findBy('user_relations', 'inviterId', e.employeeUserId)).filter(r => r.status === 'active').length : 0;
+    const inv = e.employeeUserId ? (await ctx.store.findBy('user_relations', 'inviterId', e.employeeUserId)).filter(r => isActiveInviteRelation(r)).length : 0;
     const publicEmp = publicEmployee(e);
     items.push({ ...publicEmp, cityName: cityMap[e.ownerId] || '', consumptionOrders, expandOrders, expandUsers: inv, validOrders: validOrders.length, contributionCents, contributionYuan: yuan(contributionCents), ordersCount: orders.length });
   }
@@ -645,7 +760,7 @@ async function adminListEmployees(ctx, query = {}) {
       ...publicEmployee(e), nickname: (user && user.nickname) || e.nickname || '',
       consumptionOrders: orders.filter(o => o.buyerId === e.employeeUserId).length,
       expandOrders: orders.filter(o => o.sharerId === e.employeeUserId).length,
-      expandUsers: e.employeeUserId ? (await ctx.store.findBy('user_relations', 'inviterId', e.employeeUserId)).filter(r => r.status === 'active').length : 0,
+      expandUsers: e.employeeUserId ? (await ctx.store.findBy('user_relations', 'inviterId', e.employeeUserId)).filter(r => isActiveInviteRelation(r)).length : 0,
       ordersCount: orders.length, contributionCents, contributionYuan: yuan(contributionCents)
     });
   }
@@ -676,6 +791,9 @@ module.exports = {
   publicReport,
   publicEmployee,
   reportEmployees,
+  partnerUploadEmployees,
+  adminUploadEmployees,
+  adminDeleteEmployee,
   adminListReports,
   adminReviewReports,
   claimPendingByUser,

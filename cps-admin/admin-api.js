@@ -226,6 +226,8 @@
     tierPlanVersions(key) { return this.request('GET', '/api/admin/tier-plans/' + encodeURIComponent(key) + '/versions'); },
     tierPaymentInfo() { return this.request('GET', '/api/admin/tier-payment-info'); },
     saveTierPaymentInfo(payload) { return this.request('PUT', '/api/admin/tier-payment-info', payload || {}); },
+    recruitContent() { return this.request('GET', '/api/admin/recruit-content'); },
+    saveRecruitContent(payload) { return this.request('PUT', '/api/admin/recruit-content', payload || {}); },
     /* 角色申请审核 */
     tierApplications(query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/admin/tier-applications' + (q ? '?' + q : '')); },
     tierApplicationSummary() { return this.request('GET', '/api/admin/tier-applications/summary'); },
@@ -243,6 +245,8 @@
     employeePolicy() { return this.request('GET', '/api/admin/employee-policy'); },
     saveEmployeePolicy(payload) { return this.request('PUT', '/api/admin/employee-policy', payload || {}); },
     employees(query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/admin/employees' + (q ? '?' + q : '')); },
+    uploadEmployees(payload) { return this.request('POST', '/api/admin/employees/upload', payload || {}); },
+    deleteEmployee(id, payload) { return this.request('POST', '/api/admin/employees/' + encodeURIComponent(id) + '/delete', payload || {}); },
     unbindEmployee(id, payload) { return this.request('POST', '/api/admin/employees/' + encodeURIComponent(id) + '/unbind', payload || {}); },
     transferEmployee(id, payload) { return this.request('POST', '/api/admin/employees/' + encodeURIComponent(id) + '/transfer', payload || {}); },
     employeeChangeRequests(query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/admin/employee-change-requests' + (q ? '?' + q : '')); },
@@ -303,6 +307,8 @@
   PartnerAPI.overview = function (query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/partner/overview' + (q ? '?' + q : '')); };
   PartnerAPI.employees = function (query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/partner/employees' + (q ? '?' + q : '')); };
   PartnerAPI.reportEmployees = function (payload) { return this.request('POST', '/api/partner/employees/report', payload || {}); };
+  PartnerAPI.uploadEmployees = function (payload) { return this.request('POST', '/api/partner/employees/upload', payload || {}); };
+  PartnerAPI.reconciliation = function (query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/partner/reconciliation' + (q ? '?' + q : '')); };
   PartnerAPI.employeeReports = function () { return this.request('GET', '/api/partner/employee-reports'); };
   PartnerAPI.requestEmployeeChange = function (employeeId, payload) { return this.request('POST', '/api/partner/employees/' + encodeURIComponent(employeeId) + '/request-change', payload || {}); };
   PartnerAPI.orders = function (query) { const q = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString(); return this.request('GET', '/api/partner/orders' + (q ? '?' + q : '')); };

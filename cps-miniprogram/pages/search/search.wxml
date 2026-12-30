@@ -154,7 +154,10 @@
         <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
         <text wx:else>上拉加载更多</text>
       </view>
-      <view class="end-note" wx:elif="{{idleList.length && idleList.length >= idleTotal}}">— 已展示全部 {{idleTotal}} 件 —</view>
+      <view class="end-note" wx:elif="{{idleList.length && idleList.length >= idleTotal}}">— 已展示全部 {{idleTotal}} 件，继续下滑为你推荐更多 —</view>
+      <!-- 精选列表展示完后：同分类继续从服务端分页补齐，无限下滑 -->
+      <ec-reco wx:if="{{!loading && idleList.length && idleList.length >= idleTotal}}" id="idleReco" page-key="search-idle" seed="{{recoSeed}}"
+        mode="scene" scene="{{scene}}" platform="{{platform !== '全部' ? platform : ''}}" category="全部" exclude-ids="{{idleExcludeIds}}" />
       <view wx:if="{{!idleList.length}}" class="card">
         <view class="empty">
           <view class="empty-title">暂时没有可展示的{{tabLabel}}商品</view>

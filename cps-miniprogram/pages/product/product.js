@@ -61,16 +61,31 @@ Page({
     this._requestedPlatform = String((query && query.platform) || '');
     this._ct = String((query && query.ct) || '');
     this.setData({ recoSeed: Math.floor(Math.random() * 997) + 1 });
-    // 先用上次商品详情快照秒开，再后台刷新最新状态，避免点击商品先看到空白页
-    const cached = pageCache.get('product:' + this._id);
-    if (cached && cached.p) {
-      this._hasView = true;
-      this._p = cached.p;
-      this.setData(Object.assign({}, cached.data, { loading: false, error: '', placing: false, linkPanel: null, id: this._id }));
-      wx.setNavigationBarTitle({ title: cached.p.title || '商品详情' });
-      this.prefetchDirectLink(cached.p);
-    }
+    // 先用上次商品详情快照秒开：延后恢复，避免 onLoad 同步读存储 + setData 阻塞跳转转场
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      if (this._unloaded) return;
+      try {
+        const cached = pageCache.get('product:' + this._id);
+        if (cached && cached.p) {
+          this._hasView = true;
+          this._p = cached.p;
+          this.setData(Object.assign({}, cached.data, { loading: false, error: '', placing: false, linkPanel: null, id: this._id }));
+          wx.setNavigationBarTitle({ title: cached.p.title || '商品详情' });
+          this.prefetchDirectLink(cached.p);
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
+  },
+  onReady() {
+    // 等首帧渲染/转场完成后再请求商品详情，避免网络快速返回时的大 setData 与跳转动画抢主线程
+    if (this._loadStarted || this._unloaded) return;
+    this._loadStarted = true;
     this.loadProduct();
+  },
+  onUnload() {
+    this._unloaded = true;
+    if (this._snapTimer) { clearTimeout(this._snapTimer); this._snapTimer = null; }
   },
   onReachBottom() {
     const c = this.selectComponent('#ecReco');

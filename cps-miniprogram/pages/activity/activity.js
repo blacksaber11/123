@@ -57,14 +57,34 @@ Page({
     this.setData({ id: this._id, shareCt: this._ct });
     // 尽早预取入口，保证用户点击“立即领券下单”时可在点击事件内直接跳转目标小程序
     if (this._id) this.prefetchLink();
-    // 先用上次活动快照秒开，再后台刷新最新活动状态，避免跳转后先看到空白加载
-    const cached = pageCache.get('activity:' + this._id);
-    if (cached) {
-      this._hasView = true;
-      this.setData(Object.assign({}, cached, { id: this._id, shareCt: this._ct, loading: false, loadingLink: false, result: null }));
+    // 先用上次活动快照秒开：延后恢复，避免 onLoad 同步读存储 + setData 阻塞跳转转场
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      if (this._unloaded) return;
+      try {
+        const cached = pageCache.get('activity:' + this._id);
+        if (cached) {
+          this._hasView = true;
+          this.setData(Object.assign({}, cached, { id: this._id, shareCt: this._ct, loading: false, loadingLink: false, result: null }));
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
+  },
+  onReady() {
+    this._ready = true;
+    if (this._pendingLoad) {
+      this._pendingLoad = false;
+      this.loadActivity();
     }
   },
-  onShow() { this.loadActivity(); },
+  onUnload() {
+    this._unloaded = true;
+    if (this._snapTimer) { clearTimeout(this._snapTimer); this._snapTimer = null; }
+  },
+  onShow() {
+    if (!this._ready) { this._pendingLoad = true; return; }
+    this.loadActivity();
+  },
   async loadActivity() {
     if (!this._hasView) this.setData({ loading: true, error: '' });
     // 从推客分享的活动链接进入：立即自动绑定上下级（15 天内有下单自动续期，超期自动解绑）

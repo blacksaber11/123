@@ -4,16 +4,17 @@
  * 分润引擎（内部，不对外展示）。
  * 所有金额均为「分」整数；系数使用整数基点（bps，10000 = 100%），避免浮点误差。
  *
- * 规则（v5 单层分佣）：
+ * 规则（v5 单层分佣，团长/区域代理津贴按已分佣基数抽成）：
  * - 自购返现：所有用户自购均按 rSelf 返现（默认 45% C，不要求开通推客，开通/加团/角色身份不改变自购比例）。
  * - 分享佣金：仅已开通推客且未冻结的分享人可获得；按分享人等级 Lv1 20% / Lv2 25% / Lv3 30% 结算（团长、区域代理本人分享同样按等级）。
- * - 团长管理津贴：团内团员自购或团员分享产生的订单，团长额外获得订单总佣金 5%；团长本人购买或本人分享不重复发放。
- * - 区域代理津贴：授权城市内本地生活有效订单，区域代理获得「平台实际分给用户 / 推客 / 团长的佣金（自购返利 + 分享佣金 + 团长管理津贴）」的 10%；
+ * - 团长管理津贴：团内团员自购或团员分享产生的订单，团长额外获得「自购返利 + 分享佣金」合计的 5%（默认 rLeader）；
+ *   团长本人购买或本人分享不重复发放。
+ * - 区域代理津贴：授权城市内本地生活有效订单，区域代理获得「自购返利 + 分享佣金 + 团长管理津贴」合计的 10%（默认 rRegional）；
  *   不是按订单净佣金 C 或平台留存计算，也不是平台额外补贴；代理本人购买或分享不发放；代理兼团长时不重复发团长津贴。
  * - 单层分佣：A 分享给 B，B 下单后 A 得分享佣金；B 分享给 C，C 下单只与 B 有关，A 不再获得任何分佣。
  * - 硬约束：普通订单整链 <= capNormalBps（默认 75% C）；团内订单 <= capTeamBps（默认 80% C）；区域代理城市本地生活订单 <= capRegionalBps（默认 90% C，平台留存 ≥10%）；
  *   超限按 活动加码 → 团长管理奖 → 区域代理津贴 → 分享佣金 → 自购返现 顺序削减，尾差归平台。
- * - 不返利场景（电影票、软件会员、大牌在线点单、外卖/团购通用优惠券下单）整单所有角色为 0，平台保留全部净佣金。
+ * - 不返利场景（电影票、软件会员、大牌在线点单、打车加油、快递寄件等）整单所有角色为 0，平台保留全部净佣金。
  */
 const DEFAULT_CONFIG = Object.freeze({
   version: 5,
@@ -22,8 +23,8 @@ const DEFAULT_CONFIG = Object.freeze({
   rShareNormal: { 1: 2000, 2: 2500, 3: 3000 },   // 分享返佣 Lv1 20% / Lv2 25% / Lv3 30%
   rShareTeam: { 1: 2000, 2: 2500, 3: 3000 },     // 团内分享与普通分享同按等级（20/25/30%）
   rShare: { 1: 2000, 2: 2500, 3: 3000 },         // 兼容别名 = rShareNormal
-  rLeader: 500,                                   // 团长管理津贴 5%（团员订单总佣金）
-  rRegional: 1000,                                // 区域代理津贴 10%（按平台已分给用户/推客/团长的佣金为基数）
+  rLeader: 500,                                   // 团长管理津贴 5%（团内订单自购返利 + 分享佣金合计为基数）
+  rRegional: 1000,                                // 区域代理津贴 10%（按自购返利 + 分享佣金 + 团长管理津贴合计为基数）
   rEmployeeOrder: 3500,                           // 员工消费贡献 35%（归集到所属团长/代理）
   rEmployeeExpand: 2000,                          // 员工拓展贡献 20%（归集到所属团长/代理）
   rRoleShare: 3000,                               // 兼容字段（角色分享已按等级 20/25/30% 计算）
@@ -187,7 +188,7 @@ function computeCommission(input) {
   }
   const effectiveSharer = (sharer && sharer.id && buyerId && sharer.id === buyerId) ? null : sharer;
 
-  // 不返利场景：电影票 / 软件会员 / 大牌在线点单 / 外卖团购通用优惠券下单
+  // 不返利场景：电影票 / 软件会员 / 大牌在线点单 / 打车加油 / 快递寄件等（外卖团购优惠券下单正常返利）
   // 整单不返金豆，也不计团长管理津贴与区域代理津贴，平台保留全部净佣金
   if (input.rebateExcluded) {
     const reason = String(input.rebateExcludeReason || 'policy');
@@ -208,6 +209,7 @@ function computeCommission(input) {
       sharerLevel: effectiveSharer ? (effectiveSharer.level || 1) : null,
       buyerSelfCents: 0,
       sharerCommissionCents: 0,
+      leaderBaseCents: 0,
       leaderAwardCents: 0,
       regionalAwardCents: 0,
       regionalBaseCents: 0,
@@ -328,6 +330,7 @@ function computeCommission(input) {
   }
 
   let leaderAward = 0;
+  let leaderBase = 0;
   let leaderRate = 0;
   const leaderIsBuyer = !!(teamLeaderId && buyerId === teamLeaderId);
   const leaderIsSharer = !!(teamLeaderId && effectiveSharer && effectiveSharer.id === teamLeaderId);
@@ -335,7 +338,8 @@ function computeCommission(input) {
     // 团员自购 / 团员分享产生订单 → 团长管理奖（团长自己分享不叠加）
     if (buyerIsMember || sharerIsMember) {
       leaderRate = cfg.rLeader;
-      leaderAward = floorBps(C, leaderRate);
+      leaderBase = buyerSelf + sharerCommission;
+      if (leaderRate > 0 && leaderBase > 0) leaderAward = floorBps(leaderBase, leaderRate);
     }
   }
 
@@ -354,6 +358,7 @@ function computeCommission(input) {
       // 区域代理商同时是该团团长：只拿区域代理津贴，不重复拿团长管理奖
       notes.push('REGIONAL_AGENT_NO_DUPLICATE_LEADER_AWARD');
       leaderAward = 0;
+      leaderBase = 0;
       leaderRate = 0;
     }
     regionalBase = buyerSelf + sharerCommission + leaderAward;
@@ -454,10 +459,12 @@ function computeCommission(input) {
     }
   }
   if (leaderAward > 0) roles.push({ role: 'leader', userId: teamLeaderId, type: 'leader_award', amountCents: leaderAward, beans: leaderAward, rateBps: leaderRate, rateType: 'r_leader', level: teamInfo.leaderLevel || 3 });
+  // 区域代理津贴仅用于后台对账与约定结算，不进入小程序金豆账户 / 待结算 / 提现（creditable:false, payoutMode:'offline'）
   if (regionalAward > 0) roles.push({
     role: 'agent', userId: regionalAgentId, type: 'regional_award', amountCents: regionalAward, beans: regionalAward,
     rateBps: regionalRate, rateType: 'r_regional', level: 3, cityCode: regionalCityCode, orgType: 'region_agent',
-    orgId: (regional && regional.agentId) || regionalAgentId
+    orgId: (regional && regional.agentId) || regionalAgentId,
+    creditable: false, payoutMode: 'offline'
   });
 
   const empOwner = empBuyer || (employeeSharerActive ? empSharer : null);
@@ -475,6 +482,7 @@ function computeCommission(input) {
     sharerLevel: effectiveSharer ? (effectiveSharer.level || 1) : null,
     buyerSelfCents: buyerSelf,
     sharerCommissionCents: sharerCommission,
+    leaderBaseCents: leaderBase,
     leaderAwardCents: leaderAward,
     regionalAwardCents: regionalAward,
     regionalBaseCents: regionalBase,

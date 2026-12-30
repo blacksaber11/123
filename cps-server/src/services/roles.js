@@ -6,7 +6,7 @@
  */
 
 const crypto = require('node:crypto');
-const { badRequest, forbidden, notFound, conflict, newId, yuan, maskName, maskPhone } = require('../util');
+const { badRequest, forbidden, notFound, conflict, newId, yuan, maskName, maskPhone, monthKey } = require('../util');
 const { decryptField } = require('../security/crypto');
 const { audit, getCommissionConfig } = require('./config');
 const { normalizeConfig, validateConfig } = require('../domain/commission');
@@ -299,7 +299,7 @@ async function computeUserMetrics(storeOrTx, user, now = Date.now()) {
   }
   const emps = (await storeOrTx.findBy('employees', 'ownerId', user.id)).filter(e => e.status === 'active' && e.employeeUserId && e.employeeUserId !== user.id);
   for (const e of emps) memberIds.add(e.employeeUserId);
-  const invitees = (await storeOrTx.findBy('user_relations', 'inviterId', user.id)).filter(r => r.status === 'active' && r.inviteeId && r.inviteeId !== user.id);
+  const invitees = (await storeOrTx.findBy('user_relations', 'inviterId', user.id)).filter(r => r.status === 'active' && r.inviteeId && r.inviteeId !== user.id && (Number(r.expiresAt) || ((Number(r.lastOrderAt) || Number(r.boundAt) || Number(r.createdAt) || 0) + 15 * 86400000)) > now);
   for (const r of invitees) memberIds.add(r.inviteeId);
 
   const orderMap = new Map();
@@ -442,14 +442,149 @@ const PUBLIC_COMMISSION_RULES = [
   '计算基准：以下统一以用户拿到的自购返利为基准 1 说明相对比例；具体金额以商品页展示及订单最终结算为准。',
   '普通用户（自购返利）：所有用户通过本平台专属链接自购均可获得返利金豆；是否开通推客、加入团队或角色身份不改变自购返利比例。',
   '推客（分享返佣）：仅已开通推客分享给好友下单可享，按推客等级约为用户返利的 44% / 56% / 67%（Lv1 / Lv2 / Lv3）；好友本人同时享自购返利，自己分享给自己不重复发放。',
-  '团长（团长管理津贴）：团内团员自购或团员分享产生的订单，团长额外获得约为用户返利的 11%；团长本人购买或本人分享不重复发放；团长自购仍享自购返利。',
-  '区域代理（区域代理津贴）：授权城市内本地生活（到店团购、外卖、闪购、酒店、门票等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算，约为用户返利的 10%～18%；代理本人购买或分享不发放，代理兼团长时同一订单只发区域代理津贴；非本地生活订单不计区域代理津贴。',
+  '团长（团长管理津贴）：团内团员自购或团员分享产生的订单，团长额外获得该订单（自购返利 + 推客返佣）合计的 5%，约为用户返利的 5%～8.3%；团长本人购买或本人分享不重复发放；团长自购仍享自购返利。',
+  '区域代理（区域代理津贴）：授权城市内本地生活（到店团购、外卖、闪购、酒店、门票等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 核算，约为用户返利的 10%～18%；区域代理津贴不计入小程序金豆余额、不参与金豆换钱或提现，在区域代理工作台按月对账并按约定统一结算；代理本人购买或分享按普通规则正常计算金豆、不发放区域代理津贴；代理兼团长时同一订单只发区域代理津贴；非本地生活订单不计区域代理津贴。',
   '员工账号：不展示个人返利、分享佣金、金豆与提现入口；员工消费贡献与拓展贡献归集到所属团长 / 区域代理，由所属组织统一结算。',
   '单层分享：每单仅一层分享关系，不设二级 / 三级分佣；不按人头计酬、不收入门费。',
-  '有返利场景（仅以下场景且商品页 / 活动页明确展示预计返利或返利说明的订单有返利）：电商隐藏券（京东、淘宝、拼多多等精选商品）、外卖红包（非通用券）、到店团购（非通用券、非大牌在线点单）、酒店民宿、景点门票、闪购 / 即时零售、旅行出行；未列出的其他场景均不返利。',
-  '不返利场景（整单不返金豆，也不计推客分享佣金、团长管理津贴、区域代理津贴）：电影票；软件 / 视频 / 音乐 / 网盘 / 办公会员购买；大牌在线点单（如肯德基、星巴克、瑞幸等点单）；外卖 / 团购使用通用优惠券（红包 / 神券 / 券包等）下单；打车出行 / 加油 / 充电；快递寄件；未在“有返利场景”中的其他场景；风控拦截、异常或退款订单。',
+  '有返利场景（仅以下场景且商品页 / 活动页明确展示预计返利或返利说明的订单有返利）：电商隐藏券（京东、淘宝、拼多多等精选商品）、外卖红包（含通用券 / 红包 / 神券 / 赏金红包等活动转链下单）、到店团购（非大牌在线点单）、酒店民宿、景点门票、闪购 / 即时零售、旅行出行；未列出的其他场景均不返利。',
+  '不返利场景（整单不返金豆，也不计推客分享佣金、团长管理津贴、区域代理津贴）：电影票；软件 / 视频 / 音乐 / 网盘 / 办公会员购买；大牌在线点单（如肯德基、星巴克、瑞幸等点单）；打车出行 / 加油 / 充电；快递寄件；未在“有返利场景”中的其他场景；风控拦截、异常或退款订单。',
   '返还上限与冲正：平台按订单类型控制单笔返还总额，用于保障平台正常运营与技术服务；退款 / 售后按各角色实际所得分别冲正。'
 ];
+
+const RECRUIT_CONTENT_ID = 'role_recruit_content';
+function linesOf(v, maxItems = 12, maxLen = 240) {
+  const arr = Array.isArray(v) ? v : (typeof v === 'string' ? v.split(/\r?\n/) : []);
+  return arr.map(x => String(x == null ? '' : x).trim()).filter(Boolean).slice(0, maxItems).map(s => s.slice(0, maxLen));
+}
+function processOf(v, maxItems = 10) {
+  const arr = Array.isArray(v) ? v : (typeof v === 'string' ? v.split(/\r?\n/) : []);
+  const out = [];
+  for (const it of arr) {
+    let title = '', desc = '';
+    if (it && typeof it === 'object') {
+      title = String(it.title || '').trim();
+      desc = String(it.desc || it.description || '').trim();
+    } else {
+      const s = String(it == null ? '' : it).trim();
+      if (!s) continue;
+      const m = s.match(/^(.{1,30}?)\s*[|｜:：]\s*(.+)$/);
+      if (m) { title = m[1].trim(); desc = m[2].trim(); } else { title = s; desc = ''; }
+    }
+    if (!title && !desc) continue;
+    out.push({ title: (title || desc).slice(0, 30), desc: desc.slice(0, 220) });
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+function defaultRecruitContent(cityKpiText) {
+  return {
+    leader: {
+      contactNote: '团长可在线提交申请：提交申请与联系方式 → 资质审核 → 按付款说明付款并上传凭证 → 确认收款后开通团长身份并设置有效期；开通后可在推客中心「团长中心 / 我的团队」查看团队与团员情况。也可联系客服咨询。',
+      benefits: [
+        '团内团员自购或团员分享产生的订单，团长可在团员现有返利之外额外获得团长管理津贴（团长本人购买或本人分享不重复发放）',
+        '推客中心「团长中心 / 我的团队」查看团员、团员下级、团队总业绩与排名，无需电脑即可管理',
+        '可发送团队邀请给好友，好友点击同意即可加入，团员与团长绑定长期有效',
+        '数据权限：团长仅可查看本团队脱敏汇总、团员有效订单数 / 团员佣金合计 / 下级数量及本人团长管理奖；不可查看团员个人订单明细、手机号 / 实名信息、内部结算与上游渠道信息或其他团队数据',
+        '有效期 365 天，在线提交团长申请，审核并确认收款后开通并设置有效期'
+      ],
+      process: [
+        { title: '在线提交申请', desc: '在团长申请页填写联系方式与推广意向，提交申请' },
+        { title: '资质审核', desc: '审核推广经验与账号情况，通过后按付款说明完成付款并上传凭证' },
+        { title: '确认收款开通', desc: '确认收款后开通团长身份并设置有效期' },
+        { title: '进入团长中心', desc: '在推客中心「团长中心 / 我的团队」查看团员、团员下级与佣金记录' }
+      ],
+      rulesItems: PUBLIC_COMMISSION_RULES.slice()
+    },
+    region_agent: {
+      heroLabel: '城市独家 · 本地生活',
+      heroTitle: '区域代理招募',
+      heroSub: '一城一家，同城仅授权一个区域代理账号',
+      leadText: '成为区域代理，可查看授权城市的全部团长与脱敏用户名单，并获得本市本地生活订单的区域代理津贴（在区域代理工作台按月对账、按约定结算，不计入小程序金豆）；一城一家，同城仅授权一个区域代理账号，一个账号可同时代理多个城市。',
+      benefits: [
+        '区域代理津贴：授权城市内本地生活（到店团购、外卖、闪购、酒店、门票等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）合计的 10% 额外核算，约用户返利的 10%～18%；在区域代理工作台按月查看并对账，按约定统一结算，不计入小程序金豆（代理本人购买或分享不发放区域代理津贴，按普通规则正常计算金豆）',
+        '城市运营职责：建立并运营本市推客群，分享推广经验、组织培训与案例复盘，协助城市团长和推客成长',
+        '城市独家经营权：同城仅授权一个区域代理账号，到期未续费释放城市',
+        '区域经理管理端：仅可查看授权城市的团长与用户脱敏名单，以及本组织员工的订单贡献汇总与对账；不可查看其他城市订单、用户隐私信息、内部结算与上游渠道数据',
+        '每个团长或个人账号只隶属于一个区域代理，平台管理员可在开通团长时指定归属区域经理',
+        '年度考核按城市等级执行不同标准（年度有效业绩目标 + 年度有效订单门槛 + 无违规欠款），达标次年续费享 7 折'
+      ],
+      calcTitle: '区域代理津贴怎么算？',
+      calcItems: [
+        '区域代理津贴 =（用户返利 + 推客返佣 + 团长管理津贴）× 10%，约用户返利的 10%～18%（不同订单会有浮动）',
+        '仅统计授权城市本地生活（到店团购、外卖、闪购、酒店、门票等）有效订单；代理本人购买或分享不发放，非本地生活订单不计',
+        '区域代理津贴不计入小程序金豆余额、不参与金豆换钱或提现，在区域代理工作台按月对账并按约定统一结算；代理本人购买或分享按普通规则正常计算金豆',
+        '代理兼团长同一订单只发区域代理津贴；退款 / 售后自动冲正，以订单结算与对账为准'
+      ],
+      note: `区域代理按城市等级定价，同城仅授权一家；一个账号可同时代理多个城市，每个城市独立签约、独立考核与续费，统一使用同一个区域经理管理端账号管理；不设开通推客天数与推客等级门槛，选择城市缴费即可申请，审核后开通；申请成为区域代理后，按钮变为某市代理管理端，可查看对应城市的全部团长与全部用户；每个团长或个人账号只隶属于一个区域代理；区域代理津贴按（用户返利 + 推客返佣 + 团长管理津贴）合计的 10% 额外核算，约用户返利的 10%～18%，不计入小程序金豆，在区域代理工作台按月对账并按约定统一结算（代理本人购买或分享不发放区域代理津贴，按普通规则正常计算金豆）；年度考核按城市等级执行不同标准：${cityKpiText}，且需无违规、无欠款，达标次年续费享 7 折，未达标按原价续费；同时需建立并运营本市推客群、分享推广经验；到期未续费释放城市。`,
+      rulesItems: PUBLIC_COMMISSION_RULES.slice()
+    }
+  };
+}
+function mergeRecruitContent(defaults, saved) {
+  const s = (saved && typeof saved === 'object') ? saved : {};
+  const sl = (s.leader && typeof s.leader === 'object') ? s.leader : {};
+  const sr = (s.region_agent && typeof s.region_agent === 'object') ? s.region_agent : {};
+  const pickStr = (v, fb, max = 2000) => { const t = String(v == null ? '' : v).trim(); return (t || fb || '').slice(0, max); };
+  const pickLines = (v, fb, maxItems, maxLen) => { const a = linesOf(v, maxItems, maxLen); return a.length ? a : (fb || []); };
+  const pickProcess = (v, fb) => { const a = processOf(v); return a.length ? a : (fb || []); };
+  return {
+    leader: {
+      contactNote: pickStr(sl.contactNote, defaults.leader.contactNote, 1200),
+      benefits: pickLines(sl.benefits, defaults.leader.benefits, 12, 260),
+      process: pickProcess(sl.process, defaults.leader.process),
+      rulesItems: pickLines(sl.rulesItems, defaults.leader.rulesItems, 16, 300)
+    },
+    region_agent: {
+      heroLabel: pickStr(sr.heroLabel, defaults.region_agent.heroLabel, 40),
+      heroTitle: pickStr(sr.heroTitle, defaults.region_agent.heroTitle, 40),
+      heroSub: pickStr(sr.heroSub, defaults.region_agent.heroSub, 120),
+      leadText: pickStr(sr.leadText, defaults.region_agent.leadText, 600),
+      benefits: pickLines(sr.benefits, defaults.region_agent.benefits, 12, 300),
+      calcTitle: pickStr(sr.calcTitle, defaults.region_agent.calcTitle, 40),
+      calcItems: pickLines(sr.calcItems, defaults.region_agent.calcItems, 10, 240),
+      note: pickStr(sr.note, defaults.region_agent.note, 2400),
+      rulesItems: pickLines(sr.rulesItems, defaults.region_agent.rulesItems, 16, 300)
+    }
+  };
+}
+async function loadRecruitContent(ctx) {
+  const doc = await ctx.store.get('system_params', RECRUIT_CONTENT_ID).catch(() => null);
+  return doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
+}
+async function effectiveRecruitContent(ctx, cityKpiText) {
+  const defaults = defaultRecruitContent(cityKpiText);
+  const saved = await loadRecruitContent(ctx);
+  return mergeRecruitContent(defaults, saved);
+}
+async function getRecruitContent(ctx) {
+  const plans = await getTierPlans(ctx.store);
+  const regionPlans = plans.filter(p => p.role === 'region_agent').sort((a, b) => ['first', 'new_first', 'second', 'third'].indexOf(a.cityLevel) - ['first', 'new_first', 'second', 'third'].indexOf(b.cityLevel));
+  const cityKpiText = regionPlans.map(p => {
+    const k = p.annualKpi || {};
+    return `${CITY_LEVEL_LABELS[p.cityLevel] || p.cityLevel}：年度有效业绩 ≥ ¥${yuan(k.annualNetCCents || 0)} 且有效订单 ≥ ${Number(k.minValidOrders || 0)} 单`;
+  }).join('；');
+  const effective = await effectiveRecruitContent(ctx, cityKpiText);
+  const doc = await ctx.store.get('system_params', RECRUIT_CONTENT_ID).catch(() => null);
+  return { ...effective, updatedAt: doc ? doc.updatedAt || null : null, updatedBy: doc ? doc.updatedBy || null : null };
+}
+async function adminSaveRecruitContent(ctx, actor, input = {}, meta = {}) {
+  const plans = await getTierPlans(ctx.store);
+  const regionPlans = plans.filter(p => p.role === 'region_agent').sort((a, b) => ['first', 'new_first', 'second', 'third'].indexOf(a.cityLevel) - ['first', 'new_first', 'second', 'third'].indexOf(b.cityLevel));
+  const cityKpiText = regionPlans.map(p => {
+    const k = p.annualKpi || {};
+    return `${CITY_LEVEL_LABELS[p.cityLevel] || p.cityLevel}：年度有效业绩 ≥ ¥${yuan(k.annualNetCCents || 0)} 且有效订单 ≥ ${Number(k.minValidOrders || 0)} 单`;
+  }).join('；');
+  const defaults = defaultRecruitContent(cityKpiText);
+  const merged = mergeRecruitContent(defaults, input || {});
+  const now = Date.now();
+  await ctx.store.transaction(async (tx) => {
+    const existing = await tx.get('system_params', RECRUIT_CONTENT_ID).catch(() => null);
+    if (existing) await tx.update('system_params', RECRUIT_CONTENT_ID, { value: merged, updatedAt: now, updatedBy: actor.id }, { expectedVersion: existing._v });
+    else await tx.insert('system_params', RECRUIT_CONTENT_ID, { value: merged, createdAt: now, updatedAt: now, updatedBy: actor.id });
+    await audit(tx, { action: 'recruit_content_update', module: 'roles', actor, target: RECRUIT_CONTENT_ID, detail: { leaderBenefits: merged.leader.benefits.length, regionBenefits: merged.region_agent.benefits.length }, ip: meta.ip, requestId: meta.requestId });
+  });
+  return { ...merged, updatedAt: now, updatedBy: actor.id };
+}
 
 async function getRoleIntro(ctx, user, now = Date.now()) {
   const effRole = effectiveRoleOf(user, now);
@@ -467,6 +602,7 @@ async function getRoleIntro(ctx, user, now = Date.now()) {
     const k = p.annualKpi || {};
     return `${CITY_LEVEL_LABELS[p.cityLevel] || p.cityLevel}：年度有效业绩 ≥ ¥${yuan(k.annualNetCCents || 0)} 且有效订单 ≥ ${Number(k.minValidOrders || 0)} 单`;
   }).join('；');
+  const recruit = await effectiveRecruitContent(ctx, cityKpiText);
   const currentRole = user ? effRole : 'normal';
   // 当前区域代理授权信息（支持一个账号代理多个城市，用于小程序按钮切换为“某市代理管理端”）
   let regionAgentInfo = null;
@@ -499,29 +635,16 @@ async function getRoleIntro(ctx, user, now = Date.now()) {
     roleChain: ['normal', 'promoter', 'leader', 'region_agent'].map(r => ({ role: r, label: ROLE_LABELS[r], current: r === currentRole })),
     benefits: {
       promoter: ['自购返利（所有登录用户可享）', '分享返佣按推客等级结算，等级越高分享返佣越高', '订单奖励结算后可提现'],
-      leader: [
-        '团内团员自购或团员分享产生的订单，团长可在团员现有返利之外额外获得团长管理津贴（团长本人购买或本人分享不重复发放）',
-        '推客中心「团长中心 / 我的团队」查看团员、团员下级、团队总业绩与排名，无需电脑即可管理',
-        '可发送团队邀请给好友，好友点击同意即可加入，团员与团长绑定长期有效',
-        '数据权限：团长仅可查看本团队脱敏汇总、团员有效订单数/团员佣金合计/下级数量及本人团长管理奖；不可查看团员个人订单明细、手机号/实名信息、平台佣金、上游渠道信息或其他团队数据',
-        '年费 365 天，在线提交团长申请，平台审核并确认收款后开通并设置有效期'
-      ],
-      region_agent: [
-        '区域代理津贴：授权城市内本地生活（到店团购、外卖、闪购等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算（约为用户返利的 10%～18%，代理本人购买或分享不发放）',
-        '城市运营职责：建立并运营本市推客群，分享推广经验、组织培训与案例复盘，协助城市团长和推客成长',
-        '城市独家经营权：同城仅授权一个区域代理账号，到期未续费释放城市',
-        '某市代理管理端：仅可查看授权城市的团长与用户脱敏名单，以及本组织员工的订单贡献汇总；不可查看全平台订单、用户隐私信息、平台佣金与上游渠道数据',
-        '每个团长或个人账号只隶属于一个区域代理',
-        '年度考核按城市等级执行不同标准（年度有效业绩目标 + 年度有效订单门槛 + 无违规欠款），达标次年续费享 7 折'
-      ],
+      leader: recruit.leader.benefits,
+      region_agent: recruit.region_agent.benefits,
       employee: ['内部员工身份，消费/拓展贡献归集至所属组织', '不展示返利与推广入口']
     },
     rules: {
       note: PUBLIC_COMMISSION_RULES.map((t, i) => `${i + 1}. ${t}`).join('\n'),
       items: PUBLIC_COMMISSION_RULES
     },
-    leader: leaderPlan ? { plan: publicTierPlan(leaderPlan), eligible: leaderCheck.ok, gaps: leaderCheck.gaps, contactOnly: false, contactNote: '团长可在线提交申请：提交申请与联系方式 → 平台资质审核 → 按付款说明付款并上传凭证 → 平台确认收款后开通团长身份并设置有效期；开通后可在推客中心「团长中心 / 我的团队」查看团队与团员情况。也可联系平台客服咨询。', progress: metrics ? { opened: metrics.opened, openedDays: metrics.openedDays, level: metrics.level, teamOrderCount30d: metrics.teamOrderCount30d, teamGmv30d: metrics.teamGmv30d } : null } : null,
-    regionAgent: { levels: regionPlans.map(p => { const pp = publicTierPlan(p); return { plan: pp, cityLevel: p.cityLevel, cityLevelLabel: CITY_LEVEL_LABELS[p.cityLevel], priceCents: p.priceCents, priceYuan: yuan(p.priceCents), annualKpi: pp.annualKpi, renewalRules: pp.renewalRules }; }), note: `区域代理按城市等级定价，同城仅授权一家；一个账号可同时代理多个城市，每个城市独立签约、独立考核与续费，统一使用同一个区域经理管理端账号管理；不设开通推客天数与推客等级门槛，选择城市缴费即可申请，平台审核后开通；申请成为区域代理后，按钮变为某市代理管理端，可查看对应城市的全部团长与全部用户；每个团长或个人账号只隶属于一个区域代理；区域代理津贴以用户返利为基准，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算（约为用户返利的 10%～18%，代理本人购买或分享不发放）；年度考核按城市等级执行不同标准：${cityKpiText}，且需无违规、无欠款，达标次年续费享 7 折，未达标按原价续费；同时需建立并运营本市推客群、分享推广经验；到期未续费释放城市。` },
+    leader: leaderPlan ? { plan: publicTierPlan(leaderPlan), eligible: leaderCheck.ok, gaps: leaderCheck.gaps, contactOnly: false, contactNote: recruit.leader.contactNote, process: recruit.leader.process, rulesItems: recruit.leader.rulesItems, progress: metrics ? { opened: metrics.opened, openedDays: metrics.openedDays, level: metrics.level, teamOrderCount30d: metrics.teamOrderCount30d, teamGmv30d: metrics.teamGmv30d } : null } : null,
+    regionAgent: { levels: regionPlans.map(p => { const pp = publicTierPlan(p); return { plan: pp, cityLevel: p.cityLevel, cityLevelLabel: CITY_LEVEL_LABELS[p.cityLevel], priceCents: p.priceCents, priceYuan: yuan(p.priceCents), annualKpi: pp.annualKpi, renewalRules: pp.renewalRules }; }), note: recruit.region_agent.note, heroLabel: recruit.region_agent.heroLabel, heroTitle: recruit.region_agent.heroTitle, heroSub: recruit.region_agent.heroSub, leadText: recruit.region_agent.leadText, calcTitle: recruit.region_agent.calcTitle, calcItems: recruit.region_agent.calcItems, rulesItems: recruit.region_agent.rulesItems },
     regionAgentInfo,
     myApplications: apps,
     paymentInfo: await getPaymentInfo(ctx)
@@ -833,7 +956,7 @@ async function activateRoleInTx(tx, { app, applicant, plan, actor, reason, now, 
     const fields = {
       role: 'leader', roleExpireAt: expireAt, roleStartAt: user.roleStartAt && user.role === 'leader' ? user.roleStartAt : now,
       isLeader: true, leaderStatus: 'active', teamId: team.id, leaderTeamId: team.id, tierPlanKey: plan.key, roleSource: 'paid_apply',
-      opened: true, promoterActivatedAt: user.promoterActivatedAt || now, level: Math.max(2, Number(user.level) || 1), protectedMonth: user.protectedMonth || true,
+      opened: true, promoterActivatedAt: user.promoterActivatedAt || now, level: Math.max(2, Number(user.level) || 1), protectedMonth: user.protectedMonth || monthKey(now),
       updatedAt: now
     };
     await tx.update('users', user.id, fields, { expectedVersion: user._v });
@@ -911,6 +1034,7 @@ async function bindUserToRegionAgent(storeOrTx, userId, cityName, now = Date.now
   if (!userId || !cityName) return null;
   const user = await storeOrTx.get('users', userId).catch(() => null);
   if (!user) return null;
+  if (user.regionAgentExempt || user.noUpstream || user.upstreamExempt) return null;
   if (user.regionAgentId) return user.regionAgentId;
   if (isEmployeeUser(user)) return null;
   if (normalizeCityName(user.city || '') !== normalizeCityName(cityName)) return null;
@@ -957,6 +1081,7 @@ async function assignCityUsersToAgent(tx, agent, now = Date.now()) {
   let count = 0;
   for (const u of users || []) {
     if (!u || u.regionAgentId || isEmployeeUser(u)) continue;
+    if (u.regionAgentExempt || u.noUpstream || u.upstreamExempt) continue;
     if (normalizeCityName(u.city || '') !== norm) continue;
     await tx.update('users', u.id, {
       regionAgentId: agent.id, regionAgentCity: agent.cityName, regionAgentAssignedAt: now, updatedAt: now
@@ -1351,6 +1476,9 @@ async function adminGrantLeader(ctx, actor, userId, input = {}, meta = {}) {
   const expireAt = parseLeaderExpireAt(input, now, defaultDays);
   const reason = String(input.reason || '客服确认收款后开通团长权限').trim().slice(0, 200);
   const teamNameInput = String(input.teamName || '').trim().slice(0, 40);
+  const regionAgentInput = input.regionAgentId !== undefined && input.regionAgentId !== null
+    ? String(input.regionAgentId).trim()
+    : String(input.regionAgentCity || '').trim();
   return ctx.store.transaction(async (tx) => {
     const user = await tx.get('users', String(userId || ''));
     if (!user) throw notFound('用户不存在');
@@ -1365,17 +1493,35 @@ async function adminGrantLeader(ctx, actor, userId, input = {}, meta = {}) {
       isLeader: true, leaderStatus: 'active', leaderTeamId: team.id, teamId: team.id,
       tierPlanKey: (plan && plan.key) || 'leader_annual', roleSource: 'admin_grant',
       leaderApprovedAt: wasActiveLeader && user.leaderApprovedAt ? user.leaderApprovedAt : now,
-      protectedMonth: wasActiveLeader && user.protectedMonth ? user.protectedMonth : new Date(now).toISOString().slice(0, 7),
+      protectedMonth: wasActiveLeader && user.protectedMonth ? user.protectedMonth : monthKey(now),
       leaderConsecutiveMissed: 0, renewalReminderExpireAt: null,
       opened: true, promoterActivatedAt: user.promoterActivatedAt || now, updatedAt: now
     };
-    // 团长账号同样只隶属于所在城市的一个区域代理（已归属其他代理的不变）
-    if (!user.regionAgentId && user.city) {
+    // 团长归属区域经理：平台管理员可在开通/续期时明确指定；留空则沿用原归属，未归属时按用户城市自动匹配。
+    const userUpstreamExempt = !!(user.upstreamExempt || user.noUpstream || user.regionAgentExempt || user.noInviter);
+    let assignedAgent = null;
+    if (regionAgentInput) {
+      if (regionAgentInput === 'none' || regionAgentInput === '0') {
+        patch.regionAgentId = null;
+        patch.regionAgentCity = null;
+        patch.regionAgentAssignedAt = null;
+      } else if (userUpstreamExempt) {
+        throw badRequest('该账号已设置为不归属任何区域经理/上级，不可分配');
+      } else {
+        const ag = await tx.get('region_agents', regionAgentInput).catch(() => null);
+        if (!ag || ag.status !== 'active' || (ag.expireAt && Number(ag.expireAt) <= now)) throw badRequest('所选区域经理未生效，请刷新后重选');
+        patch.regionAgentId = ag.id;
+        patch.regionAgentCity = ag.cityName;
+        patch.regionAgentAssignedAt = now;
+        assignedAgent = ag;
+      }
+    } else if (!user.regionAgentId && user.city && !userUpstreamExempt) {
       const cityAgent = await findActiveRegionAgent(tx, user.city, now).catch(() => null);
       if (cityAgent) {
         patch.regionAgentId = cityAgent.id;
         patch.regionAgentCity = cityAgent.cityName;
         patch.regionAgentAssignedAt = now;
+        assignedAgent = cityAgent;
       }
     }
     await tx.update('users', user.id, patch, { expectedVersion: user._v });
@@ -1389,11 +1535,13 @@ async function adminGrantLeader(ctx, actor, userId, input = {}, meta = {}) {
     });
     await audit(tx, {
       action: 'leader_grant', module: 'roles', actor, target: user.id,
-      detail: { expireAt, expireText, teamId: team.id, wasActiveLeader, reason }, ip: meta.ip, requestId: meta.requestId
+      detail: { expireAt, expireText, teamId: team.id, wasActiveLeader, reason, regionAgentId: patch.regionAgentId !== undefined ? patch.regionAgentId : (user.regionAgentId || null), regionAgentCity: patch.regionAgentCity !== undefined ? patch.regionAgentCity : (user.regionAgentCity || null) }, ip: meta.ip, requestId: meta.requestId
     });
     return {
       ok: true, userId: user.id, role: 'leader', teamId: team.id, teamName: teamNameInput || team.name,
-      expireAt, expireText, periodDays: Math.ceil((expireAt - now) / 86400000)
+      expireAt, expireText, periodDays: Math.ceil((expireAt - now) / 86400000),
+      regionAgentId: patch.regionAgentId !== undefined ? patch.regionAgentId : (user.regionAgentId || null),
+      regionAgentCity: patch.regionAgentCity !== undefined ? patch.regionAgentCity : (user.regionAgentCity || null)
     };
   });
 }
@@ -1412,7 +1560,7 @@ async function getMyRegionAgentSummary(ctx, user, query = {}, now = Date.now()) 
   const cities = [];
   for (const a of activeAgents) {
     const k = await getAgentKpi(ctx.store, a, now);
-    const assignedCity = await ctx.store.findBy('users', 'regionAgentId', a.id).catch(() => []);
+    const assignedCity = await fetchAll(ctx.store, 'users', { regionAgentId: a.id }, 20000).catch(() => []);
     const leadersCity = (assignedCity || []).filter(u => u && u.isLeader && (u.leaderStatus === 'active' || !u.leaderStatus) && (!u.roleExpireAt || Number(u.roleExpireAt) > now));
     const promotersCity = (assignedCity || []).filter(u => u && u.opened);
     cities.push({
@@ -1424,16 +1572,19 @@ async function getMyRegionAgentSummary(ctx, user, query = {}, now = Date.now()) 
   const cur = cities.find(c => c.agent.id === selected.id) || cities[0];
   const agent = activeAgents.find(a => a.id === cur.agent.id) || activeAgents[0];
   const kpi = cur.kpi;
-  const assigned = await ctx.store.findBy('users', 'regionAgentId', agent.id).catch(() => []);
+  const assigned = await fetchAll(ctx.store, 'users', { regionAgentId: agent.id }, 20000).catch(() => []);
   const activeLeaders = (assigned || []).filter(u => u && u.isLeader && (u.leaderStatus === 'active' || !u.leaderStatus) && (!u.roleExpireAt || Number(u.roleExpireAt) > now));
   const promoters = (assigned || []).filter(u => u && u.opened);
   const teamTotal = cities.reduce((s, c) => ({ leaderCount: s.leaderCount + c.team.leaderCount, promoterCount: s.promoterCount + c.team.promoterCount, userCount: s.userCount + c.team.userCount }), { leaderCount: 0, promoterCount: 0, userCount: 0 });
   let flows = [];
   try { flows = await fetchAll(ctx.store, 'profit_flows', { userId: user.id }, 5000); } catch (e) { flows = []; }
-  const typeLabels = { buyer_self: '自购返利', share: '分享佣金', leader_award: '团长管理津贴', regional_award: '区域代理津贴', employee_contribution: '员工贡献佣金' };
-  const keys = ['buyer_self', 'share', 'leader_award', 'regional_award'];
-  const totals = { buyer_self: 0, share: 0, leader_award: 0, regional_award: 0 };
-  const cents = { buyer_self: 0, share: 0, leader_award: 0, regional_award: 0 };
+  // 区域代理津贴不计入小程序金豆：收益合计与最近流水仅统计实际进入金豆账户的自购/分享/团长等佣金，
+  // 区域代理津贴请在区域代理工作台「对账管理」查看并按约定结算
+  flows = flows.filter(f => f && f.type !== 'regional_award' && !(f.type === 'reversal' && f.reversalType === 'regional_award'));
+  const typeLabels = { buyer_self: '自购返利', share: '分享佣金', leader_award: '团长管理津贴', employee_contribution: '员工贡献佣金' };
+  const keys = ['buyer_self', 'share', 'leader_award'];
+  const totals = { buyer_self: 0, share: 0, leader_award: 0 };
+  const cents = { buyer_self: 0, share: 0, leader_award: 0 };
   for (const f of flows) {
     if (!f || f.status !== 'settled') continue;
     const t = f.type === 'reversal' ? f.reversalType : f.type;
@@ -1634,6 +1785,181 @@ async function adminGrantRegionAgent(ctx, actor, userId, input = {}, meta = {}) 
   return { ok: true, userId, ...result };
 }
 
+/**
+ * 区域代理工作台 · 对账管理
+ * 按月汇总：区域代理津贴（按已结算有效订单快照）、员工订单与贡献佣金、账号提现（已到账 / 处理中）
+ * 仅返回本账号授权城市范围内的聚合数据，不返回买家身份、上游渠道或平台内部结算字段。
+ */
+async function getPartnerReconciliation(ctx, opts = {}, now = Date.now()) {
+  const store = ctx.store;
+  const userId = String(opts.userId || '').trim();
+  const orgType = opts.orgType === 'leader' ? 'leader' : 'region_agent';
+  const orgIds = Array.from(new Set((opts.orgIds || []).filter(Boolean)));
+  const curKey = monthKey(now);
+  const curYear = Number(curKey.slice(0, 4));
+  const curMonth = Number(curKey.slice(5, 7)) || 1;
+  let year = Number(opts.year) || curYear;
+  if (!Number.isFinite(year) || year < 2024 || year > curYear + 1) year = curYear;
+  let month = Number(opts.month) || curMonth;
+  if (!Number.isFinite(month) || month < 1 || month > 12) month = curMonth;
+  const pad = n => String(n).padStart(2, '0');
+  const mkOf = (y, m) => `${y}-${pad(m)}`;
+
+  // 读取账号下授权城市（多城市时按城市分别统计，合计只汇总本账号城市）
+  const allAgents = [];
+  if (orgType === 'region_agent') {
+    for (const id of orgIds) {
+      const ag = await store.get('region_agents', id).catch(() => null);
+      if (!ag || ag.status === 'revoked') continue;
+      if (userId && ag.userId && ag.userId !== userId) continue;
+      allAgents.push({ id: ag.id, cityName: ag.cityName || '' });
+    }
+  }
+  const selectedId = opts.selectedAgentId && allAgents.some(a => a.id === opts.selectedAgentId) ? opts.selectedAgentId : null;
+  const targetAgents = selectedId ? allAgents.filter(a => a.id === selectedId) : allAgents;
+
+  const zeroBucket = () => ({
+    validOrders: 0, gmvCents: 0, regionalAwardCents: 0,
+    employeeOrders: 0, employeeGmvCents: 0, employeeContributionCents: 0
+  });
+  const agentMonth = new Map(); // agentId|YYYY-MM -> bucket
+  const bucketOf = (agentId, mk) => {
+    const k = `${agentId}|${mk}`;
+    if (!agentMonth.has(k)) agentMonth.set(k, zeroBucket());
+    return agentMonth.get(k);
+  };
+
+  // 1) 区域代理津贴与有效订单：口径与年度 KPI 保持一致（本地生活有效订单按门店城市归属 + 代理账号归集）
+  if (orgType === 'region_agent' && allAgents.length) {
+    const byAgentOrders = userId ? await fetchAll(store, 'orders', { regionalAgentId: userId }, 5000).catch(() => []) : [];
+    const cityToAgent = new Map(allAgents.map(a => [normalizeCityName(a.cityName), a.id]));
+    const processed = new Set();
+    for (const ag of allAgents) {
+      const cityVariants = ag.cityName
+        ? Array.from(new Set([ag.cityName, normalizeCityName(ag.cityName), normalizeCityName(ag.cityName) + '市'].filter(Boolean)))
+        : [];
+      let cityOrders = [];
+      for (const cv of cityVariants) {
+        cityOrders = cityOrders.concat(await fetchAll(store, 'orders', { productCity: cv }, 20000).catch(() => []));
+      }
+      for (const o of [...cityOrders, ...byAgentOrders]) {
+        if (!o || !o.id || processed.has(o.id)) continue;
+        if (!['credited', 'completed'].includes(o.status)) continue;
+        const t = Number(o.creditedAt || o.settledAt || o.createdAt || 0);
+        if (!t) continue;
+        const mk = monthKey(t);
+        if (Number(mk.slice(0, 4)) !== year) continue;
+        const cityNorm = normalizeCityName(o.productCity || '');
+        let agId = cityToAgent.get(cityNorm) || null;
+        if (!agId && o.regionalAgentId === userId) agId = selectedId || (allAgents[0] && allAgents[0].id);
+        if (!agId) continue;
+        processed.add(o.id);
+        const b = bucketOf(agId, mk);
+        b.validOrders += 1;
+        b.gmvCents += Number(o.payAmountCents) || 0;
+        b.regionalAwardCents += Number(o.commissionSnapshot && o.commissionSnapshot.regionalAwardCents) || 0;
+      }
+    }
+  }
+
+  // 2) 员工订单与员工贡献佣金（按本组织员工关联的已结算有效订单快照汇总）
+  const empSeen = new Set();
+  for (const ag of allAgents) {
+    const empOrders = await fetchAll(store, 'orders', { employeeOwnerType: orgType, employeeOwnerId: ag.id }, 10000).catch(() => []);
+    for (const o of empOrders) {
+      if (!o || !o.id || empSeen.has(o.id)) continue;
+      if (!['credited', 'completed'].includes(o.status)) continue;
+      const t = Number(o.creditedAt || o.settledAt || o.createdAt || 0);
+      if (!t) continue;
+      const mk = monthKey(t);
+      if (Number(mk.slice(0, 4)) !== year) continue;
+      empSeen.add(o.id);
+      const b = bucketOf(ag.id, mk);
+      b.employeeOrders += 1;
+      b.employeeGmvCents += Number(o.payAmountCents) || 0;
+      const snap = o.commissionSnapshot || {};
+      b.employeeContributionCents += (Number(snap.employeeOrderContributionCents) || 0) + (Number(snap.employeeExpandContributionCents) || 0);
+    }
+  }
+
+  // 3) 提现（账号级余额）：已到账按到账时间归集；处理中按申请时间归集
+  const withdrawByMonth = new Map();
+  const wBucket = (mk) => {
+    if (!withdrawByMonth.has(mk)) withdrawByMonth.set(mk, { paidCents: 0, pendingCents: 0 });
+    return withdrawByMonth.get(mk);
+  };
+  const withdraws = await store.findBy('withdraws', 'userId', userId).catch(() => []);
+  for (const w of withdraws || []) {
+    if (!w) continue;
+    if (w.status === 'paid') {
+      const t = Number(w.paidAt || w.createdAt || 0);
+      if (!t) continue;
+      const mk = monthKey(t);
+      if (Number(mk.slice(0, 4)) !== year) continue;
+      const net = w.netCents != null ? Number(w.netCents) : Math.max(0, (Number(w.amountCents) || 0) - (Number(w.taxCents) || 0));
+      wBucket(mk).paidCents += net;
+    } else if (['pending', 'approved', 'paying'].includes(w.status)) {
+      const t = Number(w.createdAt || 0);
+      if (!t) continue;
+      const mk = monthKey(t);
+      if (Number(mk.slice(0, 4)) !== year) continue;
+      wBucket(mk).pendingCents += Number(w.amountCents) || 0;
+    }
+  }
+
+  const rows = [];
+  for (let m = 1; m <= 12; m++) {
+    const mk = mkOf(year, m);
+    const b = zeroBucket();
+    for (const ag of targetAgents) {
+      const x = agentMonth.get(`${ag.id}|${mk}`) || zeroBucket();
+      for (const k of Object.keys(b)) b[k] += x[k];
+    }
+    const wb = withdrawByMonth.get(mk) || { paidCents: 0, pendingCents: 0 };
+    rows.push({
+      month: mk, label: `${m}月`,
+      validOrders: b.validOrders, gmvCents: b.gmvCents, gmvYuan: yuan(b.gmvCents),
+      regionalAwardCents: b.regionalAwardCents, regionalAwardYuan: yuan(b.regionalAwardCents),
+      employeeOrders: b.employeeOrders, employeeGmvCents: b.employeeGmvCents, employeeGmvYuan: yuan(b.employeeGmvCents),
+      employeeContributionCents: b.employeeContributionCents, employeeContributionYuan: yuan(b.employeeContributionCents),
+      withdrawPaidCents: wb.paidCents, withdrawPaidYuan: yuan(wb.paidCents),
+      withdrawPendingCents: wb.pendingCents, withdrawPendingYuan: yuan(wb.pendingCents)
+    });
+  }
+  const sumFields = ['validOrders', 'gmvCents', 'regionalAwardCents', 'employeeOrders', 'employeeGmvCents', 'employeeContributionCents', 'withdrawPaidCents', 'withdrawPendingCents'];
+  const totals = {};
+  for (const k of sumFields) totals[k] = rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
+  totals.gmvYuan = yuan(totals.gmvCents);
+  totals.regionalAwardYuan = yuan(totals.regionalAwardCents);
+  totals.employeeGmvYuan = yuan(totals.employeeGmvCents);
+  totals.employeeContributionYuan = yuan(totals.employeeContributionCents);
+  totals.withdrawPaidYuan = yuan(totals.withdrawPaidCents);
+  totals.withdrawPendingYuan = yuan(totals.withdrawPendingCents);
+
+  const selMk = mkOf(year, month);
+  const cities = allAgents.map(ag => {
+    const b = agentMonth.get(`${ag.id}|${selMk}`) || zeroBucket();
+    return {
+      agentId: ag.id, cityName: ag.cityName,
+      validOrders: b.validOrders, gmvCents: b.gmvCents, gmvYuan: yuan(b.gmvCents),
+      regionalAwardCents: b.regionalAwardCents, regionalAwardYuan: yuan(b.regionalAwardCents),
+      employeeOrders: b.employeeOrders,
+      employeeContributionCents: b.employeeContributionCents, employeeContributionYuan: yuan(b.employeeContributionCents)
+    };
+  });
+
+  return {
+    year, month, generatedAt: now,
+    orgType,
+    agent: selectedId ? (allAgents.find(a => a.id === selectedId) || null) : null,
+    agents: allAgents.map(a => ({ id: a.id, cityName: a.cityName })),
+    rows,
+    selected: rows[month - 1],
+    totals,
+    cities
+  };
+}
+
 module.exports = {
   adminGrantLeader,
   adminGrantRegionAgent,
@@ -1683,6 +2009,9 @@ module.exports = {
   adminRevokeRegionAgent,
   runRegionAgentMaintenance,
   getRegionOverview,
+  getPartnerReconciliation,
+  getRecruitContent,
+  adminSaveRecruitContent,
   buildOrderRoleContext,
   findEmployeeByUserId
 };

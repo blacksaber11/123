@@ -93,6 +93,12 @@
     const leaders = L.data.leaders || [];
     const applies = L.data.leaderApplies || [];
     const invites = L.data.invites || [];
+    const teamGroups = L.data.teamGroups || [];
+    const teamSummary = L.data.leaderSummary || {
+      teams: leaders.filter(l => l.teamId && l.teamStatus === 'active').length,
+      teamMembers: leaders.filter(l => l.teamId && l.teamStatus === 'active').reduce((s, l) => s + (Number(l.memberCount ?? l.members) || 0), 0),
+      agentsWithTeams: teamGroups.length, closedTeams: 0
+    };
     const F = Ext.f;
     const tab = F.userTab || 'all';
     const kw = String(F.userKw || '').trim().toLowerCase();
@@ -196,8 +202,8 @@
         </div>`;
     } else if (tab === 'leaders') {
       const cards = leaders.map(l => `<div class="card" style="padding:14px 16px;margin-bottom:0">
-        <div style="display:flex;gap:11px;align-items:center">${V.avatar(l.nickname || l.userId, { size: 38 })}<div style="min-width:0"><div style="font-weight:650;font-size:13px">${esc(l.nickname || l.userId)}</div><div class="small muted">Lv${l.level || 3} · ${esc(l.teamName || l.teamId || '未建团')}</div></div><span style="margin-left:auto">${H.badge(l.leaderStatus || '—', l.leaderStatus === 'active' ? 'ok' : 'warn')}</span></div>
-        <div style="display:flex;gap:14px;margin-top:11px;font-size:11.5px;color:#65748b;align-items:center"><span>成员 <b style="color:#172033">${l.members || 0}</b> 人</span><span>订单 <b style="color:#172033">${l.orders || 0}</b> 单</span><span>到期 <b style="color:${l.roleExpireAt && l.roleExpireAt > Date.now() ? '#172033' : '#c0392b'}">${esc(l.expireDateText || '未设置')}</b></span><button class="btn sm" style="margin-left:auto" onclick="extGrantLeader('${escAttr(l.userId)}',${Number(l.roleExpireAt) || 0})">设置期限</button></div>
+        <div style="display:flex;gap:11px;align-items:center">${V.avatar(l.nickname || l.userId, { size: 38 })}<div style="min-width:0"><div style="font-weight:650;font-size:13px">${esc(l.nickname || l.userId)}</div><div class="small muted">Lv${l.level || 3} · ${esc(l.teamName || l.teamId || '未建团')}</div><div class="small muted">${l.regionAgentName ? '区域经理：' + esc((l.regionAgentCity ? l.regionAgentCity + ' · ' : '') + l.regionAgentName) : '未归属区域经理'}</div></div><span style="margin-left:auto">${H.badge(l.leaderStatus || '—', l.leaderStatus === 'active' ? 'ok' : 'warn')}</span></div>
+        <div style="display:flex;gap:14px;margin-top:11px;font-size:11.5px;color:#65748b;align-items:center"><span>团员 <b style="color:#172033">${l.memberCount ?? l.members ?? 0}</b> 人</span><span>含团长 <b style="color:#172033">${l.peopleCount ?? ((Number(l.memberCount ?? l.members) || 0) + 1)}</b> 人</span><span>订单 <b style="color:#172033">${l.orders || 0}</b> 单</span><span>到期 <b style="color:${l.roleExpireAt && l.roleExpireAt > Date.now() ? '#172033' : '#c0392b'}">${esc(l.expireDateText || '未设置')}</b></span><button class="btn sm" style="margin-left:auto" onclick="extGrantLeader('${escAttr(l.userId)}',${Number(l.roleExpireAt) || 0})">设置期限</button></div>
       </div>`).join('');
       const appRows = applies.map(a => H.tr([
         `<span class="strong">${esc(a.userId || a.nickname || a.id)}</span><div class="cu-sub">${esc(a.id || '')}</div>`,
@@ -205,7 +211,15 @@
         H.badge(a.status || '待审', a.status === 'approved' ? 'ok' : 'warn'),
         `<span class="small">${dt(a.createdAt)}</span>`
       ]));
+      const groupRows = teamGroups.map(g => H.tr([
+        `<div class="strong">${esc(g.regionAgentName || '未归属区域经理')}</div><div class="cu-sub">${esc(g.cityName || '')}${g.regionAgentId ? ' · ' + esc(g.regionAgentId) : ''}</div>`,
+        `<span class="strong">${g.teamCount || 0} 个</span>`,
+        `${g.memberCount || 0} 人`,
+        (g.teams || []).map(t => `<span class="badge" style="margin:2px 4px 2px 0">${esc(t.teamName)} · ${t.memberCount || 0}人${t.allowMemberInvite ? ' · 开放团员邀请' : ''}</span>`).join(' ') || '<span class="muted">—</span>'
+      ]));
+      const teamGroupCard = `<div class="card"><div class="card-h"><h3>平台团队与区域经理分布</h3><span class="sub">平台共 ${teamSummary.teams || 0} 个团队 · 团队团员 ${teamSummary.teamMembers || 0} 人 · 覆盖区域经理 ${teamSummary.agentsWithTeams || 0} 位${teamSummary.closedTeams ? ` · 历史关闭 ${teamSummary.closedTeams} 个` : ''}</span></div>${teamGroups.length ? H.table(['区域经理 / 城市', '手下团队数', '团队团员数', '团队明细（团队名 · 团员数）'], groupRows) : '<div class="card-b"><div class="empty-mini">暂无团队数据（团长开通后自动建团）</div></div>'}</div>`;
       body = `<div class="notice blue">团长开通：用户联系客服付费后，由管理员在「用户管理」找到账号开通团长并设置到期日期（本页也可按用户 ID 直接开通）；团队与团员在小程序推客中心「团长中心 / 我的团队」查看。停用、冻结、取消仍在本页或角色申请审核中处理。<button class="btn sm" style="margin-left:10px" onclick="extGrantLeader('')">按用户 ID 开通团长</button></div>` +
+        teamGroupCard +
         `<div class="card"><div class="card-h"><h3>在营团长</h3><span class="sub">共 ${leaders.length} 人</span><div class="right"><button class="btn sm" onclick="go('role-applications','m13')">角色申请审核</button></div></div><div class="card-b">${cards ? `<div class="grid-3" style="margin-bottom:0">${cards}</div>` : '<div class="empty-mini">暂无团长</div>'}</div></div>` +
         `<div class="card"><div class="card-h"><h3>团长入驻申请</h3><span class="sub">待审 ${pendingApplies} 条 · 共 ${applies.length} 条</span></div>${applies.length ? H.table(['申请用户', '团队 / 说明', '状态', '申请时间'], appRows) : '<div class="empty-mini">暂无历史团长入驻申请</div>'}</div>`;
     } else if (tab === 'invites') {
@@ -257,6 +271,7 @@
         <div class="dkpi tone-red"><div class="dkpi-top"><span class="dkpi-ico">户</span><span>注册用户</span></div><div class="dkpi-val">${L.data.usersTotal || all.length}<small>人</small></div><div class="dkpi-foot">已加载 ${all.length} 人明细</div></div>
         <div class="dkpi tone-blue"><div class="dkpi-top"><span class="dkpi-ico">推</span><span>推客总数</span></div><div class="dkpi-val">${L.data.promotersTotal || promoters.length}<small>人</small></div><div class="dkpi-foot">Lv3 ${promoters.filter(p => Number(p.level) === 3).length} 人 · Lv2 ${promoters.filter(p => Number(p.level) === 2).length} 人</div></div>
         <div class="dkpi tone-purple"><div class="dkpi-top"><span class="dkpi-ico">团</span><span>团长 / 待审申请</span></div><div class="dkpi-val">${leaders.length}<small>人</small></div><div class="dkpi-foot">待审申请 ${pendingApplies} 条</div></div>
+        <div class="dkpi tone-cyan"><div class="dkpi-top"><span class="dkpi-ico">队</span><span>平台团队数量</span></div><div class="dkpi-val">${teamSummary.teams || 0}<small>个</small></div><div class="dkpi-foot">团队团员 ${teamSummary.teamMembers || 0} 人 · 覆盖区域经理 ${teamSummary.agentsWithTeams || 0} 位</div></div>
         <div class="dkpi tone-amber"><div class="dkpi-top"><span class="dkpi-ico">豆</span><span>推客累计金豆</span></div><div class="dkpi-val">${totalBeans}<small>豆</small></div><div class="dkpi-foot">收益排行 ${report.length} 人 · 风控受限 ${all.filter(u => ['frozen', 'banned'].includes(u.riskStatus)).length} 人</div></div>
       </div>` +
       `<div style="background:#fff;border:1px solid var(--line);border-radius:14px;margin-bottom:16px;padding:4px 10px 0">${tabsHtml}</div>` + body;
@@ -373,7 +388,7 @@
       ${stat('本人下单', `${p.selfOrders || 0} 单`, `有效 ${p.selfValidOrders || 0} 单 · GMV ¥${p.selfGmvYuan || '0.00'}`)}
       ${stat('个人佣金合计', `¥${e.totalYuan || '0.00'}`, `自购 ¥${e.buyerYuan || '0.00'} · 分享 ¥${e.shareYuan || '0.00'}`)}
       ${stat('团长佣金', `¥${e.leaderYuan || '0.00'}`, e.leaderCents ? '团长管理奖（时段内）' : '非团长或无团长佣金')}
-      ${stat('区域代理佣金', `¥${e.regionalYuan || '0.00'}`, e.regionalCents ? '区域代理津贴（时段内）' : '非区域代理或无佣金')}
+      ${stat('区域代理佣金', `¥${e.regionalYuan || '0.00'}`, e.regionalCents ? '区域代理津贴（时段内·后台对账）' : '非区域代理或无佣金')}
       ${stat('推广订单', `${p.promotionOrders || 0} 单`, `推广 GMV ¥${p.promotionGmvYuan || '0.00'}`)}
       ${stat('下级人数', `${(r.downlines || []).length} 人`, '直接邀请 + 团队成员')}
       ${stat('本人自购佣金', `¥${e.buyerYuan || '0.00'}`, `${(p.selfOrders || 0)} 单自购返利`)}
@@ -447,7 +462,7 @@
         <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px">
           ${stat('区域订单', `${rt.orders || 0} 单`, `有效 ${rt.validOrders || 0} 单 · GMV ¥${rt.gmvYuan || '0.00'}`)}
           ${stat('团队产生佣金', `¥${rt.teamCommissionYuan || '0.00'}`, `团长佣金合计 ¥${rt.teamLeaderAwardYuan || '0.00'}`)}
-          ${stat('我的区域代理佣金', `¥${rt.regionalAwardYuan || '0.00'}`, `${rt.regionalAwardBeans || 0} 豆（时段内）`)}
+          ${stat('我的区域代理佣金', `¥${rt.regionalAwardYuan || '0.00'}`, '时段内 · 不计入小程序金豆，按约定结算')}
           ${stat('下游团长', `${r.regional.leaderCount || 0} 人`, `覆盖 ${(r.regional.cities || []).length} 个代理城市`)}
         </div>` +
         utrTable(['下游团长', '团队 / 城市', '订单数', 'GMV', '团队产生佣金', '团长佣金', '我的区域代理佣金'], lRows, '该区域暂无下游团长数据');
@@ -489,7 +504,12 @@
     window.adminLoadUserTeamReport(UTR.id, null);
   };
 
-  /* 管理端直接开通 / 续期团长：客服确认收款后，按账号开通并设置到期日期 */
+  /* 管理端直接开通 / 续期团长：可选择该团长归属的区域经理，并设置到期日期与团队名称 */
+  function leaderGrantDefaultDate(currentExpireAt) {
+    const base = currentExpireAt ? new Date(Number(currentExpireAt)) : new Date(Date.now() + 365 * 86400000);
+    const p = n => String(n).padStart(2, '0');
+    return `${base.getFullYear()}-${p(base.getMonth() + 1)}-${p(base.getDate())}`;
+  }
   window.extGrantLeader = function (userId, currentExpireAt) {
     let uid = String(userId || '').trim();
     if (!uid) {
@@ -497,18 +517,39 @@
       if (!input) return;
       uid = input.trim();
     }
-    const base = currentExpireAt ? new Date(Number(currentExpireAt)) : new Date(Date.now() + 365 * 86400000);
-    const p = n => String(n).padStart(2, '0');
-    const def = `${base.getFullYear()}-${p(base.getMonth() + 1)}-${p(base.getDate())}`;
-    const dateInput = window.prompt('设置团长权限到期日期（YYYY-MM-DD，到期后自动暂停团长权益）：', def);
-    if (!dateInput) return;
-    const expireDate = dateInput.trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(expireDate)) { alert('日期格式应为 YYYY-MM-DD'); return; }
-    const teamInput = window.prompt('团队名称（可留空，默认沿用现有团队名或“昵称的团队”）：', '');
-    if (teamInput === null) return;
-    const payload = { expireDate, teamName: teamInput.trim(), reason: '客服确认收款后管理端开通团长' };
+    const def = leaderGrantDefaultDate(currentExpireAt);
+    window.AdminAPI.regionAgents({ limit: 300 }).then(res => {
+      const agents = ((res && res.items) || []).filter(a => a && a.status === 'active' && (!a.expireAt || Number(a.expireAt) > Date.now()));
+      const agentOpts = `<option value="">自动（保留原归属；未归属时按用户城市匹配）</option><option value="none">不归属区域经理（清空现有归属）</option>` +
+        agents.map(a => `<option value="${escAttr(a.id)}">${esc(`${a.cityName || ''} · ${a.userNickname || a.userId || a.id}`)}</option>`).join('');
+      openDrawer('开通 / 续期团长',
+        `<div class="notice blue" style="margin-bottom:10px">开通后团长可在小程序「团长中心」管理团员；可在此直接指定归属区域经理（一个团长只归属一个区域经理），后续可由区域经理管理端查看并培训。</div>
+         <div class="field" style="margin-bottom:10px"><label>用户 ID</label><input class="input" id="gl_uid" value="${escAttr(uid)}" ${userId ? 'readonly' : ''}></div>
+         <div class="grid-2 even" style="margin-bottom:10px">
+           <div class="field"><label>团长权限到期日期</label><input type="date" class="input" id="gl_expire" value="${escAttr(def)}"></div>
+           <div class="field"><label>团队名称（可选）</label><input class="input" id="gl_team" placeholder="沿用现有团队名或“昵称的团队”"></div>
+         </div>
+         <div class="field" style="margin-bottom:10px"><label>归属区域经理（区域代理）</label><select class="select" id="gl_agent">${agentOpts}</select></div>
+         <div class="field" style="margin-bottom:10px"><label>操作原因（可选）</label><input class="input" id="gl_reason" value="客服确认收款后管理端开通团长"></div>`,
+        `<button class="btn ghost" onclick="closeDrawer()">取消</button><button class="btn primary" onclick="extSubmitGrantLeader()">确认开通</button>`);
+    }).catch(e => { if (!(e && e.cancelled)) alert('加载区域经理失败：' + ((e && e.message) || e)); });
+  };
+  window.extSubmitGrantLeader = function () {
+    const val = id => String((document.getElementById(id) || {}).value || '');
+    const uid = val('gl_uid').trim();
+    const expireDate = val('gl_expire').trim();
+    const teamName = val('gl_team').trim();
+    const regionAgentId = val('gl_agent');
+    const reason = val('gl_reason').trim();
+    if (!uid) { toast('请填写用户 ID'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expireDate)) { toast('请选择正确的到期日期'); return; }
+    const payload = { expireDate, reason: reason || '客服确认收款后管理端开通团长' };
+    if (teamName) payload.teamName = teamName;
+    if (regionAgentId) payload.regionAgentId = regionAgentId;
     window.AdminAPI.grantLeader(uid, payload).then(res => {
-      toast(`团长已开通，有效期至 ${res.expireText}`);
+      const agentText = res && res.regionAgentId ? `，归属区域经理：${res.regionAgentCity || res.regionAgentId}` : '，未归属区域经理';
+      toast(`团长已开通，有效期至 ${res.expireText}${agentText}`);
+      closeDrawer();
       return refreshAfterRoleChange();
     }).catch(e => {
       if (e && e.cancelled) return;

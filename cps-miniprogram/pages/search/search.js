@@ -45,8 +45,9 @@ function isStoreLikeKeyword(kw) {
 function storeNameHit(p, kw) {
   const k = compactStoreKw(kw);
   if (!k || !p) return false;
-  const text = compactStoreKw([p.storeName, p.shopName, p.hotelName, p.brand].filter(Boolean).join('|'));
-  return text.indexOf(k) >= 0;
+  const text = compactStoreKw([p.storeName, p.shopName, p.hotelName, p.brand, p.storeAddr, p.address, p.district, p.mallName, p.branchName, p.title].filter(Boolean).join('|'));
+  if (text.indexOf(k) >= 0) return true;
+  return k.length >= 4 && isSubsequenceKw(k, text);
 }
 function compactSuggest(s) {
   return String(s == null ? '' : s).replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -69,7 +70,49 @@ function highlightSegs(text, kw) {
     out.push({ t: raw.slice(idx, idx + k.length), h: true });
     i = idx + k.length;
   }
-  return out.filter(x => x.t);
+  const segs = out.filter(x => x.t);
+  if (segs.some(x => x.h)) return segs;
+  // 模糊联想（非连续子序列）：按字符顺序逐个高亮命中的字
+  const kc = compactStoreKw(kw);
+  if (kc.length < 2) return [{ t: raw, h: false }];
+  const pos = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const c = compactStoreKw(raw[idx]);
+    if (c) pos.push({ idx, c });
+  }
+  let j = 0;
+  const hit = new Set();
+  for (let p = 0; p < pos.length && j < kc.length; p += 1) {
+    if (pos[p].c === kc[j]) { hit.add(pos[p].idx); j += 1; }
+  }
+  if (j < kc.length) return [{ t: raw, h: false }];
+  const fuzzy = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const h = hit.has(idx);
+    const last = fuzzy[fuzzy.length - 1];
+    if (last && last.h === h) last.t += raw[idx];
+    else fuzzy.push({ t: raw[idx], h });
+  }
+  return fuzzy;
+}
+function isSubsequenceKw(needle, text) {
+  if (!needle) return false;
+  let j = 0;
+  for (let i = 0; i < text.length && j < needle.length; i += 1) {
+    if (text[i] === needle[j]) j += 1;
+  }
+  return j === needle.length;
+}
+function charOverlapRatio(needle, text) {
+  if (!needle || !text) return 0;
+  const cnt = {};
+  for (let i = 0; i < text.length; i += 1) cnt[text[i]] = (cnt[text[i]] || 0) + 1;
+  let hit = 0;
+  for (let i = 0; i < needle.length; i += 1) {
+    const ch = needle[i];
+    if (cnt[ch] > 0) { cnt[ch] -= 1; hit += 1; }
+  }
+  return hit / needle.length;
 }
 const TAB_IDLE_TITLE = {
   all: '附近门店 · 本地生活精选',
@@ -145,7 +188,9 @@ function sortByDistanceRelevance(list, kw) {
 
 function cardView(p) {
   const v = Number(p.price) || 0;
-  const subBits = [p.storeName, p.rating ? '★ ' + p.rating : '', p.distanceText].filter(Boolean);
+  const otherCity = catalog.isOtherCityProduct(p);
+  const cityTag = otherCity ? (String((p.recommendation && p.recommendation.city) || p.city || '').replace(/市$/, '') + '有售') : '';
+  const subBits = [p.storeName, p.rating ? '★ ' + p.rating : '', p.distanceText, cityTag].filter(Boolean);
   const hasFinal = Number(p.estimateBeans) > 0 && p.finalPrice !== undefined && p.finalPrice !== '';
   return {
     id: p.id, title: p.title, spec: p.spec, platform: p.platform, emoji: p.emoji, bg: p.bg,
@@ -277,6 +322,7 @@ Page({
     // 未搜索时：当前分类精选商品（避免下方空白）
     idleList: [],
     idleTotal: 0,
+    idleExcludeIds: '',
     // 全部结果展示后：底部“猜你喜欢”的轮换起点
     recoSeed: 0,
     recoExcludeIds: '',
@@ -377,6 +423,7 @@ Page({
       idleTitle: TAB_IDLE_TITLE[SEARCH_TABS[0].key],
       idleList: [],
       idleTotal: 0,
+      idleExcludeIds: '',
       platforms: ['全部'],
       platform: '全部',
       platformIndex: 0,
@@ -443,10 +490,10 @@ Page({
         ? ((catalog.getState().products || []).filter(p => p && p.scene !== 'ec'))
         : (catalog.byScene(scene) || []);
     } catch (e) { list = []; }
-    (list || []).slice(0, 800).forEach((p) => {
+    (list || []).slice(0, 2200).forEach((p) => {
       if (!p) return;
       pushW(p.brand); pushW(p.storeName); pushW(p.hotelName); pushW(p.category);
-      pushP(p.title); pushP(p.storeName);
+      pushP(p.title); pushP(p.storeName); pushP(p.shopName); pushP(p.hotelName);
     });
     this._suggestCache = { key, hot, words, phrases };
     return this._suggestCache;
@@ -470,16 +517,30 @@ Page({
       cand.hot.forEach(h => push(h, 'hot', 10));
       return out.slice(0, 12);
     }
+    const kc = compactStoreKw(kw);
     const rows = [];
     const consider = (text, type, base) => {
       const t = text.toLowerCase();
-      const idx = t.indexOf(k);
-      if (idx < 0) return;
-      let sc = base;
-      if (idx === 0) sc += 40;
-      if (t === k) sc += 100;
-      sc -= Math.min(30, Math.max(0, text.length - k.length) * 0.4);
-      rows.push({ text, type, sc });
+      const tc = compactStoreKw(text);
+      if (!tc) return;
+      let sc = 0;
+      const idx = tc.indexOf(kc);
+      if (idx >= 0) {
+        sc = base;
+        if (idx === 0) sc += 40;
+        if (tc === kc) sc += 100;
+        sc -= Math.min(30, Math.max(0, tc.length - kc.length) * 0.4);
+      } else if (kc.length >= 2 && isSubsequenceKw(kc, tc)) {
+        // 模糊联想：输入的字按顺序出现在候选中即可（如 王和李环 → 王和李…环宇城店）
+        sc = base * 0.55 - Math.min(24, Math.max(0, tc.length - kc.length) * 0.35);
+      } else if (kc.length >= 3) {
+        // 错字 / 漏字容错：字符重合度高时给出弱联想
+        const ratio = charOverlapRatio(kc, tc);
+        if (ratio >= 0.72 && Math.abs(tc.length - kc.length) <= Math.max(4, kc.length)) {
+          sc = base * 0.32 - Math.min(18, Math.max(0, tc.length - kc.length) * 0.3);
+        }
+      }
+      if (sc > 0) rows.push({ text, type, sc });
     };
     hist.forEach(h => consider(h, 'history', 100));
     cand.hot.forEach(h => consider(h, 'hot', 70));
@@ -618,7 +679,10 @@ Page({
     this._idleShown = Math.min(PAGE_SIZE, ranked.length);
     this.setData({
       idleList: ranked.slice(0, PAGE_SIZE).map(cardView),
-      idleTotal: ranked.length
+      idleTotal: ranked.length,
+      // 本地精选展示完后底部承接同场景“猜你喜欢”，继续从服务端分页无限加载
+      idleExcludeIds: ranked.slice(0, 120).map(p => p && p.id).filter(Boolean).join(','),
+      recoSeed: this.data.recoSeed || Math.floor(Math.random() * 997) + 1
     });
   },
   loadMoreIdle() {
@@ -815,7 +879,8 @@ Page({
       const rawItems = (res && Array.isArray(res.items) ? res.items : []);
       const items = rawItems.map(p => catalog.normalizeProduct(p)).filter(Boolean);
       const fbObj = res && res.fallback && typeof res.fallback === 'object' ? res.fallback : null;
-      const isRecoFallback = !!(res && (res.recommendationFallback === true || (fbObj && fbObj.type) || (items.length && items.every(p => p.recommendation))));
+      const isRecoFallback = !!(res && (res.recommendationFallback === true || (fbObj && fbObj.type)
+        || (items.length && items.every(p => p.recommendation && p.recommendation.type !== 'other_city'))));
       if (reset) {
         if (isRecoFallback) {
           // 服务端返回同类 / 附近兜底候选：作为推荐列表展示，排除原关键词命中品牌
@@ -864,10 +929,13 @@ Page({
         // 服务端暂未命中但本地已有相近结果时保留本地展示，避免已出现的商品被清空
         // 门店名搜索：服务端清掉噪音后返回空是在等实时检索，不用本地兜底把噪音又塞回来
         const useLocal = !items.length && !isStoreLikeKeyword(kw) && Array.isArray(this._localAll) && this._localAll.length > 0;
+        const pageSizeUsed = quick ? 8 : PAGE_SIZE;
+        const serverTotal = Number(res && res.total) || 0;
         this._items = useLocal ? this._localAll.slice() : items;
-        this._total = useLocal ? this._items.length : (Number(res && res.total) || items.length);
+        this._total = useLocal ? this._items.length : Math.max(serverTotal, items.length);
         this._page = 1;
-        this._hasMore = !useLocal && items.length < this._total && items.length > 0;
+        // 是否还有下一页：本页已满或服务端 total 显示还有更多；服务端 total 为近似值时不会提前判定“已全部加载”
+        this._hasMore = !useLocal && rawItems.length > 0 && (rawItems.length >= pageSizeUsed || serverTotal > pageSizeUsed);
         this._serverMode = !useLocal;
         this._fuzzy = !useLocal && !!(res && res.fuzzy);
         if (this._collectPlatforms) {
@@ -896,7 +964,8 @@ Page({
         this._items = (this._items || []).concat(items);
         this._page = page;
         this._total = Math.max(Number(this._total) || 0, this._items.length);
-        this._hasMore = this._items.length < this._total;
+        // 本页满 20 条即认为还有下一页，避免 total 为近似值时提前停止加载
+        this._hasMore = rawItems.length > 0 && (rawItems.length >= PAGE_SIZE || this._total > page * PAGE_SIZE);
         if (this.data.sort === '综合') {
           // 综合排序沿用后端顺序，直接追加渲染，避免已滚动内容跳动
           const newViews = items.map(cardView);
@@ -1181,7 +1250,14 @@ Page({
     }, 260);
   },
   onReachBottom() {
-    if (!this.data.searched) { this.loadMoreIdleAnimated(); return; }
+    if (!this.data.searched) {
+      const idleAll = this._idleAll || [];
+      if ((this._idleShown || 0) < idleAll.length) { this.loadMoreIdleAnimated(); return; }
+      // 本地精选已全部展示：继续加载底部“猜你喜欢”的服务端分页
+      const idleReco = this.selectComponent('#idleReco');
+      if (idleReco && idleReco.loadMore) idleReco.loadMore();
+      return;
+    }
     if (this._hasMore && !this._fetching) {
       this.loadMoreServerAnimated();
       return;

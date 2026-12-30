@@ -62,6 +62,20 @@ function channelKeyForPlatform(platform, scene) {
   return '';
 }
 
+/** 京东直连返回的 union-click 推广链接 → 京东购物小程序内嵌 union 页路径（保留归因链接，直接跳小程序商品页） */
+function jdMiniFromSpreadUrl(url) {
+  const h5 = String(url || '').split('#')[0].trim();
+  if (!/^https?:\/\//i.test(h5)) return null;
+  let host = '';
+  try { host = new URL(h5).hostname.toLowerCase(); } catch (e) { return null; }
+  if (!(host === 'jd.com' || /\.jd\.com$/.test(host))) return null;
+  const deeplink = require('./deeplink');
+  const target = deeplink.resolveActivityPlatformMini('京东', { url: h5, h5 });
+  const path = target && target.path ? String(target.path) : '';
+  if (!target || !target.appId || !/^pages\/h5_wv_independ\/pages\/union\/index\?spreadUrl=/i.test(path)) return null;
+  return { appId: target.appId, path };
+}
+
 /** 生成带本平台归因的专属码（由 clickToken 派生，点击日志可按码回溯用户与商品） */
 function exclusiveCodeFor(platformLabel, clickToken) {
   const label = String(platformLabel || '');
@@ -69,6 +83,22 @@ function exclusiveCodeFor(platformLabel, clickToken) {
   const tail = String(clickToken || '').replace(/[^a-zA-Z0-9]/g, '').slice(-8).toUpperCase() || crypto.randomBytes(4).toString('hex').toUpperCase();
   return `SL-${prefix}-${tail}`;
 }
+
+/**
+ * 淘宝直连订单回传是否已打通：直连订单查询接口（taobao.tbk.sc.order.details.get）为淘宝邀约制权限，
+ * 权限未开通时渠道订单同步会持续失败（lastSyncAt 为空或长期未成功同步）。此时直连淘口令产生的订单
+ * 无法回传平台、用户拿不到返利，必须强制回退聚推客转链，保证订单与佣金可追踪。
+ */
+function taobaoDirectOrderSyncReady(channel) {
+  if (!channel || channel.status !== 'connected' || channel.guideOnly) return false;
+  const last = Number(channel.lastSyncAt) || 0;
+  if (!last) return false;
+  return (Date.now() - last) <= 6 * 3600 * 1000;
+}
+
+// 聚推客淘宝转链短期故障熔断：上游短暂维护时避免每次点击都等待失败，5 分钟后自动重试恢复
+let jutuikeTaobaoDownUntil = 0;
+const JUTUIKE_TAOBAO_RETRY_MS = 5 * 60 * 1000;
 
 /** 直连渠道指定商品转链：解密渠道凭证后调用官方转链接口（拼多多 / 京东 / 淘宝） */
 async function tryDirectChannelLink(ctx, channel, product, clickToken) {
@@ -205,6 +235,7 @@ async function ensureActivityProduct(storeOrTx, activity, opts = {}) {
     priceCents, origPriceCents: priceCents, couponCents: 0,
     cGrossCents: commissionCents, feeRateBps: 0, netCCents: commissionCents,
     emoji: '', tags: [platformLabel], category: (activity && activity.category) || '',
+    imageUrl: String((activity && (activity.image || activity.icon)) || '').trim(),
     status: 'active', pending: false, synthetic: true, spuKey: directChannelKey ? `ACT-${activityId}`.slice(0, 60) : (isJu ? `JUKE-${num}` : `ACT-${activityId}`.slice(0, 60)),
     sortWeight: -100, createdAt: now, updatedAt: now
   };
@@ -213,7 +244,7 @@ async function ensureActivityProduct(storeOrTx, activity, opts = {}) {
     if (directActId) doc.directActId = directActId;
   }
   if (isJu) doc.actId = num;
-  else doc.activityId = activityId;
+  doc.activityId = activityId;
   try {
     return await storeOrTx.insert('products', id, doc);
   } catch (e) {
@@ -979,13 +1010,38 @@ async function resolveJutuikeTaobaoFallbackGoods(ctx, product) {
   const title = String(product.title || '').trim();
   const target = norm(title);
   if (!target) return '';
-  // 1) 本地（含 direct_replaced 的聚推客淘宝商品）按标题匹配
+  // 1) 实时调用聚推客搜索优先（仅按商品标题找同款，不向用户展示搜索结果）：
+  //    直连淘宝商品每次点击都可能走本兜底，不能先扫本地商品大表（百万级商品上标题搜索会拖慢转链）
+  try {
+    const jtkCh = await store.get('channels', 'jutuike');
+    if (jtkCh && jtkCh.status === 'connected' && !jtkCh.guideOnly) {
+      const cfg = jtkCh.config || {};
+      const pubId = String(cfg.pubId || cfg.enterpriseAccount || '').replace(/[^\d]/g, '');
+      if (pubId) {
+        const jtk = require('../integrations/jutuike');
+        const sid = String(cfg.sid || 'suanli').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'suanli';
+        const srcFn = (ctx.jutuikeClient && typeof ctx.jutuikeClient.searchEcommerceGoods === 'function') ? ctx.jutuikeClient.searchEcommerceGoods : jtk.searchEcommerceGoods;
+        const res = await srcFn({
+          pubId, sid, keyword: title.slice(0, 20), source: 'taobao', page: 1, pageSize: 10,
+          fetchImpl: ctx.fetchImpl, timeoutMs: ctx.channelTimeoutMs, baseUrl: ctx.jutuikeActBaseUrl
+        });
+        const arr = (res && res.items) || [];
+        const best = arr.find(x => {
+          const n = norm(x.title || x.goodsName || x.goods_name || '');
+          return n && (n.includes(target.slice(0, 8)) || target.includes(n.slice(0, 8)));
+        }) || arr[0];
+        const gid = String((best && (best.goodsId || best.goods_id || best.itemId || best.item_id)) || '').trim();
+        if (gid) return gid;
+      }
+    }
+  } catch (e) { /* 实时搜索失败再尝试本地匹配 */ }
+  // 2) 本地（含 direct_replaced 的聚推客淘宝商品）按标题匹配：跳过 COUNT、限制执行时间，避免大表搜索拖死请求
   try {
     const words = title.replace(/[【】\[\]（）()【】]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 2).join(' ');
     const q = await store.query('products', {
       where: { channelKey: 'jutuike' },
       search: { keyword: words || title.slice(0, 12), fields: ['title'] },
-      limit: 30
+      limit: 30, skipCount: true, maxExecutionMs: 1500
     });
     const hit = ((q && q.items) || []).find(p => {
       const src = String(p.goodsSource || '').toLowerCase();
@@ -997,28 +1053,8 @@ async function resolveJutuikeTaobaoFallbackGoods(ctx, product) {
       return n && (n === target || n.includes(target.slice(0, 10)) || target.includes(n.slice(0, 10)));
     });
     if (hit) return String(hit.goodsId || hit.itemId || hit.platformItemId || '').trim();
-  } catch (e) { /* 本地匹配失败继续实时搜索 */ }
-  // 2) 实时调用聚推客搜索（仅按商品标题找同款，不向用户展示搜索结果）
-  try {
-    const jtkCh = await store.get('channels', 'jutuike');
-    if (!jtkCh || jtkCh.status !== 'connected' || jtkCh.guideOnly) return '';
-    const cfg = jtkCh.config || {};
-    const pubId = String(cfg.pubId || cfg.enterpriseAccount || '').replace(/[^\d]/g, '');
-    if (!pubId) return '';
-    const jtk = require('../integrations/jutuike');
-    const sid = String(cfg.sid || 'suanli').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'suanli';
-    const srcFn = (ctx.jutuikeClient && typeof ctx.jutuikeClient.searchEcommerceGoods === 'function') ? ctx.jutuikeClient.searchEcommerceGoods : jtk.searchEcommerceGoods;
-    const res = await srcFn({
-      pubId, sid, keyword: title.slice(0, 20), source: 'taobao', page: 1, pageSize: 10,
-      fetchImpl: ctx.fetchImpl, timeoutMs: ctx.channelTimeoutMs, baseUrl: ctx.jutuikeActBaseUrl
-    });
-    const arr = (res && res.items) || [];
-    const best = arr.find(x => {
-      const n = norm(x.title || x.goodsName || x.goods_name || '');
-      return n && (n.includes(target.slice(0, 8)) || target.includes(n.slice(0, 8)));
-    }) || arr[0];
-    return String((best && (best.goodsId || best.goods_id || best.itemId || best.item_id)) || '').trim();
-  } catch (e) { return ''; }
+  } catch (e) { /* 本地匹配失败返回空，由调用方走降级 */ }
+  return '';
 }
 
 /**
@@ -1161,11 +1197,13 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
     // 直连优先强约束：只要对应平台直连渠道已接通且具备真实平台商品 ID，就必须走直连转链，
     // 聚推客聚合仅作为直连不可用/失败时的兜底，不再允许被功能渠道配置改派到聚合
     const allowDirect = true;
-    if ((isTb || isJd) && numericItemId && allowDirect) {
-      const directKey = isTb ? 'taobao' : 'jd';
-      const directCh = await store.get('channels', directKey);
-      const directConnected = !!(directCh && directCh.status === 'connected' && !directCh.guideOnly);
-      if (directConnected) {
+    const directKey = isTb ? 'taobao' : 'jd';
+    const directCh = ((isTb || isJd) && numericItemId && allowDirect) ? await store.get('channels', directKey) : null;
+    const directConnected = !!(directCh && directCh.status === 'connected' && !directCh.guideOnly);
+    // 淘宝直连订单回传未打通（订单查询接口权限缺失）时禁止直连转链，强制回退聚推客
+    const directOrderReady = !isTb || taobaoDirectOrderSyncReady(directCh);
+    if ((isTb || isJd) && numericItemId && allowDirect && directConnected && directOrderReady) {
+      {
         try {
           const directProduct = Object.assign({}, product, { platformItemId: numericItemId });
           if (isTb) {
@@ -1191,8 +1229,8 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
           } else {
             const clickToken = await createAttribution();
             const res = await tryDirectChannelLink(ctx, directCh, directProduct, clickToken);
-            const mini = res && res.weAppInfo ? deeplink.parseWeAppInfo(res.weAppInfo, res.targetAppId || '') : null;
             const h5 = (res && (res.h5 || res.url)) || '';
+            const mini = (res && res.weAppInfo ? deeplink.parseWeAppInfo(res.weAppInfo, res.targetAppId || '') : null) || jdMiniFromSpreadUrl(h5);
             if (clickToken && (mini || h5)) {
               const label = platformLabel || '京东';
               const linkMode = mini ? 'mini_program' : (res.linkMode || 'h5');
@@ -1211,6 +1249,42 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
             }
           }
         } catch (e) { /* 直连不可用或失败：回落聚推客聚合转链 */ }
+      }
+    }
+    if (isTb && directConnected && !directOrderReady) {
+      // 淘宝直连订单回传未打通：强制回退聚推客转链，保证订单与佣金能回到平台
+      let clickToken = null;
+      const ensureClick = async () => clickToken || (clickToken = await createAttribution());
+      try {
+        if (jutuikeTaobaoDownUntil > Date.now()) throw new Error('聚推客淘宝转链暂不可用');
+        return await createJutuikeEcommerceLink(ctx, user, product, platformLabel, input, meta, ensureClick);
+      } catch (e) {
+        jutuikeTaobaoDownUntil = Date.now() + JUTUIKE_TAOBAO_RETRY_MS;
+        // 聚推客不可用（如上游维护）时临时降级回直连淘口令，避免用户无法下单（该单暂无法回传订单）
+        if (numericItemId) {
+          try {
+            const ct = await ensureClick();
+            const live = await tryDirectChannelLink(ctx, directCh, Object.assign({}, product, { platformItemId: numericItemId }), ct);
+            const code = String((live && (live.copyCode || live.tpwd)) || '').trim().slice(0, 300);
+            if (ct && code) {
+              const label = platformLabel || '淘宝';
+              const actionLabel = `复制淘口令去${label}下单`;
+              await persistClickMeta(store, ct, {
+                linkMode: 'copy_code', copyCode: code, copyText: code, tpwd: code,
+                copyLabel: '复制淘口令', actionLabel, platform: label, channelKey: 'taobao', source: 'taobao_api'
+              });
+              return {
+                ok: true, linkMode: 'copy_code', generic: false, exact: true, actionType: 'copy_code', actionLabel,
+                copyLabel: '复制淘口令', copyCode: code, copyText: code,
+                itemUrl: String(live.url || live.clickUrl || `https://item.taobao.com/item.htm?id=${encodeURIComponent(numericItemId)}`).slice(0, 500),
+                productId: product.id, platform: label, title: product.title, channelKey: 'taobao',
+                clickToken: ct, source: 'taobao_api',
+                message: '淘宝商品不支持微信内直接跳转，已生成带推广位的淘口令，复制后打开淘宝 App 下单'
+              };
+            }
+          } catch (e2) { /* 直连降级同样失败则走统一报错 */ }
+        }
+        throw e;
       }
     }
     return createJutuikeEcommerceLink(ctx, user, product, platformLabel, input, meta, createAttribution);
@@ -1233,22 +1307,29 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
     });
     let adapterError = '';
     const tbChannel = await store.get('channels', 'taobao');
-    if (tbChannel && tbChannel.status === 'connected' && !tbChannel.guideOnly && itemId) {
+    const directLinkable = !!(tbChannel && tbChannel.status === 'connected' && !tbChannel.guideOnly && itemId);
+    // 淘宝直连订单回传是否已打通（订单查询接口为邀约制权限）；未打通时直连淘口令的订单无法回传佣金
+    const directOrderReady = taobaoDirectOrderSyncReady(tbChannel);
+    const tryDirectLink = async () => {
+      const live = await tryDirectChannelLink(ctx, tbChannel, product, clickToken);
+      const code = String((live && (live.copyCode || live.tpwd)) || '').trim().slice(0, 300);
+      if (!code) return null;
+      await persist(code, 'taobao_api');
+      return {
+        ok: true, linkMode: 'copy_code', generic: false, exact: true,
+        actionType: 'copy_code', actionLabel,
+        copyLabel: '复制淘口令', copyCode: code, copyText: code,
+        itemUrl: String(live.url || live.clickUrl || (itemId ? `https://item.taobao.com/item.htm?id=${encodeURIComponent(itemId)}` : '')).slice(0, 500),
+        productId: product.id, platform: label, title: product.title, channelKey: 'taobao',
+        clickToken, source: 'taobao_api',
+        message: '淘宝商品不支持微信内直接跳转，已生成带推广位的淘口令，复制后打开淘宝 App 下单'
+      };
+    };
+    // 仅在直连订单回传已打通时走直连淘口令；未打通时强制回退聚推客，避免订单/佣金无法回传
+    if (directLinkable && directOrderReady) {
       try {
-        const live = await tryDirectChannelLink(ctx, tbChannel, product, clickToken);
-        const code = String((live && (live.copyCode || live.tpwd)) || '').trim().slice(0, 300);
-        if (code) {
-          await persist(code, 'taobao_api');
-          return {
-            ok: true, linkMode: 'copy_code', generic: false, exact: true,
-            actionType: 'copy_code', actionLabel,
-            copyLabel: '复制淘口令', copyCode: code, copyText: code,
-            itemUrl: String(live.url || live.clickUrl || (itemId ? `https://item.taobao.com/item.htm?id=${encodeURIComponent(itemId)}` : '')).slice(0, 500),
-            productId: product.id, platform: label, title: product.title, channelKey: 'taobao',
-            clickToken, source: 'taobao_api',
-            message: '淘宝商品不支持微信内直接跳转，已生成带推广位的淘口令，复制后打开淘宝 App 下单'
-          };
-        }
+        const r = await tryDirectLink();
+        if (r) return r;
       } catch (e) {
         adapterError = (e && e.message) || '淘宝联盟转链失败';
       }
@@ -1267,18 +1348,36 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
         message: '淘宝商品不支持微信内直接跳转，已生成淘口令，复制后打开淘宝 App 下单'
       };
     }
-    // 淘宝直连不可用时，尝试聚推客聚合转链兜底：优先按标题匹配/搜索同款聚推客淘宝商品，并复用本次点击归因
+    // 淘宝直连订单回传未打通 / 直连转链不可用：强制回退聚推客聚合转链（按标题匹配/搜索同款聚推客淘宝商品，复用本次点击归因）
     let jtkGoodsId = String(product.jutuikeGoodsId || product.goodsId || '').trim();
-    if (!jtkGoodsId) jtkGoodsId = await resolveJutuikeTaobaoFallbackGoods(ctx, product).catch(() => '');
-    if (jtkGoodsId) {
+    if (!jtkGoodsId && jutuikeTaobaoDownUntil <= Date.now()) {
+      // 每次按标题实时匹配聚推客同款（不写回商品，避免按标题匹配偏差被长期固化）
+      jtkGoodsId = await resolveJutuikeTaobaoFallbackGoods(ctx, product).catch(() => '');
+    }
+    if (jtkGoodsId && jutuikeTaobaoDownUntil <= Date.now()) {
       try {
         const res = await createJutuikeEcommerceLink(
           ctx, user, Object.assign({}, product, { platform: label }), label, input, meta,
           async () => clickToken || await createAttribution(),
           { source: 'taobao', goodsId: jtkGoodsId }
         );
-        return Object.assign({}, res, { fallbackFrom: 'taobao_direct', fallbackReason: adapterError || 'direct_unavailable' });
-      } catch (e) { /* 聚合兜底同样不可用时保持明确报错 */ }
+        return Object.assign({}, res, {
+          fallbackFrom: 'taobao_direct',
+          fallbackReason: adapterError || (directOrderReady ? 'direct_unavailable' : 'direct_order_sync_unavailable')
+        });
+      } catch (e) {
+        adapterError = adapterError || (e && e.message) || '聚推客转链失败';
+        jutuikeTaobaoDownUntil = Date.now() + JUTUIKE_TAOBAO_RETRY_MS;
+      }
+    }
+    // 聚推客兜底不可用（例如上游短暂维护）且直连订单回传未打通：临时降级回直连淘口令，避免用户无法下单（该单暂无法回传订单）
+    if (directLinkable && !directOrderReady) {
+      try {
+        const r = await tryDirectLink();
+        if (r) return Object.assign({}, r, { fallbackReason: adapterError || 'jutuike_unavailable' });
+      } catch (e) {
+        adapterError = adapterError || (e && e.message) || '淘宝联盟转链失败';
+      }
     }
     // 淘宝必须走可归因的淘口令：淘口令不可用时直接告知，不返回无归因的商品页链接
     throw badRequest('暂未获取到淘口令，请稍后重试');
@@ -1472,8 +1571,9 @@ async function createProductLinkCore(ctx, user, productId, input = {}, meta = {}
       const clickToken = await createAttribution();
       try {
         const res = await tryDirectChannelLink(ctx, channel, product, clickToken);
-        const mini = res && res.weAppInfo ? deeplink.parseWeAppInfo(res.weAppInfo, res.targetAppId || '') : null;
         const h5 = (res && (res.h5 || res.url)) || '';
+        const mini = (res && res.weAppInfo ? deeplink.parseWeAppInfo(res.weAppInfo, res.targetAppId || '') : null)
+          || (channelKey === 'jd' ? jdMiniFromSpreadUrl(h5) : null);
         if (mini || h5) {
           const linkMode = mini ? 'mini_program' : (res.linkMode || 'h5');
           return {

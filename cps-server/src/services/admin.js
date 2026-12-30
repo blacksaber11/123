@@ -4,7 +4,7 @@ const { badRequest, forbidden, notFound, conflict, newId, yuan, maskPhone, start
 const { CHANNEL_DEFS, FIELD_LABELS, findChannelDef, resolveChannelDef, normalizeCustomChannelDef, testChannel } = require('../domain/channels');
 const { encryptField, decryptField, maskSecret, hashPassword, verifyPassword } = require('../security/crypto');
 const { audit, verifyDualReview, getCommissionConfig, getSystemParams, getWithdrawRules, getRiskRules, DEFAULT_RISK_RULES, DEFAULT_SYSTEM_PARAMS, DEFAULT_PRODUCT_POLICY, getProductPolicy, normalizeProductPolicy } = require('./config');
-const { notify } = require('./promoters');
+const { notify, relationExpiresAtOf } = require('./promoters');
 const { toCsv } = require('../security/csv');
 const { inspectText } = require('./catalog');
 const jutuikeSync = require('../integrations/jutuikeSync');
@@ -1741,7 +1741,8 @@ async function adminUserTeamReport(ctx, userId, query = {}) {
   const personalEarned = earnedByUser(orders, u.id);
 
   // 下级：直接邀请 + 团队成员
-  const relations = (await ctx.store.findBy('user_relations', 'inviterId', u.id).catch(() => [])).filter(r => (!r.status || r.status === 'active') && r.inviteeId && r.inviteeId !== u.id);
+  const nowRel = Date.now();
+  const relations = (await ctx.store.findBy('user_relations', 'inviterId', u.id).catch(() => [])).filter(r => (!r.status || r.status === 'active') && r.inviteeId && r.inviteeId !== u.id && relationExpiresAtOf(r) > nowRel);
   const teams = (await ctx.store.findBy('teams', 'leaderId', u.id).catch(() => [])).filter(t => !t.status || t.status === 'active');
   const teamIds = teams.map(t => t.id);
   const teamMemberIdsSet = new Set();

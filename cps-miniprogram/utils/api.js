@@ -224,12 +224,17 @@ function sendOnce(m, path, rawBody, opts) {
       },
       fail: (err) => {
         const raw = String((err && err.errMsg) || '').trim();
-        const detail = raw.replace(/^request:fail\s*/i, '').slice(0, 80);
-        const msg = /timeout/i.test(raw) ? '请求超时' : (detail || '服务端连接失败');
+        const detail = raw.replace(/^request:fail\s*/i, '').slice(0, 120);
+        let msg = '网络连接失败，请检查网络后重试';
+        if (/timeout/i.test(raw)) msg = '请求超时，请检查网络后重试';
+        else if (/url not in domain list/i.test(raw)) msg = '服务域名未配置，请联系客服';
+        else if (/ssl|handshake|certificate|cert/i.test(raw)) msg = '安全连接失败，请稍后重试';
+        else if (/abort/i.test(raw)) msg = '请求已取消';
         const e = new Error(msg);
         e.status = 0;
+        e.raw = detail;
         API.online = false;
-        API.lastError = msg;
+        API.lastError = detail || msg;
         reject(e);
       }
     });
@@ -342,11 +347,25 @@ async function doLogin(opts) {
     if (isDev()) code = devStableCode();
     else throw new Error('获取微信登录凭证失败，请检查网络后重试');
   }
-  const res = await API.request('POST', '/api/auth/wx-login', {
-    code, agreed: true, client: 'miniprogram', nickname: (API.user && API.user.nickname) || '微信用户',
+  const postLogin = (loginCode) => API.request('POST', '/api/auth/wx-login', {
+    code: loginCode, agreed: true, client: 'miniprogram', nickname: (API.user && API.user.nickname) || '微信用户',
     inviteCode: storageGet(INVITE_KEY) || undefined,
     device: collectDeviceInfo() || undefined
-  }, { signed: false, noRetryAuth: true });
+  }, { signed: false, noRetryAuth: true, timeoutMs: 20000 });
+  let res;
+  try {
+    res = await postLogin(code);
+  } catch (e) {
+    // 弱网/并发下载导致首次登录网络失败时，重新取一次性 code 再试一次
+    if (e && e.status === 0 && !isDev()) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const retryCode = await getWxCode();
+      if (!retryCode) throw e;
+      res = await postLogin(retryCode);
+    } else {
+      throw e;
+    }
+  }
   API.saveAuth(res);
   API._verifiedAt = Date.now();
   try { await API.bindPendingInvite(); } catch (e) { /* 忽略 */ }
@@ -742,6 +761,18 @@ API.leaderCenter = async function () {
 API.leaderTeamInvite = async function () {
   await API.ensureLogin();
   return API.request('POST', '/api/leader/team/invite', {});
+};
+API.memberTeamInvite = async function () {
+  await API.ensureLogin();
+  return API.request('POST', '/api/teams/invite', {});
+};
+API.leaderTeamUpdate = async function (payload) {
+  await API.ensureLogin();
+  return API.request('PUT', '/api/leader/team', payload || {});
+};
+API.leaderRemoveMember = async function (userId, payload) {
+  await API.ensureLogin();
+  return API.request('POST', '/api/leader/team/members/' + encodeURIComponent(String(userId || '')) + '/remove', payload || {});
 };
 API.promoterLinks = async function (productId, extra) {
   await API.ensureLogin();

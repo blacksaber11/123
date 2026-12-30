@@ -1321,7 +1321,9 @@ const ADAPTERS = {
       // 网站(common)/APP 推广场景订单接口不一定回传 subUnionId，同步把点击码写入 ext1（订单查询接口已兼容 ext1 归因）
       if (token) promotionCodeReq.ext1 = clip(token, 64);
       const useCommon = !!(config.siteId);
-      if (config.positionId) promotionCodeReq.positionId = Number(config.positionId) || config.positionId;
+      // 网站媒体（siteId）使用网站自己的推广位，避免把其它媒体类型的推广位混用到网站链接；未创建网站推广位时按官方默认不传
+      const positionId = useCommon ? config.sitePositionId : config.positionId;
+      if (positionId) promotionCodeReq.positionId = Number(positionId) || positionId;
       if (useCommon) promotionCodeReq.siteId = config.siteId;
       const params = {
         method: useCommon ? 'jd.union.open.promotion.common.get' : 'jd.union.open.promotion.bysubunionid.get',
@@ -1369,10 +1371,18 @@ const ADAPTERS = {
       return { linkMode: 'h5', url, h5: url, deeplink: '', raw: json };
     },
     async generateLink({ config, product, clickToken, promoterId, endpoint, fetchImpl, timeoutMs }) {
-      const skuId = clip(product && (product.platformItemId || product.itemId || product.externalId), 80);
-      if (!/^\d{5,}$/.test(skuId)) throw new Error('商品缺少京东 SKU ID（请在商品管理填写 platformItemId）');
+      // 京东联盟新规：不再支持裸 SKU 链接，需传完整联盟商品ID（itemId）或商品物料链接（materialUrl）
+      const matUrl = clip(product && product.materialUrl, 600);
+      const itemId = clip(product && (product.itemId || product.platformItemId || product.externalId), 160);
+      const skuId = /^\d{5,}$/.test(itemId) ? itemId : '';
+      let materialId = '';
+      if (/^https?:\/\//i.test(matUrl)) materialId = matUrl;
+      else if (matUrl && /^jingfen\.jd\.com\//i.test(matUrl)) materialId = `https://${matUrl}`;
+      else if (itemId && !skuId) materialId = itemId;
+      else if (skuId) materialId = `https://item.jd.com/${skuId}.html`;
+      if (!materialId) throw new Error('商品缺少京东联盟商品ID（请在商品管理填写 platformItemId / itemId）');
       return this.generatePromotionLink({
-        config, materialId: `https://item.jd.com/${skuId}.html`, clickToken, promoterId, endpoint, fetchImpl, timeoutMs
+        config, materialId, clickToken, promoterId, endpoint, fetchImpl, timeoutMs
       });
     },
     // 直连活动转链：把官方活动链接（materialId，如 jd.union.open.activity.query 返回的 urlM）转成带 subUnionId 归因的推广链接

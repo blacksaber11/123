@@ -41,6 +41,9 @@ const NATIONAL_SCENE_SET = new Set(NATIONAL_SCENES);
 const LOCAL_SCENE_SET = new Set(LOCAL_SCENES);
 // 小程序本地缓存目录版本：商品视图结构/口径变化时递增，客户端会重新全量同步
 const SYNC_CATALOG_VERSION = 12;
+// 2026-12-28 修复：登录用户目录同步曾误应用“推荐位价格门槛”，导致冷启动回退实时同步时本地生活商品被裁到只剩几十个。
+// 对此前已写入残缺缓存的客户端，下一次增量请求直接返回整包全量（mode=full），无需升级小程序即可自愈。
+const SYNC_FORCE_FULL_BEFORE = 1798442450000;
 
 function backgroundTask(promise) {
   try { Promise.resolve(promise).catch(() => {}); } catch (e) { /* 后台同步异常不影响本次响应 */ }
@@ -897,9 +900,11 @@ async function listProductsPublic(ctx, user, query = {}) {
     const channels = await cachedChannels(ctx);
     // 小程序端不提供淘宝/天猫关键词搜索（合规要求）：直接在 SQL 渠道条件里排除，避免命中大量淘宝商品后再在内存里丢弃
     const sellable = sellableChannelKeys(channels).filter(k => !(excludeTaobao && k === 'taobao'));
-    // 按页码动态取候选池：首屏只需少量候选，避免每次缓存失效都拉取 6000 条完整商品文档（几十 MB）拖垮数据库
+    // 按页码动态取候选池：首屏只需少量候选，避免每次缓存失效都拉取 6000 条完整商品文档（几十 MB）拖垮数据库；
+    // 深翻页需要额外放大候选池：可见性/价格治理/同款选源会在内存过滤掉一部分候选，
+    // 若余量固定偏小，页码到几十页后会出现“total 仍在增长但当前页已空”，前端下滑就会提前停止加载
     const pageOffset = (page - 1) * pageSize;
-    const candidateLimit = Math.min(6000, Math.max(240, pageOffset + pageSize * 4 + 120));
+    const candidateLimit = Math.min(6000, Math.max(300, pageOffset * 4 + pageSize * 4 + 300));
     const baseSpec = (extraWhere, extraIn, noChannelIn) => {
       const spec = {
         where: { ...where, ...extraWhere },
@@ -1410,6 +1415,81 @@ async function listProductsPublic(ctx, user, query = {}) {
         if (matched.length) visibleRaw = matched;
       }
     }
+    // ===== 本地生活搜索：同城优先，同城结果不足时再补充外地真实命中的商品 =====
+    // 外卖 / 团购 / 酒店 / 门票 / 闪购：先展示当前城市命中结果；
+    // 仅当同城命中数量较少（<8）时，才从其他城市补充与关键词真实相关的本地生活商品，
+    // 排在所有同城结果之后并标注“其他城市”，避免外地商品抢占同城结果，也避免同城少货时空白或只给无关推荐。
+    if (keyword && cityName && (!where.scene || LOCAL_SCENE_SET.has(where.scene)) && keyword.length >= 2) {
+      try {
+        const SAME_CITY_LOCAL_MIN = 8;
+        const cityKeyNorm = cityCatalog.normalizeCityInput(cityName);
+        const localHitsNow = visibleRaw.filter(p => p && LOCAL_SCENE_SET.has(String(p.scene || '')));
+        const sameCityLocalCount = localHitsNow.length;
+        // 全部场景下若已有大量电商/全国结果，不再用外地本地生活补充，避免干扰全国商品搜索
+        const sparseEnough = where.scene ? sameCityLocalCount < SAME_CITY_LOCAL_MIN
+          : (sameCityLocalCount < SAME_CITY_LOCAL_MIN && visibleRaw.length < SAME_CITY_LOCAL_MIN);
+        if (sparseEnough) {
+          const localScenes = where.scene && LOCAL_SCENE_SET.has(where.scene)
+            ? [where.scene] : Array.from(LOCAL_SCENE_SET);
+          const ftKeyword = (parsedSearch && parsedSearch.changed && parsedSearch.corrected) ? parsedSearch.corrected : keyword;
+          const otherSpec = {
+            where: { status: 'active', catalogScope: 'city' },
+            in: { scene: localScenes },
+            // 布尔短语精确匹配关键词（标题/规格/品牌/平台/品类），不排序直接取样后由内存按相关度与城市距离排序
+            search: { keyword: ftKeyword, fields: ['title', 'spec', 'brand', 'platform', 'category'], boolean: true },
+            noOrder: true,
+            limit: 240, offset: 0, skipCount: true,
+            maxExecutionMs: 1200
+          };
+          if (where.platform) otherSpec.where.platform = where.platform;
+          if (where.channelKey) otherSpec.where.channelKey = where.channelKey;
+          if (where.category) otherSpec.where.category = where.category;
+          if (policy.allowNoCouponProducts === false) otherSpec.range = { couponCents: { gt: 0 } };
+          const ftRes = await ctx.store.query('products', otherSpec).catch(() => ({ items: [] }));
+          const onlyConnected = policy.onlyConnectedPlatforms !== false;
+          const baseCandidates = visibleOf((ftRes && ftRes.items) || []).filter(p => {
+            if (!p || !LOCAL_SCENE_SET.has(String(p.scene || ''))) return false;
+            if (p.recommendation) return false;
+            if (onlyConnected && !channelKey && sellable.length && !sellable.includes(p.channelKey)) return false;
+            return !!cityCatalog.normalizeCityInput(p.city || '');
+          });
+          const seenIds = new Set(visibleRaw.map(p => p && p.id).filter(Boolean));
+          // 仅保留真实命中（排除错字/近似品牌的模糊噪音，如 茶颜悦色 不匹配 甲颜悦色）
+          const matchedAll = rankByRelevance(baseCandidates, parsedSearch)
+            .filter(p => p && !seenIds.has(p.id) && evaluateProduct(p, parsedSearch).tier >= 2);
+          const sameExtra = [];
+          const otherMatched = [];
+          for (const p of matchedAll) {
+            const pc = cityCatalog.normalizeCityInput(p.city || '');
+            if (pc === cityKeyNorm) sameExtra.push(p);
+            else otherMatched.push(p);
+          }
+          if (sameExtra.length) {
+            // 全城全文检索补充到的同城命中仍属于同城结果，不标注外地
+            const sameAdd = sameExtra.slice(0, 20);
+            sameAdd.forEach(p => seenIds.add(p.id));
+            visibleRaw = visibleRaw.concat(sameAdd);
+          }
+          const need = Math.min(30, Math.max(0, Math.max(pageSize, 20) - sameCityLocalCount - sameExtra.length));
+          if (need > 0 && otherMatched.length) {
+            const originMeta = MEITUAN_CITY_CATALOG[cityName] || city || {};
+            const distOf = (pc) => {
+              const meta = MEITUAN_CITY_CATALOG[pc] || cityCatalog.findCity(pc) || {};
+              return cityDistanceKm(originMeta, meta);
+            };
+            const orderedOther = otherMatched
+              .map((p, i) => ({ p, i, d: distOf(cityCatalog.normalizeCityInput(p.city || '')) }))
+              .sort((a, b) => (a.d - b.d) || (a.i - b.i))
+              .slice(0, need)
+              .map(x => ({
+                ...x.p,
+                recommendation: { type: 'other_city', label: '其他城市', city: x.p.city || '' }
+              }));
+            visibleRaw = visibleRaw.concat(orderedOther);
+          }
+        }
+      } catch (e) { /* 外地补充失败不影响同城同场景结果 */ }
+    }
     // 无结果兜底推荐（明确标注，不跨渠道伪造报价）：
     // 1) 关键词无结果 → 同城+周边城市同场景同品类，排除仍命中原关键词（如原品牌名）的商品（same_category）；
     // 2) 本地场景无商品/仍无结果 → 周边城市（约 150km 内最近 5 城）同场景商品回填（nearby_city）；
@@ -1550,7 +1630,7 @@ async function listProductsPublic(ctx, user, query = {}) {
       decorated.sort((a, b) => (a.d === b.d ? (a.i - b.i) : (a.d - b.d)));
       visibleRaw = decorated.map(x => x.p);
     }
-    // 同款选源强约束：用户到手价最低优先；同款同价时优先渠道池当前评选出的最优渠道 → 直连 → 净佣金更高
+    // 同款选源强约束：渠道池当前最优渠道优先 → 用户到手价最低 → 同价券更高 → 直连 → 净佣金更高
     const poolWinners = await channelPool.getWinnerMap(ctx).catch(() => null);
     visibleRaw = channelPriority.selectBestOffers(visibleRaw, channels, { winnerFor: channelPool.makeWinnerFor(poolWinners) });
     // 未搜索且综合排序：本地生活按“附近 3 公里优先 + 中低价格带性价比”推荐；非本地场景仍按活动优先
@@ -1559,6 +1639,8 @@ async function listProductsPublic(ctx, user, query = {}) {
       if (localScene) visibleRaw = rankLocalRecommendProducts(visibleRaw, localScene);
       else visibleRaw = promotionPriority.sortByPromotion(visibleRaw);
     }
+    // 同一「场景+平台」分组内把渠道池 winner 商品前移，保证搜索/列表首屏实际切换到最优渠道
+    visibleRaw = channelPool.preferWinnerOrder(visibleRaw, poolWinners);
     const total = visibleRaw.length;
     const pageRaw = visibleRaw.slice((page - 1) * pageSize, page * pageSize);
     const recommendationFor = (v) => {
@@ -1587,17 +1669,20 @@ async function listProductsPublic(ctx, user, query = {}) {
 // 轻量目录各场景下发给小程序的配额：提升本地生活/酒店/门票供给量，同时控制单次全量同步体积（小程序本地缓存总上限 10MB）
 // 轻量目录配额：控制单次全量同步体积与服务端内存占用（客户端首屏每页仅展示 20 个，翻页/搜索按需再取）
 // 轻量目录配额按移动端首屏承载控制（完整包约 2~3MB → gzip 后更小）：900 团购覆盖各品类足够挑选，其它本地场景也保持充裕
-const SYNC_LIGHT_QUOTA = { ec: 160, groupbuy: 900, waimai: 520, instant: 320, hotel: 420, ticket: 320, movie: 40, ride: 40, express: 20, software: 20, travel: 40 };
+const SYNC_LIGHT_QUOTA = { ec: 30, groupbuy: 130, waimai: 80, instant: 50, hotel: 60, ticket: 60, movie: 8, ride: 10, express: 4, software: 4, travel: 8 };
+// 轻量目录各场景总条数硬上限：防止电商多平台叠加后单次下载膨胀到数 MB（弱网/审核环境阻塞登录）
+const SYNC_LIGHT_SCENE_CAPS = { ec: 90, groupbuy: 130, waimai: 80, instant: 50, hotel: 60, ticket: 60, movie: 8, ride: 10, express: 4, software: 4, travel: 8 };
 // 本地各场景取样上限：必须按场景分别查询，避免 (status,city,scope,scene,sortWeight) 索引首段被团购占满；
 // 轻量模式进一步降低取样量，避免高并发同步时把大量商品对象常驻内存导致服务卡死
 const SYNC_LOCAL_SCENE_LIMITS = { groupbuy: 2600, waimai: 2100, hotel: 1100, ticket: 1000, instant: 800 };
 // 轻量目录取样上限贴近各场景配额（多取的部分会被 capLightProducts 丢弃），减少每次缓存重建回表读取的大 JSON 数量
-const SYNC_LIGHT_LOCAL_LIMITS = { groupbuy: 1000, waimai: 620, hotel: 480, ticket: 380, instant: 360 };
-// 渐进加载：首屏 bootstrap 只取少量商品（约 150 个）快速返回先让用户看到内容，完整城市目录随后静默补齐
-const SYNC_BOOTSTRAP_LOCAL_LIMITS = { groupbuy: 64, waimai: 48, hotel: 32, ticket: 32, instant: 28 };
-const SYNC_BOOTSTRAP_QUOTA = { ec: 36, groupbuy: 60, waimai: 44, instant: 28, hotel: 32, ticket: 32, movie: 8, ride: 8, express: 4, software: 4, travel: 8 };
+const SYNC_LIGHT_LOCAL_LIMITS = { groupbuy: 200, waimai: 120, hotel: 90, ticket: 100, instant: 80 };
+// 渐进加载：首屏 bootstrap 只取少量商品（约 100 个）快速返回先让用户看到内容，完整城市目录随后静默补齐
+const SYNC_BOOTSTRAP_LOCAL_LIMITS = { groupbuy: 32, waimai: 24, hotel: 18, ticket: 18, instant: 16 };
+const SYNC_BOOTSTRAP_QUOTA = { ec: 6, groupbuy: 24, waimai: 16, instant: 10, hotel: 12, ticket: 12, movie: 3, ride: 3, express: 1, software: 1, travel: 2 };
+const SYNC_BOOTSTRAP_SCENE_CAPS = { ec: 18, groupbuy: 24, waimai: 16, instant: 10, hotel: 12, ticket: 12, movie: 3, ride: 3, express: 1, software: 1, travel: 2 };
 // 首屏兜底目标：本地城市无货/少货时也从周边/同省/热门城市补到这个量，保证任何城市首页都填得满
-const SYNC_BOOTSTRAP_TARGETS = { groupbuy: 60, waimai: 44, instant: 28, hotel: 32, ticket: 32 };
+const SYNC_BOOTSTRAP_TARGETS = { groupbuy: 24, waimai: 16, instant: 10, hotel: 12, ticket: 12 };
 // 淘宝联盟直连精选：按消费词分散采样（内部选品用途，不对用户开放淘宝关键词搜索），保证首页/电商精选有真实可转链的直连商品
 // 大体积目录快照独立小缓存：限制条目数，避免多城市/多渠道快照把进程内存撑爆
 // 容量控制：单 worker 最多缓存 20 个城市原始快照（约 2MB/城）、4 份全国快照、60 份游客响应；
@@ -1865,6 +1950,21 @@ function slimSyncView(v) {
   for (const k of SYNC_LIGHT_FIELDS) if (v[k] !== undefined) out[k] = v[k];
   return out;
 }
+/** 按场景总条数硬截断：保证轻量/首屏目录体积可控（保留原有排序，优先保留大牌/活动/附近商品） */
+function trimLightItemsByScene(items, caps) {
+  const counts = {};
+  const out = [];
+  for (const p of items || []) {
+    if (!p) continue;
+    const sc = String(p.scene || 'other');
+    const cap = Number(caps[sc]) || 8;
+    const n = counts[sc] || 0;
+    if (n >= cap) continue;
+    counts[sc] = n + 1;
+    out.push(p);
+  }
+  return out;
+}
 
 // 每个城市各本地功能的最低商品供给目标：不足时从周边/同省/热门城市补齐，避免部分城市打开功能没商品
 const REGIONAL_MIN_SUPPLY = { groupbuy: 150, waimai: 100, instant: 80, hotel: 80, ticket: 80 };
@@ -2010,14 +2110,16 @@ async function syncCatalogPublic(ctx, user, query = {}) {
   // 只有“完全无本地数据、正在首轮快同步”时才用秒级短缓存挡风暴；已有目录的城市后台刷新期间照常使用分钟级缓存，避免每次请求都重查全城
   const cityColdSyncing = citySyncingNow && !cityHasData;
   const policy = await getProductPolicy(ctx.store);
-  // noPriceGuard：目录展示口径（含静态快照）需要全量商品，只按用户返利规则给出预估，不因推荐位价格门槛裁剪列表
-  const noPriceGuard = query.noPriceGuard === '1' || query.noPriceGuard === 1 || query.noPriceGuard === true;
-  const viewPolicy = noPriceGuard ? Object.assign({}, policy, { meituanPriceGuardEnabled: false }) : policy;
+  // 目录同步（全量 / 首屏 / 增量 / 附近 / 静态快照）统一按目录展示口径返回全量商品：
+  // 推荐位价格门槛只用于首页推荐/搜索等场景，不能裁剪目录；否则登录用户冷启动回退实时同步时，
+  // 本地生活商品会被裁掉（酒店 0、外卖 4、门票 11 等），用户端只看到几十个商品且无法继续加载。
+  const viewPolicy = Object.assign({}, policy, { meituanPriceGuardEnabled: false });
   const channels = await cachedChannels(ctx);
   const sellable = sellableChannelKeys(channels);
   const clientVersion = Number(query.v) || 0;
   const since = Math.max(0, Number(query.since) || 0);
-  const fullMode = !since || clientVersion !== SYNC_CATALOG_VERSION;
+  // 老缓存（since 早于修复时间点）强制回一次全量，修复此前被价格门槛裁残的本地缓存
+  const fullMode = !since || clientVersion !== SYNC_CATALOG_VERSION || since < SYNC_FORCE_FULL_BEFORE;
   const runtimeConfig = await clientRuntimeConfig(ctx);
   const clientConfigTag = runtimeConfig && runtimeConfig.updatedAt ? runtimeConfig.updatedAt : 'default';
   const baseView = {
@@ -2141,7 +2243,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     for (const sc of NATIONAL_SCENES) {
       if (sc === 'ec') {
         for (const ck of ecChannels) {
-          tasks.push(queryProductsSafe(baseSpec({ scene: 'ec', channelKey: ck }, undefined, bootstrap ? 24 : (light ? 260 : 700)), `national:ec:${ck}`, nationalFailedQueries));
+          tasks.push(queryProductsSafe(baseSpec({ scene: 'ec', channelKey: ck }, undefined, bootstrap ? 24 : (light ? 70 : 700)), `national:ec:${ck}`, nationalFailedQueries));
         }
       } else {
         tasks.push(queryProductsSafe(baseSpec({ scene: sc }, undefined, bootstrap ? 12 : (light ? 140 : 400)), `national:${sc}`, nationalFailedQueries));
@@ -2453,6 +2555,7 @@ async function syncCatalogPublic(ctx, user, query = {}) {
     // 价格治理：客户端目录（首页/场景/分组/猜你喜欢）默认不包含到手价不低于美团会员/神券基准价的美团系商品
     .filter(v => v.recommendable !== false);
   if (light) items = items.map(slimSyncView);
+  if (light || bootstrap) items = trimLightItemsByScene(items, bootstrap ? SYNC_BOOTSTRAP_SCENE_CAPS : SYNC_LIGHT_SCENE_CAPS);
   const localCityCount = fullMode
     ? picked.filter(p => p && LOCAL_SCENE_SET.has(String(p.scene || '')) && cityCatalog.normalizeCityInput(p.city) === queryCityName).length
     : null;
@@ -2539,8 +2642,9 @@ async function getCompare(ctx, user, query) {
     }
     if (policy.allowNoCouponProducts === false) items = items.filter(p => (p.couponCents || 0) > 0);
     const views = items.map(p => userProductView(p, { user: enrichedUser, config, channels, policy })).filter(v => !v.pending && v.price != null);
-    // 只能展示一家时：直连优先 → 同层净佣金最高，不做多平台并列比较
-    const bestRaw = channelPriority.pickBestOffer(items, channels);
+    // 只能展示一家时：渠道池当前最优渠道优先 → 用户到手价 → 直连 → 同层净佣金最高，不做多平台并列比较
+    const compareWinners = await channelPool.getWinnerMap(ctx).catch(() => null);
+    const bestRaw = channelPriority.pickBestOffer(items, channels, channelPool.makeWinnerFor(compareWinners));
     const chosen = bestRaw ? (views.find(v => v.id === bestRaw.id) || null) : null;
     return {
       type, key, singlePlatformOnly: true, strictSameProduct: policy.strictCompare !== false,
@@ -2762,11 +2866,20 @@ function searchFields(p) {
   if (f) return f;
   const title = normFuzzyText(p.title);
   const brand = normFuzzyText(p.brand);
-  const store = normFuzzyText([p.storeName, p.hotelName, p.roomName].filter(Boolean).join(' '));
+  const store = normFuzzyText([p.brand, p.storeName, p.shopName, p.hotelName, p.roomName].filter(Boolean).join(' '));
   const extra = normFuzzyText([p.spec, p.category, (p.tags || []).join(' '), p.platform].filter(Boolean).join(' '));
   f = { title, brand, store, extra };
   searchFieldCache.set(p, f);
   return f;
+}
+function isSubsequenceText(needle, text) {
+  if (!needle) return true;
+  if (!text || needle.length > text.length) return false;
+  let j = 0;
+  for (let i = 0; i < text.length && j < needle.length; i += 1) {
+    if (text[i] === needle[j]) j += 1;
+  }
+  return j === needle.length;
 }
 function editDistance(a, b) {
   if (a === b) return 0;
@@ -2864,6 +2977,16 @@ function termMatchScore(p, info) {
       }
     }
     else if (f.extra.includes(q)) { score = 460; kind = 'extra'; }
+    else if (q.length >= 4 && isSubsequenceText(q, f.store)) {
+      // 品牌 + 分店 / 商场组合词（王和李新街口 → 王和李·海鲜火锅大排档（新街口艾尚店））按字符顺序匹配门店名
+      score = 700 - Math.min(60, Math.max(0, f.store.length - q.length));
+      kind = 'storeSubseq';
+    }
+    else if (q.length >= 4 && isSubsequenceText(q, f.title)) {
+      score = 600 - Math.min(60, Math.max(0, f.title.length - q.length));
+      kind = 'titleSubseq';
+    }
+    else if (q.length >= 4 && isSubsequenceText(q, f.extra)) { score = 430; kind = 'extraSubseq'; }
     else if (q.length >= 2) {
       const fz = Math.max(
         fuzzyTextScore(f.title, q),
@@ -2895,7 +3018,9 @@ function evaluateProduct(p, parsed) {
     if (r.fuzzy || r.synonym) fuzzy = true;
     const t = r.kind === 'brandExact' ? 9 : r.kind === 'titleExact' ? 8
       : (r.kind === 'brandStarts' || r.kind === 'brandContains') ? 7
-        : r.kind === 'titleStarts' ? 6 : r.kind === 'titleContains' ? 5 : r.kind === 'titleAccessory' ? 4 : r.kind === 'extra' ? 3 : 1;
+        : r.kind === 'storeSubseq' ? 7 : r.kind === 'titleStarts' ? 6 : r.kind === 'titleSubseq' ? 5
+          : r.kind === 'titleContains' ? 5 : r.kind === 'titleAccessory' ? 4
+            : (r.kind === 'extra' || r.kind === 'extraSubseq') ? 3 : 1;
     if (t > tier) tier = t;
   }
   if (!matched) return { score: 0, matched: 0, allMatched: false, fuzzy: true, tier: 0 };
@@ -3027,6 +3152,37 @@ function raceWithTimeout(promise, ms) {
 const SEARCH_LIVE_WAIT_MS = 3500;
 const SEARCH_LOCAL_GRACE_MS = 1200;
 
+/** 组合关键词（品牌 + 门店/商场，如 王和李环宇城）拆出主体词，用于上游整词无结果时回退检索 */
+function pickCompositeBaseKeywords(kw, localRes) {
+  const raw = String(kw || '').trim();
+  const kwCompact = storeIndex.compactKw(raw);
+  if (!raw || kwCompact.length < 4) return [];
+  const out = [];
+  const add = (s) => {
+    const c = storeIndex.compactKw(s);
+    if (c.length >= 2 && c.length < kwCompact.length && kwCompact.startsWith(c) && !out.includes(c)) out.push(c);
+  };
+  const parts = raw.split(/\s+/).filter(Boolean);
+  if (parts.length > 1) add(parts[0]);
+  const localItems = localRes && Array.isArray(localRes.items) ? localRes.items : [];
+  for (const p of localItems.slice(0, 40)) {
+    if (!p) continue;
+    add(p.brand);
+    add(p.storeName);
+    add(p.hotelName);
+    for (const name of [p.storeName, p.shopName, p.hotelName]) {
+      const core = storeIndex.coreStoreName(name || '');
+      if (core && core !== name) add(core);
+    }
+  }
+  if (!out.length) {
+    // 本地未命中主体词时按常见品牌长度回退尝试（先 4 字再 3 字）
+    if (kwCompact.length >= 5) add(kwCompact.slice(0, 4));
+    add(kwCompact.slice(0, 3));
+  }
+  return out.sort((a, b) => b.length - a.length).slice(0, 3);
+}
+
 async function searchProducts(ctx, user, query = {}) {
   const kw = String(query.q || query.keyword || '').trim();
   if (!kw) throw badRequest('请输入搜索关键词');
@@ -3086,6 +3242,26 @@ async function searchProducts(ctx, user, query = {}) {
       const built = await buildLiveStoreViews(ctx, user, live.items, liveQuery);
       liveViews = built.views;
       livePolicy = built.policy;
+    }
+    // 组合词（品牌 + 商场/分店）上游整词无结果：用主体词重新检索，再按完整组合词在本地过滤（如 王和李环宇城 → 王和李…环宇城店）
+    if (!liveViews.length && cityObj && kw.length >= 4) {
+      const baseList = pickCompositeBaseKeywords(kw, res);
+      for (const base of baseList) {
+        const fbOut = await raceWithTimeout(cityCatalog.searchCityLive(ctx, cityObj, base, {
+          lat: query.lat, lng: query.lng, scene: sceneKey, fetchImpl: query.__fetchImpl
+        }).catch(() => null), 1600);
+        const fb = fbOut && fbOut.v ? fbOut.v : null;
+        if (!fb || !Array.isArray(fb.items) || !fb.items.length) continue;
+        const matched = fb.items.filter(p => p && storeIndex.storeKeywordHit(p, kw));
+        if (!matched.length) continue;
+        const built = await buildLiveStoreViews(ctx, user, matched, liveQuery);
+        if (built.views.length) {
+          live = Object.assign({}, fb, { items: matched });
+          liveViews = built.views;
+          livePolicy = built.policy;
+          break;
+        }
+      }
     }
     if (!res) {
       if (liveViews.length) {
@@ -3156,7 +3332,8 @@ async function searchProducts(ctx, user, query = {}) {
           if (mergedLive.length) {
             // 实时搜到的同城门店套餐与本地库结果合并（本地结果保留原分页总量；排序统一交给下方相关度排序，
             // 避免“冰箱贴/代金券”等实时门店结果把真正的冰箱商品挤到后面）
-            const exactLocal = localItems.filter(v => v && !v.recommendation);
+            // 本地结果中保留“同城结果 + 同城不足时补充的外地命中商品”，避免实时门店结果把外地补充整段丢掉
+            const exactLocal = localItems.filter(v => v && (!v.recommendation || v.recommendation.type === 'other_city'));
             const baseTotal = Number(res.total) || exactLocal.length;
             res.items = exactLocal.concat(mergedLive);
             // 本地分页总量保持一致（实时门店套餐只是首屏补充展示，不改变本地分页总数）
@@ -3189,27 +3366,31 @@ async function searchProducts(ctx, user, query = {}) {
     if (res && Array.isArray(res.items)) {
       const storeLike = storeIndex.shouldFocusStore(kw);
       const realItems = res.items.filter(v => v && !v.recommendation);
+      const otherCityItems = res.items.filter(v => v && v.recommendation && v.recommendation.type === 'other_city');
       if (storeLike) {
         const hits = realItems.filter(v => storeIndex.storeKeywordHit(v, kw));
         if (hits.length) {
-          res.items = hits;
-          res.total = hits.length;
+          res.items = hits.concat(otherCityItems);
+          res.total = res.items.length;
           res.fuzzy = false;
           res.recommendationFallback = false;
           res.fallback = null;
           storeFocus = true;
         } else if (realItems.length && !res.recommendationFallback) {
-          // 只有标题子串沾边、没有真实门店命中：不展示噪音，等待实时门店结果（客户端会静默刷新）
-          res.items = [];
-          res.total = 0;
+          // 只有标题子串沾边、没有真实门店命中：不展示同城噪音；若同城数量少已补充到外地真实命中则保留外地结果
+          res.items = otherCityItems;
+          res.total = res.items.length;
           storeFocus = true;
         }
       }
       if (res.items.length) {
         storeGroups = liveStoreSearch.buildStoreGroups(res.items);
         if (storeFocus) {
+          const ownItems = res.items.filter(v => !(v && v.recommendation && v.recommendation.type === 'other_city'));
           const storeCity = (cityObj && cityObj.name) || res.city || cityInput || '';
-          try { storeIndexUpserted = await storeIndex.upsertFromProducts(ctx, storeCity, res.items, 'search'); } catch (e) { storeIndexUpserted = 0; }
+          if (ownItems.length) {
+            try { storeIndexUpserted = await storeIndex.upsertFromProducts(ctx, storeCity, ownItems, 'search'); } catch (e) { storeIndexUpserted = 0; }
+          }
         }
       } else {
         storeGroups = [];
@@ -3224,6 +3405,7 @@ async function searchProducts(ctx, user, query = {}) {
     if (sort === 'relevance' && res && Array.isArray(res.items) && res.items.length > 1 && !res.recommendationFallback) {
       res.items = personalizeSearchViews(res.items, parseSearchQuery(kw), profile, {
         currentKw: kw, nowMs: Date.now(),
+        currentCity: cityObj && cityObj.name || res.city || cityInput || '',
         radiusKm: (res.nearby && Number(res.nearby.radiusKm)) || 0
       });
       // 本地/电商结果充足时首屏严格按 pageSize 返回，避免把补充的实时门店结果全部堆在第一页
@@ -3256,13 +3438,20 @@ function personalizeSearchViews(items, parsedSearch, profile, opts = {}) {
   if (!Array.isArray(items) || items.length < 2) return items;
   const nowMs = opts.nowMs || Date.now();
   const currentKw = opts.currentKw || '';
+  const currentCityNorm = opts.currentCity ? cityCatalog.normalizeCityInput(opts.currentCity) : '';
   const rows = items.map((p, i) => {
     const rel = evaluateProduct(p, parsedSearch);
     const bonus = profile ? searchPersonalize.bonus(p, profile, { nowMs, currentKw, radiusKm: opts.radiusKm }) : 0;
     const bucket = rel.tier >= 5 ? 2 : (rel.tier >= 3 ? 1 : 0);
-    return { p, i, bucket, rel: rel.score, bonus, adjusted: rel.score + bonus * 0.6 };
+    // 本地生活商品：同城永远优先于外地补充结果，费用/相关度只在同城分组内排序
+    const otherCity = !!(p && LOCAL_SCENE_SET.has(String(p.scene || '')) && (
+      (p.recommendation && p.recommendation.type === 'other_city')
+      || (currentCityNorm && p.city && cityCatalog.normalizeCityInput(p.city) !== currentCityNorm)
+    ));
+    return { p, i, bucket, otherCity: otherCity ? 1 : 0, rel: rel.score, bonus, adjusted: rel.score + bonus * 0.6 };
   });
-  rows.sort((a, b) => (b.bucket - a.bucket)
+  rows.sort((a, b) => (a.otherCity - b.otherCity)
+    || (b.bucket - a.bucket)
     || (b.adjusted - a.adjusted)
     || (b.rel - a.rel)
     || (b.bonus - a.bonus)
@@ -3310,9 +3499,10 @@ async function getHomeCatalog(ctx, user, query = {}) {
       if (cityName && LOCAL_SCENE_SET.has(p.scene) && cityCatalog.normalizeCityInput(p.city) !== cityName) continue;
       pickedRaw.push(p);
     }
-    // 首页坑位也执行同款选源：用户到手价最低 → 渠道池最优渠道 → 直连 → 净佣金最高；同款选源后按活动优先排序
+    // 首页坑位也执行同款选源：渠道池当前最优渠道优先 → 用户到手价最低 → 直连 → 净佣金最高；同款选源后按活动优先排序，并前移 winner 渠道商品
     const homeWinners = await channelPool.getWinnerMap(ctx).catch(() => null);
-    for (const p of promotionPriority.sortByPromotion(channelPriority.selectBestOffers(pickedRaw, channels, { winnerFor: channelPool.makeWinnerFor(homeWinners) }))) {
+    const homeOrdered = promotionPriority.sortByPromotion(channelPriority.selectBestOffers(pickedRaw, channels, { winnerFor: channelPool.makeWinnerFor(homeWinners) }));
+    for (const p of channelPool.preferWinnerOrder(homeOrdered, homeWinners)) {
       const view = userProductView(p, { user: enrichedUser, config, channels, policy, nowMs: Date.now() });
       if (!view.pending && view.price != null) products.push(view);
     }
@@ -3405,6 +3595,7 @@ function extractPasteItem(text, platformKey) {
   const pick = (re) => { const m = s.match(re); return m ? m[1] : null; };
   let itemId = null;
   let token = null;
+  let altItemId = null;
   if (platformKey === 'taobao') {
     itemId = pick(/[?&](?:id|item_id|itemId)=(\d{5,})/i) || pick(/\/item\/(\d{5,})/i) || pick(/\/product\/(\d{5,})/i);
     token = pick(/[￥¥$€₤₳]([A-Za-z0-9_-]{6,})[￥¥$€₤₳]/) || pick(/[\(（]([A-Za-z0-9_-]{8,})[\)）]/);
@@ -3414,8 +3605,9 @@ function extractPasteItem(text, platformKey) {
       || pick(/[?&](?:sku|skuId|sku_id|wareId)=(\d{5,})/i)
       || pick(/jd\.com\/(?:product\/)?(\d{5,})\.html/i);
   } else if (platformKey === 'pdd') {
-    itemId = pick(/[?&](?:goods_id|goodsId)=(\d{5,})/i) || pick(/\/goods(?:_detail)?\/(\d{5,})/i)
-      || pick(/[?&](?:goods_sign|goodsSign)=([A-Za-z0-9_-]{10,})/i);
+    const goodsSign = pick(/[?&](?:goods_sign|goodsSign)=([A-Za-z0-9_-]{10,})/i);
+    itemId = pick(/[?&](?:goods_id|goodsId)=(\d{5,})/i) || pick(/\/goods(?:_detail)?\/(\d{5,})/i) || goodsSign;
+    if (goodsSign && goodsSign !== itemId) altItemId = goodsSign;
   } else if (platformKey === 'meituan') {
     // 美团到店/酒店分享链接里常带 skuViewId / productViewSign（如 5Q3GEPW4GVJOYP6RYJVH3TFGRM_MESWFVY36Y7JUTG2BI5MC7TPM4），与商品 platformItemId 一致
     itemId = pick(/[?&](?:skuViewId|sku_view_id|productViewSign|product_view_sign|viewId|view_id)=([A-Za-z0-9_-]{10,})/i)
@@ -3425,23 +3617,78 @@ function extractPasteItem(text, platformKey) {
   } else {
     itemId = pick(/[?&](?:deal_id|dealId|spu_id|sku_id|goods_id|goodsId|item_id|id)=(\d{5,})/i);
   }
-  // 通用兜底：本平台生成的专属码（如 SL-MT-XXXXXX）或带 ￥/$ 符号的口令
+  // 通用兜底：本平台生成的专属码（如 SL-MT-XXXXXX）或带 ￥/$ 符号的口令（兼容“￥ MF278 3BVR6ING51D￥”这种带空格/前置码格式）
   if (!token) token = pick(/\b(SL-[A-Za-z0-9-]{6,})\b/i);
-  if (!token) token = pick(/[￥¥$€₤₳]([A-Za-z0-9_-]{6,})[￥¥$€₤₳]/);
-  return { itemId, token };
+  if (!token) token = pickTpwdToken(s);
+  return { itemId, token, altItemId };
+}
+
+function pickTpwdToken(text) {
+  const s = String(text || '');
+  const blocks = s.match(/[￥¥$€₤₳][^￥¥$€₤₳]{2,40}[￥¥$€₤₳]/g) || [];
+  for (const b of blocks) {
+    const inner = b.slice(1, -1).trim();
+    const parts = inner.split(/\s+/).filter(Boolean);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const t = parts[i].replace(/[^A-Za-z0-9_-]/g, '');
+      if (t.length >= 6 && /[A-Za-z]/.test(t)) return t;
+    }
+    const t = inner.replace(/[^A-Za-z0-9_-]/g, '');
+    if (t.length >= 6) return t;
+  }
+  return null;
+}
+
+/** 平台落地页的通用标题（如“京东购物-商品详情”“拼多多商城”）不能当作商品关键词去检索 */
+function isGenericPasteTitle(title) {
+  const s = String(title || '').trim();
+  if (!s || s.length < 4) return true;
+  return /商品详情|拼多多商城|京东购物|手机淘宝|淘宝网|天猫商城|美团网|唯品会|抖音|登录|验证码|安全验证|页面不存在|找不到页面/i.test(s);
+}
+
+function cleanPasteKeywordBasic(text) {
+  return String(text || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    // 无协议头的平台链接/短链域名也一并清掉，避免把短链路径当商品关键词
+    .replace(/(?:[\w-]+\.)*(?:taobao|tmall|tb\.cn|jd\.com|3\.cn|yangkeduo|pinduoduo|meituan|dianping|dpurl)\.[a-z]+(?:\/\S*)?/gi, ' ')
+    // 淘口令/口令整段（含前置数字码、空格、口令码）
+    .replace(/\d*[￥¥$€₤₳][^￥¥$€₤₳]{2,40}[￥¥$€₤₳]/g, ' ')
+    .replace(/(?:^|\s)(?:tk|sp_tk|short_name|external_id|sub_pid|union_lens)=[^\s]+/gi, ' ')
+    .replace(/[【】\[\]()（）「」『』“”"']/g, ' ')
+    // 淘宝/京东分享文案里的推广码，如 CZ0001、MF278、HU9238
+    .replace(/\b[A-Z]{2,4}\d{2,5}\b/g, ' ')
+    .replace(/(?:淘宝|天猫|京东|拼多多|美团|抖音|飞猪|唯品会|聚推客|复制|打开|点击|查看|浏览|心仪宝贝|宝贝|此条信息|直接|口令|链接|分享|领券|优惠券)/g, ' ')
+    .replace(/[，。!?！？、~～]+/g, ' ')
+    .replace(/(?<!\d)\.|\.(?!\d)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
 }
 
 function cleanPasteKeyword(text) {
-  return String(text || '')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/￥[^￥]{4,}￥/g, ' ')
-    .replace(/[€₤₳][^€₤₳]{4,}[€₤₳]/g, ' ')
-    .replace(/[【】\[\]()（）]/g, ' ')
-    .replace(/(?:淘宝|天猫|京东|拼多多|美团|抖音|飞猪|唯品会|聚推客|复制|打开|口令|链接|点击|分享|领券|优惠券)/g, ' ')
-    .replace(/[，。,.!?！？、~～]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 50);
+  const raw = String(text || '');
+  // 分享文案里的商品标题通常放在「」/『』/引号里，优先提取括号内标题，避免被前后的口令、推广码污染
+  const quoted = raw.match(/[「『“"]([^」』”"]{4,120})[」』”"]/);
+  if (quoted && quoted[1]) {
+    const inner = cleanPasteKeywordBasic(quoted[1]);
+    if (inner && inner.length >= 2 && !isGenericPasteTitle(inner)) return inner;
+  }
+  return cleanPasteKeywordBasic(raw);
+}
+
+/** 商品标题与粘贴解析关键词的字面相关性（按 2 字切片重合率），用于过滤“蝴蝶结→垃圾袋”这类无关推荐 */
+function pasteTitleRelevance(title, keyword) {
+  const norm = (v) => String(v || '').toLowerCase().replace(/[\s【】\[\]()（）「」『』，。,.!?！？、~～:：\-_/\\|“”"']+/g, '');
+  const t = norm(title);
+  const k = norm(keyword);
+  if (!t || !k) return 0;
+  if (t.includes(k) || k.includes(t)) return 1;
+  const grams = new Set();
+  for (let i = 0; i < k.length - 1; i++) grams.add(k.slice(i, i + 2));
+  if (!grams.size) return 0;
+  let hit = 0;
+  for (const g of grams) if (t.includes(g)) hit += 1;
+  return hit / grams.size;
 }
 
 /* 短链接展开：仅处理平台官方短链域名，2.5 秒超时，结果做内存缓存，避免给服务器增加额外负担 */
@@ -3470,15 +3717,16 @@ async function readResponsePrefix(res, maxBytes) {
 
 async function expandPasteShortLink(ctx, text) {
   const m = String(text || '').match(PASTE_SHORT_LINK_RE);
-  if (!m) return '';
+  if (!m) return { url: '', token: '' };
   const url = m[0].replace(/[，。,.!?！？、)）】\]]+$/, '');
   const cached = pasteShortLinkCache.get(url);
-  if (cached && cached.exp > Date.now()) return cached.url;
+  if (cached && cached.exp > Date.now()) return cached;
   let expanded = '';
+  let token = '';
   try {
     const fetchImpl = (ctx && ctx.fetchImpl) || fetch;
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 2500);
+    const timer = setTimeout(() => ac.abort(), 3500);
     try {
       const res = await fetchImpl(url, {
         method: 'GET', redirect: 'follow', signal: ac.signal,
@@ -3486,16 +3734,26 @@ async function expandPasteShortLink(ctx, text) {
       });
       const finalUrl = String((res && res.url) || '');
       if (finalUrl && !PASTE_SHORT_LINK_RE.test(finalUrl)) expanded = finalUrl;
+      const prefix = await readResponsePrefix(res, 32000);
       if (!expanded) {
-        const prefix = await readResponsePrefix(res, 24000);
         const target = prefix.match(/https?:\/\/(?:item\.(?:m\.)?jd\.com|item\.taobao\.com|detail\.tmall\.com|www\.meituan\.com|i\.meituan\.com)[^\s"'<>\\]+/i);
         if (target) expanded = target[0].replace(/&amp;/g, '&');
       }
+      // 淘宝 m.tb.cn 短链页面不会 302，而是内嵌 var url='...sp_tk=base64(淘口令)...'；解出口令用于反查本平台生成的口令记录
+      const sp = prefix.match(/[?&](?:amp;)?sp_tk=([A-Za-z0-9%+/=_-]+)/i);
+      if (sp && sp[1]) {
+        try {
+          const b64 = decodeURIComponent(sp[1]);
+          const decoded = Buffer.from(b64, 'base64').toString('utf8').trim();
+          if (/^[A-Za-z0-9_-]{6,}$/.test(decoded)) token = decoded;
+        } catch (e) { /* 忽略解码失败 */ }
+      }
     } finally { clearTimeout(timer); }
   } catch (e) { expanded = ''; }
-  pasteShortLinkCache.set(url, { url: expanded, exp: Date.now() + 10 * 60 * 1000 });
+  const result = { url: expanded, token };
+  pasteShortLinkCache.set(url, { ...result, exp: Date.now() + 10 * 60 * 1000 });
   if (pasteShortLinkCache.size > 300) pasteShortLinkCache.delete(pasteShortLinkCache.keys().next().value);
-  return expanded;
+  return result;
 }
 
 /** 关键词搜索无结果时，用前几个分词/前 4 个字做兜底匹配（粘贴分享文案常带无关词和空格） */
@@ -3623,7 +3881,7 @@ async function lookupPaste(ctx, user, input) {
   const rule = detectPastePlatform(text);
   const platformKey = rule ? rule.key : null;
   const sourcePlatform = rule ? rule.label : null;
-  let { itemId, token } = rule ? extractPasteItem(text, platformKey) : { itemId: null, token: null };
+  let { itemId, token, altItemId } = rule ? extractPasteItem(text, platformKey) : { itemId: null, token: null, altItemId: null };
   let keyword = cleanPasteKeyword(text);
   // 链接预览：纯链接/短链时抓落地页标题（京东商品页可取到完整商品名并带出最终 SKU），用于识别未收录链接
   let previewMeta = null;
@@ -3634,23 +3892,29 @@ async function lookupPaste(ctx, user, input) {
         const resolved = extractPasteItem(previewMeta.finalUrl, platformKey);
         if (resolved.itemId && !itemId) itemId = resolved.itemId;
         if (resolved.token && !token) token = resolved.token;
+        if (resolved.altItemId && !altItemId) altItemId = resolved.altItemId;
       }
-      if (!keyword && previewMeta && previewMeta.title) keyword = cleanPasteKeyword(previewMeta.title) || previewMeta.title.slice(0, 50);
+      if (!keyword && previewMeta && previewMeta.title && !isGenericPasteTitle(previewMeta.title)) {
+        keyword = cleanPasteKeyword(previewMeta.title) || previewMeta.title.slice(0, 50);
+      }
     } catch (e) { /* 预览失败按原文继续 */ }
   }
   // 平台官方短链（如 u.jd.com / m.tb.cn）在开启实时解析时展开一次，解析出商品 ID 后可直接命中已收录商品
   if (rule && !itemId && ctx.config.liveChannelCalls && policy.dynamicResolveEnabled !== false) {
     try {
-      const expanded = await expandPasteShortLink(ctx, text);
+      const expandedInfo = await expandPasteShortLink(ctx, text);
+      const expanded = (expandedInfo && expandedInfo.url) || '';
+      if (expandedInfo && expandedInfo.token && !token) token = expandedInfo.token;
       if (expanded) {
         const resolved = extractPasteItem(expanded, platformKey);
         if (resolved.itemId) itemId = resolved.itemId;
         if (resolved.token && !token) token = resolved.token;
+        if (resolved.altItemId) altItemId = resolved.altItemId;
       }
     } catch (e) { /* 短链展开失败时按原文继续 */ }
   }
   // 同城查返利：客户端带当前城市（如“桂林市”），美团等本地生活商品按同城覆盖索引快速检索
-  const lookupCity = String(input.city || '').trim().slice(0, 30);
+  const lookupCity = String(input.city || (user && user.city) || '').trim().slice(0, 30);
   const maxResults = Math.max(1, Math.min(50, Number(policy.lookupMaxResults) || 20));
   const base = {
     sourcePlatform, platformKey, itemId, token, keyword,
@@ -3675,6 +3939,81 @@ async function lookupPaste(ctx, user, input) {
       const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
       return docs.map(p => userProductView(p, { user: enrichedUser, config, channels, policy, nowMs: Date.now() }))
         .filter(v => v && !v.pending && v.price != null);
+    } catch (e) { return []; }
+  };
+  const viewsFromRaw = async (rawList) => {
+    if (!rawList || !rawList.length) return [];
+    const config = await getCommissionConfig(ctx.store);
+    const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
+    return rawList.map(p => userProductView(p, { user: enrichedUser, config, channels, policy, nowMs: Date.now() }))
+      .filter(v => v && !v.pending && v.price != null);
+  };
+  // 按完整标题精确查本地库：优先走全文索引布尔检索（淘宝 43 万行也能约 1 秒命中），再回退 LIKE 小体量扫描
+  const localExactByTitle = async (platformName, channelKeys, kw) => {
+    const norm = (v) => String(v || '').toLowerCase().replace(/[\s【】\[\]()（）「」『』，。,.!?！？、~～:：\-_/\\|“”"']+/g, '');
+    const target = norm(kw);
+    if (target.length < 4) return [];
+    for (const ck of channelKeys) {
+      try {
+        const r = await ctx.store.query('products', {
+          where: { status: 'active', scene: 'ec', channelKey: ck, platform: platformName },
+          search: { keyword: kw, fields: ['title'], boolean: true },
+          noOrder: true, limit: 40, offset: 0, skipCount: true, maxExecutionMs: 2200
+        });
+        const raw = r.items || [];
+        const hits = raw.filter(p => p && norm(p.title) === target);
+        if (hits.length) return hits;
+        const loose = raw.filter(p => p && norm(p.title) && (norm(p.title).includes(target) || (target.length >= 8 && target.includes(norm(p.title)))));
+        if (loose.length) return loose.slice(0, 5);
+      } catch (e) { /* 全文索引失败回退 LIKE */ }
+    }
+    for (const ck of channelKeys) {
+      try {
+        const r = await ctx.store.query('products', {
+          where: { status: 'active', scene: 'ec', channelKey: ck, platform: platformName },
+          search: { keyword: kw, fields: ['title'] }, likeSearch: true,
+          limit: 2000, offset: 0, skipCount: true, maxExecutionMs: 1200
+        });
+        const hits = (r.items || []).filter(p => p && norm(p.title) === target);
+        if (hits.length) return hits;
+      } catch (e) { /* 单个渠道失败继续 */ }
+    }
+    return [];
+  };
+  // 淘宝直连商品按标题实时检索并落库（淘宝联盟新版物料接口有权限）；普通关键词搜索仍保持合规关闭，仅粘贴识别触发
+  const taobaoLiveViewsFor = async (kw, pageSize) => {
+    const q = String(kw || '').trim();
+    if (q.length < 2) return [];
+    const tbCh = channels.taobao;
+    if (!tbCh || tbCh.status !== 'connected' || tbCh.guideOnly) return [];
+    // 淘宝物料搜索对超长完整标题容易返回“无结果”，失败时逐步缩短核心词再试
+    const queries = [q.slice(0, 40)];
+    for (const n of [20, 16, 12]) {
+      const s = q.slice(0, n).trim();
+      if (s.length >= 4 && !queries.includes(s)) queries.push(s);
+    }
+    try {
+      let writes = [];
+      for (const query of queries.slice(0, 3)) {
+        try {
+          const syncRes = await channelSync.syncChannelProducts(ctx, { ...tbCh, key: 'taobao' }, {
+            pageSize: Math.min(20, Math.max(5, Number(pageSize) || 20)),
+            maxPages: 1, searchText: query, deferWrites: true, timeoutMs: 2800
+          });
+          writes = syncRes.pendingWrites || [];
+          if (writes.length) break;
+        } catch (e) { /* 当前关键词无结果，继续缩短再试 */ }
+      }
+      if (!writes.length) return [];
+      await channelSync.applyProductWrites(ctx, writes);
+      const docs = [];
+      for (const w of writes) {
+        try {
+          const p = await ctx.store.get('products', w.id);
+          if (p) docs.push(p);
+        } catch (e) { /* 忽略单个商品读取失败 */ }
+      }
+      return await viewsFromRaw(docs);
     } catch (e) { return []; }
   };
   if (platformKey) {
@@ -3734,7 +4073,7 @@ async function lookupPaste(ctx, user, input) {
         matches = exactMatches.slice();
       }
     } catch (e) { /* 反查失败继续走商品 ID / 关键词匹配 */ }
-    if (itemId && !exactMatches.length) {
+    if ((itemId || altItemId) && !exactMatches.length) {
       const byItemRaw = [];
       const seenRaw = new Set();
       const pushRaw = (list) => { for (const p of (list || [])) { if (p && !seenRaw.has(p.id) && !isHiddenProduct(p) && isPublicProductAllowed(p)) { seenRaw.add(p.id); byItemRaw.push(p); } } };
@@ -3756,11 +4095,29 @@ async function lookupPaste(ctx, user, input) {
       } else if (platformKey === 'pdd') {
         // 拼多多商品由香折联盟 / 聚推客供货：按 goods_id / goods_sign 命中已收录商品
         const allowedChannels = ['pdd', 'haojingke', 'jutuike'];
-        for (const field of ['platformItemId', 'itemId', 'skuId']) {
+        const pddIds = Array.from(new Set([itemId, altItemId].filter(Boolean)));
+        for (const pid of pddIds) {
+          for (const field of ['platformItemId', 'itemId', 'skuId']) {
+            try {
+              // 只按字段+status 查，确保命中单列索引；平台/渠道在内存过滤，避免大表扫描
+              const r = await ctx.store.query('products', { where: { [field]: pid, status: 'active' }, limit: 20, offset: 0 });
+              pushRaw((r.items || []).filter(p => p && allowedChannels.includes(p.channelKey) && /^拼多多/.test(String(p.platform || ''))));
+            } catch (e) { /* 忽略字段不存在 */ }
+          }
+        }
+        // 只有 goods_id 的纯链接：香折联盟收录了数字 goods_id，可用它的标题回查聚推客同款商品
+        if (!keyword && itemId) {
           try {
-            const r = await ctx.store.query('products', { where: { [field]: itemId, platform: '拼多多', status: 'active' }, limit: maxResults, offset: 0 });
-            pushRaw((r.items || []).filter(p => p && allowedChannels.includes(p.channelKey)));
-          } catch (e) { /* 忽略字段不存在 */ }
+            const bridge = await ctx.store.query('products', { where: { platformItemId: itemId, status: 'active' }, limit: 20, offset: 0 });
+            const bp = (bridge.items || []).find(p => p && p.channelKey === 'haojingke');
+            if (bp && bp.title) {
+              const bridgeKw = cleanPasteKeyword(bp.title);
+              if (bridgeKw) {
+                keyword = bridgeKw;
+                extraNotes.push(`已识别到商品：${String(bp.title).slice(0, 36)}`);
+              }
+            }
+          } catch (e) { /* 忽略桥接失败 */ }
         }
       } else {
         const r1 = await ctx.store.query('products', { where: { platformItemId: itemId, channelKey: platformKey, status: 'active' }, limit: maxResults, offset: 0 });
@@ -3790,15 +4147,31 @@ async function lookupPaste(ctx, user, input) {
         }
       } catch (e) { /* 实时查询失败时沿用本地与关键词匹配结果 */ }
     }
+    // 京东/拼多多/淘宝：完整标题先在本地库精确查（全文索引），避免候选池排序截断导致“只出相似、不出精确”
+    if (!exactMatches.length && keyword && (platformKey === 'jd' || platformKey === 'pdd' || platformKey === 'taobao')) {
+      try {
+        const rawExact = await localExactByTitle(
+          platformKey === 'jd' ? '京东' : (platformKey === 'pdd' ? '拼多多' : '淘宝'),
+          platformKey === 'jd' ? ['jd', 'jutuike'] : (platformKey === 'pdd' ? ['jutuike', 'pdd'] : ['taobao']),
+          keyword
+        );
+        if (rawExact.length) {
+          const views = await viewsFromRaw(rawExact);
+          if (views.length) {
+            exactMatches = views.slice(0, maxResults);
+            matches = exactMatches.slice();
+          }
+        }
+      } catch (e) { /* 精确查找失败继续走关键词/实时检索 */ }
+    }
     // 未精确命中该商品时，才按分享文案里的商品标题找相似商品，避免把无关商品混进精确结果
     if (!matches.length && !exactMatches.length && keyword) {
       let res = { items: [] };
       const LOOKUP_MAX_MS = 1400;
       if (platformKey === 'taobao') {
-        // 淘宝商品由聚合通道导入，按标题关键词在淘宝商品中匹配；关键词搜索仅用于用户主动粘贴的文案/链接识别
-        res = keyword
-          ? await listProductsPublic(ctx, user, { keyword, platform: '淘宝', channelKey: 'jutuike', pageSize: maxResults, maxExecutionMs: LOOKUP_MAX_MS }).catch(() => ({ items: [] }))
-          : { items: [] };
+        // 淘宝粘贴识别：用淘宝联盟新版物料接口按标题实时检索并落库（普通关键词搜索仍保持合规关闭）
+        const tbViews = keyword ? await taobaoLiveViewsFor(keyword, maxResults) : [];
+        res = { items: tbViews };
       } else if (platformKey === 'jd' || platformKey === 'meituan' || platformKey === 'pdd') {
         // 按平台族检索（同时覆盖直连商品与聚合渠道导入商品）
         const platformName = platformKey === 'jd' ? '京东' : (platformKey === 'meituan' ? '美团' : '拼多多');
@@ -3833,7 +4206,7 @@ async function lookupPaste(ctx, user, input) {
             let res = { items: [] };
             const UNION_MAX_MS = 1200;
             if (platformKey === 'taobao') {
-              res = await listProductsPublic(ctx, user, { keyword: ukw, platform: '淘宝', channelKey: 'jutuike', pageSize: maxResults, maxExecutionMs: UNION_MAX_MS }).catch(() => ({ items: [] }));
+              res = { items: await taobaoLiveViewsFor(ukw, maxResults) };
             } else if (platformKey === 'jd' || platformKey === 'meituan' || platformKey === 'pdd') {
               const platformName = platformKey === 'jd' ? '京东' : (platformKey === 'meituan' ? '美团' : '拼多多');
               if (platformKey === 'meituan' && lookupCity) {
@@ -3850,8 +4223,9 @@ async function lookupPaste(ctx, user, input) {
         }
       } catch (e) { /* 识别失败继续走本地匹配 */ }
     }
+    const previewTitle = (previewMeta && previewMeta.title && !isGenericPasteTitle(previewMeta.title)) ? previewMeta.title : '';
     const matchKeyword = keyword || cleanPasteKeyword(unionTitle) || unionTitle.slice(0, 50)
-      || cleanPasteKeyword((previewMeta && previewMeta.title) || '') || ((previewMeta && previewMeta.title) || '').slice(0, 50);
+      || cleanPasteKeyword(previewTitle) || previewTitle.slice(0, 50);
     // 实时电商检索补齐全品类（京东/拼多多/淘宝）：本地库未精确命中时，按标题实时查询并落库，命中后同样可精确判返利
     if (matchKeyword && !exactMatches.length) {
       const liveSource = platformKey === 'jd' ? 'jd' : (platformKey === 'pdd' ? 'pdd' : (platformKey === 'taobao' ? 'taobao' : ''));
@@ -3891,43 +4265,54 @@ async function lookupPaste(ctx, user, input) {
     // 淘宝粘贴文案实时找出未收录商品并落库，用户可直接查看详情并转跳下单（仅粘贴识别触发，不开放普通关键词搜索）
     if (platformKey === 'taobao' && matchKeyword && !exactMatches.length && matches.length < maxResults && policy.dynamicResolveEnabled !== false && ctx.config.liveChannelCalls) {
       try {
-        const jtkCh = channels.jutuike;
-        const jcfg = (jtkCh && jtkCh.config) || {};
-        const pubId = String(jcfg.pubId || jcfg.enterpriseAccount || '').replace(/[^\d]/g, '');
-        if (jtkCh && jtkCh.status === 'connected' && !jtkCh.guideOnly && pubId) {
-          const jtk = require('../integrations/jutuike');
-          const jSync = require('../integrations/jutuikeSync');
-          const found = await jtk.searchEcommerceGoods({
-            pubId, sid: String(jcfg.sid || 'suanli'), keyword: matchKeyword, source: 'taobao', pageSize: 20,
-            fetchImpl: ctx.fetchImpl, timeoutMs: Math.min(2500, Math.max(800, Number(ctx.channelTimeoutMs) || 2500))
-          });
-          const now = Date.now();
-          const docs = [];
-          for (const g of (found.items || []).slice(0, maxResults)) {
-            const d = jSync.normalizeEcommerceProduct(g, 'taobao', '搜索', now);
-            if (d) docs.push(d);
-          }
-          if (docs.length) {
-            await ctx.store.transaction(async (tx) => {
-              for (const d of docs) {
-                const ex = await tx.get('products', d.id);
-                if (ex) await tx.update('products', d.id, Object.assign({}, d, { createdAt: ex.createdAt || now, updatedAt: now }), { expectedVersion: ex._v });
-                else await tx.insert('products', d.id, d);
-              }
-            });
-            const config = await getCommissionConfig(ctx.store);
-            const enrichedUser = user ? { ...user, teamActiveSelf: !!user.teamId } : null;
-            const seen = new Set(matches.map(m => m.id));
-            for (const d of docs) {
-              if (seen.has(d.id)) continue;
-              const v = userProductView(d, { user: enrichedUser, config, channels, policy, nowMs: Date.now() });
-              if (!v.pending && v.price != null) { matches.push(v); seen.add(d.id); if (matches.length >= maxResults) break; }
-            }
-          }
+        const extraViews = await taobaoLiveViewsFor(matchKeyword, maxResults);
+        const seenM = new Set(matches.map(m => m.id));
+        for (const ev of extraViews) {
+          if (!ev || seenM.has(ev.id)) continue;
+          seenM.add(ev.id);
+          matches.push(ev);
+          if (matches.length >= maxResults) break;
         }
-      } catch (e) {
-        extraNotes.push('未实时拉取更多商品，已展示已收录结果');
-      }
+      } catch (e) { /* 实时检索失败沿用本地结果 */ }
+    }
+    // 精确命中但没有返利时，补充同平台同类相似商品，确保下方推荐与粘贴商品同类而不是随机热销
+    const exactPeek = exactMatches[0] || null;
+    const exactPeekHasRebate = !!(exactPeek && !exactPeek.rebateExcluded && ((Number(exactPeek.estimateBeans) || 0) > 0 || exactPeek.rebateAvailable === true));
+    if (exactPeek && !exactPeekHasRebate && matchKeyword && matches.length < maxResults) {
+      try {
+        let simItems = [];
+        if (platformKey === 'taobao') {
+          simItems = await taobaoLiveViewsFor(matchKeyword, maxResults).catch(() => []);
+        } else if (platformKey === 'jd' || platformKey === 'pdd') {
+          const platformName = platformKey === 'jd' ? '京东' : '拼多多';
+          const r = await searchPublicByKeyword(ctx, user, { keyword: matchKeyword, platform: platformName, pageSize: maxResults, maxExecutionMs: 1400 }).catch(() => ({ items: [] }));
+          simItems = (r.items || []).slice();
+          const live = await liveViewsFor(matchKeyword, platformKey, 1).catch(() => []);
+          simItems = simItems.concat(live || []);
+        } else if (platformKey === 'meituan' && lookupCity) {
+          const r = await cityKeywordSearch(matchKeyword, '美团', maxResults).catch(() => ({ items: [] }));
+          simItems = r.items || [];
+        } else {
+          const r = await searchPublicByKeyword(ctx, user, { keyword: matchKeyword, channelKey: platformKey, pageSize: maxResults, maxExecutionMs: 1400 }).catch(() => ({ items: [] }));
+          simItems = r.items || [];
+        }
+        const seenS = new Set(matches.map(m => m.id));
+        let added = 0;
+        for (const it of simItems) {
+          if (!it || seenS.has(it.id)) continue;
+          if (pasteTitleRelevance(it.title || it.hotelName, matchKeyword) < 0.22) continue;
+          seenS.add(it.id);
+          matches.push(it);
+          added += 1;
+          if (matches.length >= maxResults) break;
+        }
+        if (added) extraNotes.push(`已为你补充 ${added} 件同平台同类相似商品`);
+      } catch (e) { /* 相似商品补充失败不影响主结果 */ }
+    }
+    // 过滤与解析关键词明显无关的相似结果（避免“耳机”匹配出“垃圾袋/蝴蝶结包”这类无关推荐）
+    if (matchKeyword && matchKeyword.length >= 6 && matches.length) {
+      const exactIds = new Set(exactMatches.map(m => m.id));
+      matches = matches.filter(m => exactIds.has(m.id) || pasteTitleRelevance(m && (m.title || m.hotelName), matchKeyword) >= 0.22);
     }
     matches = matches.slice(0, maxResults);
     const couponAvailable = matches.some(m => m.hasCoupon);
@@ -4031,14 +4416,24 @@ async function lookupPaste(ctx, user, input) {
     'meituan', 'jd', 'haojingke', 'jutuike'
   ])).filter(ck => ck && !(lookupCity && ck === 'meituan'));
   // 关键词查返利：同时并行查京东实时商品（全品类），本地没有的商品也能查到预计返利
-  const [kwResultsRaw, kwLiveViews] = await Promise.all([
+  const titleLikeKeyword = keyword.length >= 8 && /[\u4e00-\u9fa5]{4,}/.test(keyword);
+  const [kwResultsRaw, kwLiveViews, kwTitleLive] = await Promise.all([
     Promise.all(kwTasks.concat(kwChannels.map((ck) =>
       listProductsPublic(ctx, user, { keyword, channelKey: ck, pageSize: maxResults, maxExecutionMs: 900, skipLiveSearch: true, excludeTaobao: true })
         .catch(() => ({ items: [] }))
     ))),
-    liveViewsFor(keyword, 'jd', 1).catch(() => [])
+    liveViewsFor(keyword, 'jd', 1).catch(() => []),
+    titleLikeKeyword ? Promise.all([
+      localExactByTitle('淘宝', ['taobao'], keyword).then(viewsFromRaw).catch(() => []),
+      localExactByTitle('京东', ['jd', 'jutuike'], keyword).then(viewsFromRaw).catch(() => []),
+      localExactByTitle('拼多多', ['jutuike', 'pdd'], keyword).then(viewsFromRaw).catch(() => []),
+      taobaoLiveViewsFor(keyword, maxResults).catch(() => []),
+      liveViewsFor(keyword, 'pdd', 1).catch(() => [])
+    ]).then(groups => [].concat(...(groups || []).map(g => g || []))) : Promise.resolve([])
   ]);
-  const kwResults = [{ items: kwLiveViews || [] }].concat(kwResultsRaw);
+  const kwResults = (titleLikeKeyword
+    ? [{ items: kwTitleLive || [] }, { items: kwLiveViews || [] }]
+    : [{ items: kwLiveViews || [] }, { items: kwTitleLive || [] }]).concat(kwResultsRaw);
   const mergedKw = [];
   const kwSeen = new Set();
   for (const r of kwResults) {
@@ -4054,7 +4449,12 @@ async function lookupPaste(ctx, user, input) {
   if (!mergedKw.length) {
     result = await searchPublicByKeyword(ctx, user, { keyword, pageSize: maxResults, maxExecutionMs: 900, probeLimit: 1 }).catch(() => ({ items: [] }));
   }
-  const items = result.items || [];
+  let items = result.items || [];
+  // 粘贴的是完整商品标题/长关键词时，过滤掉只沾到一两个无关字的商品，避免耳机被推荐成垃圾袋/蝴蝶结包
+  if (keyword.length >= 6 && items.length) {
+    const relevant = items.filter(it => pasteTitleRelevance(it && (it.title || it.hotelName), keyword) >= 0.22);
+    items = relevant;
+  }
   // 直接粘贴完整商品标题（没有带平台前缀/链接）：若命中标题一致的已收录商品，直接给出“有返利 / 暂无返利”结论
   const normK = (v) => String(v || '').toLowerCase().replace(/[\s【】\[\]()（）「」『』，。,.!?！？、~～:：\-_/\\|]+/g, '');
   const kwN = normK(keyword);

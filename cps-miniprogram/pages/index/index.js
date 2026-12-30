@@ -93,6 +93,7 @@ Page({
   },
   onLoad(query) {
     share.init(this, query);
+    this._pageVisible = true;
     // 本地列表稳定打散 seed：页面生命周期内固定，避免每次重绘顺序乱闪
     this._localSeed = Math.floor(Math.random() * 997) + 1;
     // 首页分组轮换：读取上次轮换进度，并自动把「人气美食」切到下一批
@@ -109,9 +110,24 @@ Page({
     };
     if (wx.onKeyboardHeightChange) wx.onKeyboardHeightChange(this._onKb);
     // 本地缓存秒开 / 首页兜底 / bootstrap / 增量同步完成时都会触发重绘，首屏不必等待全量目录下载
-    this._offUpdate = catalog.onUpdate(() => { this.syncCatalogUser(); this.applyFeed(); });
+    this._offUpdate = catalog.onUpdate(() => {
+      // 首页被新页面盖住时不再 setData，避免后台重绘占用 JS 线程导致点击跳转卡顿；回到首页时补一次
+      if (this._pageVisible === false) { this._pendingFeed = true; return; }
+      // 合并短时间内的多次目录更新，最多 30ms 后统一重绘，避免连续 setData 占满主线程导致点击功能响应变慢
+      this._scheduleFeed();
+    });
+  },
+  _scheduleFeed() {
+    if (this._feedTimer) { clearTimeout(this._feedTimer); this._feedTimer = null; }
+    this._feedTimer = setTimeout(() => {
+      this._feedTimer = null;
+      if (this._pageVisible === false) { this._pendingFeed = true; return; }
+      this.syncCatalogUser();
+      this.applyFeed();
+    }, 30);
   },
   onUnload() {
+    if (this._feedTimer) { clearTimeout(this._feedTimer); this._feedTimer = null; }
     if (this._offUpdate) { this._offUpdate(); this._offUpdate = null; }
     if (this._onKb && wx.offKeyboardHeightChange) wx.offKeyboardHeightChange(this._onKb);
     this._onKb = null;
@@ -140,7 +156,11 @@ Page({
     const changed = Object.keys(patch).some((k) => d[k] !== patch[k]);
     if (changed) this.setData(patch);
   },
+  onHide() {
+    this._pageVisible = false;
+  },
   async onShow() {
+    this._pageVisible = true;
     tabbar.setActive(this, 'home');
     if (this.data.showProfile) tabbar.setHidden(this, true);
     const app = getApp();
@@ -160,6 +180,10 @@ Page({
       this.setData({ locating: false });
     }
     this.syncLocLabel();
+    if (this._pendingFeed) {
+      this._pendingFeed = false;
+      this._scheduleFeed();
+    }
     const cached = location.cached();
     // IP 识别完成后立即加载当地商品
     this.refresh(false);
@@ -275,7 +299,7 @@ Page({
     this.setData(patch);
     // 先用已有的内存/本地缓存立即渲染首屏，再在后台静默增量同步，避免每次进入首页都长时间等待南京优惠加载
     const loadP = catalog.load(!!force);
-    this.applyFeed();
+    this._scheduleFeed();
     const st = await loadP;
     const scenes = this.buildScenes();
     const opened = !!st.opened;
@@ -298,7 +322,7 @@ Page({
       profilePhoneMask: (u && u.phone) || '',
       stateText: isEmployee ? '员工账号' : (opened ? '已开通推客' : '未开通推客')
     });
-    this.applyFeed();
+    this._scheduleFeed();
     if (loggedIn) { this.maybePromptProfile(u); this.refreshUnread(); }
   },
   /** 已登录但仍是默认“微信用户”或没有头像时，弹窗引导获取微信头像与昵称 */
@@ -461,6 +485,8 @@ Page({
    * 3) 组内排序：本地城市优先 → 当地销量高优先 → 用户点击习惯；高佣高价后置。
    */
   applyFeed() {
+    // 页面不可见时不渲染（首页被盖住时目录同步仍会触发，这里直接跳过，等 onShow 再补）
+    if (this._pageVisible === false) { this._pendingFeed = true; return; }
     const st = catalog.getState();
     const curLoc = location.current();
     const scopeCity = String(st.cacheScope || '').split('|')[0];

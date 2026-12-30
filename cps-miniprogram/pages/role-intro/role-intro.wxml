@@ -11,9 +11,9 @@
 
     <block wx:else>
       <view class="role-hero">
-        <text class="rh-label">区域代理招商</text>
-        <b class="rh-name">城市独家 · 享区域代理津贴</b>
-        <text class="rh-sub">授权城市内本地生活有效订单，以用户返利为基准计算区域代理津贴 · 一城一代理</text>
+        <text class="rh-label">{{heroLabel}}</text>
+        <b class="rh-name">{{heroTitle}}</b>
+        <text class="rh-sub">{{heroSub}}</text>
       </view>
 
       <block wx:if="{{isEmployee}}">
@@ -49,20 +49,18 @@
       <view class="sec-head"><b>区域代理（城市独家）</b></view>
       <view class="card" style="padding:18rpx 22rpx;margin-bottom:12rpx">
         <b style="font-size:26rpx">区域代理优势</b>
-        <view class="tip orange" style="margin-top:10rpx">
+        <view class="tip orange" style="margin-top:10rpx" wx:if="{{regionLeadText}}">
           <icon name="info" color="brand" size="{{26}}" />
-          <text>授权城市内本地生活（到店团购、外卖、闪购等）产生有效订单，区域代理可按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 获得区域代理津贴（约为用户返利的 10%～18%，代理本人购买或分享不发放）。</text>
+          <text>{{regionLeadText}}</text>
         </view>
         <view class="kv" wx:for="{{benefits.region_agent}}" wx:key="*this">
           <text class="kv-k" style="flex:1">· {{item}}</text>
         </view>
       </view>
       <view class="card">
-        <b style="font-size:26rpx">区域代理津贴怎么算？</b>
+        <b style="font-size:26rpx">{{calcTitle}}</b>
         <view class="rule-list" style="margin-top:10rpx">
-          <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx">以用户拿到的返利为 1，区域代理津贴 =（用户返利 + 推客返佣 + 团长管理津贴）× 10%。</text></view>
-          <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx">约为用户返利的 10%～18%，仅授权城市内本地生活有效订单可享。</text></view>
-          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx">代理本人购买或分享不发放；代理兼团长时同一订单只发区域代理津贴、不重复发团长津贴。</text></view>
+          <view class="rule-item" wx:for="{{calcItems}}" wx:key="index"><text class="rule-no">{{index + 1}}</text><text class="rule-tx">{{item}}</text></view>
         </view>
       </view>
       <view class="ra-levels">

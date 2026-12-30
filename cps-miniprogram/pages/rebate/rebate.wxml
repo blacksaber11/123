@@ -103,5 +103,5 @@
     </view>
   </block>
 
-  <ec-reco id="ecReco" page-key="rebate"></ec-reco>
+  <!-- 查返利页不再挂通用“猜你喜欢”，相似商品统一由接口按粘贴链接解析出的商品标题/同类返回，避免出现无关商品 -->
 </view>

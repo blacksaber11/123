@@ -47,15 +47,33 @@ function storeTextOf(item) {
   if (!item) return '';
   return compactKw([
     item.storeName, item.shopName, item.hotelName, item.brand,
-    coreStoreName(item.storeName), coreStoreName(item.shopName), coreStoreName(item.hotelName)
+    coreStoreName(item.storeName), coreStoreName(item.shopName), coreStoreName(item.hotelName),
+    item.storeAddr, item.address, item.district, item.mallName, item.branchName, item.title
   ].filter(Boolean).join('|'));
 }
 
-/** 当前结果的店名/品牌是否直接包含搜索词（非标题沾边） */
+function isSubsequence(needle, text) {
+  if (!needle) return true;
+  let j = 0;
+  for (let i = 0; i < text.length && j < needle.length; i += 1) {
+    if (text[i] === needle[j]) j += 1;
+  }
+  return j === needle.length;
+}
+
+/**
+ * 当前结果的店名/品牌是否命中搜索词（非标题沾边）
+ * - 直接包含：王和李、十足便利店
+ * - 组合词（品牌 + 商场/分店，如 王和李环宇城 → 王和李·海鲜火锅大排档（环宇城店））：要求字符按顺序出现在门店文本中
+ */
 function storeKeywordHit(item, keyword) {
   const kw = compactKw(keyword);
   if (!kw || !item) return false;
-  return storeTextOf(item).includes(kw);
+  const st = storeTextOf(item);
+  if (!st) return false;
+  if (st.includes(kw)) return true;
+  if (kw.length >= 4 && isSubsequence(kw, st)) return true;
+  return false;
 }
 
 /** 是否需要启用“门店名优先”过滤：3 字以上且不是宽泛品类词 */

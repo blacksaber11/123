@@ -9,7 +9,7 @@ function friendlyErr(e, fallback) {
   const m = String((e && e.message) || '');
   if (m && /[\u4e00-\u9fa5]/.test(m) && m.length <= 60) return m;
   const map = { // 常见错误码兜底文案
-    BAD_REQUEST: '邀请码格式不正确或不可用，请核对后重试', CONFLICT: '15天内已绑定其他邀请人，期间下单前不可改绑',
+    BAD_REQUEST: '邀请码格式不正确或不可用，请核对后重试', CONFLICT: '当前已绑定其他邀请人，或团队关系处于锁定期',
     FORBIDDEN: '当前账号暂不可绑定邀请关系', NOT_FOUND: '邀请码无效或已过期', UNAUTHORIZED: '登录已失效，请重新登录',
     NETWORK: '网络异常，请检查网络后重试'
   };
@@ -55,6 +55,7 @@ Page({
           teamName: card.teamName || '团队',
           leaderNickname: card.leaderNickname || '团长',
           memberCount: card.memberCount != null ? card.memberCount : '',
+          teamDescription: card.teamDescription || '',
           leaderInitial: String(card.leaderNickname || '团').slice(0, 1)
         }
       });
@@ -76,7 +77,7 @@ Page({
     try {
       await API.ensureLogin();
       await API.request('POST', '/api/invites/bind', { inviteCode: code });
-      this.setData({ bindOk: true, bindMsg: '绑定成功：邀请关系仅用于等级统计（不按人头计酬），绑定后不可更换。' });
+      this.setData({ bindOk: true, bindMsg: '绑定成功：15 天内下单计入归因与等级统计（不按人头计酬）；期间不可改绑，超过 15 天未下单自动解绑后可重新绑定。' });
       wx.showToast({ title: '绑定成功', icon: 'success' });
     } catch (e) {
       // 无效码 / 自己邀请自己 / 已绑定 / 锁定期等由服务端中文提示，英文错误码兜底

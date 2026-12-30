@@ -7,16 +7,16 @@
  * 产出当前最优渠道排名与推荐渠道，供运营切换主渠道、排查渠道质量。
  *
  * 说明：
- * - 本模块按周期比较渠道池并产出「当前最优渠道（winner）」；
+ * - 本模块按周期比较渠道池并产出「当前最优渠道（winner）」，比较时过滤无价格的活动占位商品；
  * - 用户端目录/搜索/首页读取时，会通过 getWinnerMap() 读取最近一轮 winner：
- *   同款同价优先 winner 渠道，且同一「场景+平台」分组内 winner 渠道商品优先进入配额与首屏，其余渠道作为补充供给；
- * - 商品详情/转链读取时仍使用 channelPriority 逐商品选源（用户到手价最低优先，同价再按渠道池 winner/直连/净佣金）；
+ *   同款存在 winner 渠道时强制切换到 winner 渠道，且同一「场景+平台」分组内 winner 渠道商品优先进入配额与首屏，其余渠道作为补充供给；
+ * - 商品详情/转链读取时同样优先切换到渠道池 winner 渠道同款（无 winner/winner 无同款时再按用户到手价→直连→净佣金兜底）；
  * - 未接入/未连接的渠道自动跳过；后续接入拼多多、抖音、唯品会、飞猪等渠道后无需改代码，
  *   只需渠道状态变为 connected，下一次到期比较会自动纳入。
  */
 
 const { badRequest } = require('../util');
-const { findChannelDef } = require('../domain/channels');
+const { findChannelDef, isHiddenProduct, isPublicChannelBlocked } = require('../domain/channels');
 const { audit } = require('./config');
 const channelPriority = require('./channelPriority');
 const channelRotation = require('./channelRotation');
@@ -29,6 +29,17 @@ const REPORT_ID = 'channel_pool_report';
 const DEFAULT_WEIGHTS = { price: 0.40, commission: 0.30, coverage: 0.15, winRate: 0.10, stability: 0.05 };
 // 主渠道防抖：候选渠道需「到手价便宜 ≥1%」或「净佣金高 ≥5%」才切换；同一池切换后 3 小时内不重复切换
 const DEFAULT_THRESHOLDS = { switchPricePct: 1, switchCommissionPct: 5, cooldownMinutes: 180 };
+
+// 渠道评优硬前置条件：完整链路 = 商品回传 + 转链/归因 + 订单回传；任一前置不满足直接不参与 winner 评选
+const ORDER_REQUIRED_FIELDS = {
+  jutuike: ['apiKey', 'sid'],
+  taobao: ['appKey', 'appSecret', 'pid', 'adzoneId', 'sessionKey'],
+  jd: ['appKey', 'appSecret', 'unionId', 'positionId'],
+  meituan: ['appKey', 'secret', 'sid'],
+  pdd: ['appKey', 'appSecret', 'pId']
+};
+const HARD_WATCH_ISSUES = new Set(['sync_failed', 'upstream_probe_failed', 'upstream_response_changed', 'sync_stale']);
+const HARD_RULE_VERSION = 1;
 
 /** 默认渠道池：按「场景 + 平台」划分，channels 为候选渠道 key（未连接自动跳过） */
 const POOL_DEFS = [
@@ -181,7 +192,7 @@ async function getWinnerMap(ctx) {
   const byPool = {};
   for (const def of POOL_DEFS) {
     const rep = report && report.pools && report.pools[def.key];
-    if (!rep || !rep.winner || rep.status === 'pending' || rep.status === 'error') continue;
+    if (!rep || !rep.winner || rep.status === 'pending' || rep.status === 'blocked' || rep.status === 'empty' || rep.status === 'error') continue;
     const scene = String(def.scene || '').trim();
     const plat = def.platform ? channelPriority.canonicalPlatform({ platform: def.platform }) : '';
     byPool[plat ? `${scene}|${plat}` : `${scene}|*`] = String(rep.winner);
@@ -246,13 +257,140 @@ function channelMeta(key, channels) {
   const def = findChannelDef(key) || null;
   const name = (rec && (rec.name || rec.shortName)) || (def && (def.shortName || def.name)) || key;
   const type = (rec && rec.type) || (def && def.type) || (key === 'jutuike' ? 'aggregator' : 'direct');
+  let reason = '';
+  if (!rec) reason = '未接入';
+  else if (rec.status !== 'connected') reason = String(rec.status || 'pending');
+  else if (rec.guideOnly) reason = '仅导购（不可转链/分佣）';
+  else if (rec.offline) reason = '已下线';
   return {
     key, name,
     connected: !!(rec && rec.status === 'connected' && !rec.guideOnly && !rec.offline),
     status: rec ? rec.status : 'pending',
+    reason,
     type: type === 'aggregator' ? 'aggregator' : 'direct',
     isDirect: type !== 'aggregator'
   };
+}
+
+async function loadWatchStates(ctx) {
+  const map = new Map();
+  try {
+    const list = await ctx.store.list('channel_watch_states');
+    for (const s of (list || [])) {
+      if (!s) continue;
+      const k = String(s.channelKey || s.id || '').trim();
+      if (k) map.set(k, s);
+    }
+  } catch (e) { /* 巡检状态缺失不阻断比较，但会缺少部分前置校验 */ }
+  return map;
+}
+
+function getChannelAdapter(key) {
+  try { return require('../integrations/channelAdapters').getAdapter(key); } catch (e) { return null; }
+}
+
+/**
+ * 渠道级硬前置校验（任一不满足 → 该渠道本轮不参与评优，不产生 winner）：
+ * 1) 已接入且可售（非仅导购/非下线/非合规屏蔽）
+ * 2) 渠道已开通该功能场景，且配置里未禁用该场景
+ * 3) 必要配置齐全（appKey/pid/sessionKey/sid/unionId 等）
+ * 4) 具备商品回传 + 转链/归因 + 订单回传能力
+ * 5) 渠道巡检健康：订单同步失败 / 上游探测失败 / 严重异常直接淘汰
+ */
+function basicChannelEligibility(ctx, meta, def, channelMap, watchStates) {
+  const reasons = [];
+  const checks = {};
+  const rec = (channelMap && channelMap[meta.key]) || null;
+  const defInfo = findChannelDef(meta.key) || null;
+  if (!meta.connected || !rec) {
+    reasons.push(meta.reason || '渠道不可用');
+    return { eligible: false, reasons, checks, config: {}, rec, adapter: null };
+  }
+  if (isPublicChannelBlocked(meta.key)) reasons.push('渠道合规屏蔽');
+
+  // 场景授权
+  const scenes = Array.isArray(defInfo && defInfo.scenes) ? defInfo.scenes : [];
+  const sceneOk = !scenes.length || scenes.includes(def.scene);
+  if (!sceneOk) reasons.push(`渠道未开通场景（${def.scene}）`);
+  let cfg = {};
+  try {
+    const cs = require('../integrations/channelSync');
+    cfg = cs.plainChannelConfig(ctx, rec);
+  } catch (e) { cfg = rec.config || {}; }
+  const esRaw = cfg.enabledScenes;
+  let enabledScenes = [];
+  if (Array.isArray(esRaw)) enabledScenes = esRaw.map(String).map(s => s.trim()).filter(Boolean);
+  else if (typeof esRaw === 'string' && esRaw.trim()) enabledScenes = esRaw.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+  const sceneEnabled = !enabledScenes.length || enabledScenes.includes(def.scene);
+  if (!sceneEnabled) reasons.push(`场景未启用（${def.scene}）`);
+
+  const adapter = meta.key === 'jutuike' ? null : getChannelAdapter(meta.key);
+  const hasProductSync = meta.key === 'jutuike' ? true : !!(adapter && typeof adapter.fetchProducts === 'function' && typeof adapter.normalizeProduct === 'function');
+  const hasLink = meta.key === 'jutuike' ? true : !!(adapter && typeof adapter.generateLink === 'function');
+  const hasOrderSync = meta.key === 'jutuike' ? true : !!(adapter && typeof adapter.fetchOrders === 'function' && typeof adapter.normalizeOrder === 'function');
+  if (!hasProductSync) reasons.push('缺少商品回传能力');
+  if (!hasLink) reasons.push('缺少转链/归因能力');
+  if (!hasOrderSync) reasons.push('缺少订单回传能力');
+
+  const required = ORDER_REQUIRED_FIELDS[meta.key] || (adapter && adapter.requiredFields) || [];
+  const missing = required.filter(f => !(cfg[f] !== undefined && cfg[f] !== null && String(cfg[f]).trim() !== ''));
+  if (missing.length) reasons.push(`缺少必要配置：${missing.join('、')}`);
+
+  if (rec.lastTestOk === false) reasons.push('渠道连接测试未通过');
+
+  const ws = watchStates && watchStates.get(meta.key);
+  let watchOk = true;
+  if (ws) {
+    const open = ws.openIssues && typeof ws.openIssues === 'object' ? ws.openIssues : {};
+    const hardIssues = Object.keys(open).filter(t => {
+      const v = open[t];
+      const sev = v && typeof v === 'object' ? String(v.severity || '').toLowerCase() : '';
+      return HARD_WATCH_ISSUES.has(t) || sev === 'high' || sev === 'critical';
+    });
+    if (hardIssues.length) { watchOk = false; reasons.push(`渠道巡检异常：${hardIssues.join('、')}`); }
+    if (ws.lastSyncRunStatus === 'error') {
+      watchOk = false;
+      reasons.push(`订单回传同步失败：${String(ws.lastSyncRunNote || '同步失败').slice(0, 70)}`);
+    }
+    if (ws.lastProbeOk === false) {
+      watchOk = false;
+      reasons.push(`订单接口探测失败：${String(ws.lastProbeError || '').slice(0, 70)}`);
+    }
+    if (ws.health === 'critical' && !hardIssues.length && ws.lastSyncRunStatus !== 'error' && ws.lastProbeOk !== false) {
+      watchOk = false;
+      reasons.push('渠道巡检状态 critical');
+    }
+  }
+  checks.scene = sceneOk && sceneEnabled;
+  checks.config = missing.length === 0;
+  checks.productSync = hasProductSync;
+  checks.link = hasLink;
+  checks.orderCallback = hasOrderSync;
+  checks.watchHealth = watchOk;
+  checks.watchState = ws ? (ws.health || 'unknown') : 'unknown';
+  return { eligible: reasons.length === 0, reasons, checks, config: cfg, rec, adapter };
+}
+
+async function probeLinkReadiness(ctx, meta, elig, sampleProduct, sampleCache) {
+  const ck = `linkprobe|${meta.key}`;
+  if (sampleCache.has(ck)) return sampleCache.get(ck);
+  const p = (async () => {
+    if (meta.key === 'jutuike') return { ok: true, skipped: true, note: '聚合转链' };
+    if (!elig || !elig.adapter || typeof elig.adapter.generateLink !== 'function') return { ok: false, error: '无转链能力' };
+    if (ctx.config && ctx.config.liveChannelCalls === false) return { ok: true, skipped: true, note: '实时调用关闭' };
+    if (!sampleProduct) return { ok: true, skipped: true, note: '无可测商品' };
+    try {
+      await elig.adapter.generateLink({
+        config: elig.config || {}, product: sampleProduct, clickToken: 'pool_eligibility_probe',
+        timeoutMs: 4500, fetchImpl: ctx.fetchImpl
+      });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e || '转链失败').slice(0, 110) };
+    }
+  })();
+  sampleCache.set(ck, p);
+  return p;
 }
 
 function sampleProducts(ctx, cache, scene, channelKey, limit, platform) {
@@ -266,8 +404,25 @@ function sampleProducts(ctx, cache, scene, channelKey, limit, platform) {
       if (platform) where.platform = platform;
       const res = await ctx.store.query('products', {
         where,
+        range: { priceCents: { gt: 0 } },
         limit, offset: 0, skipCount: true, noOrder: true,
         forceIndex: 'idx_products_status_scene_channel_sort'
+      });
+      return (res && res.items) || [];
+    } catch (e) { return []; }
+  })();
+  cache.set(ck, p);
+  return p;
+}
+
+function sampleActivities(ctx, cache, scene, channelKey, limit) {
+  const ck = `act|${scene}|${channelKey}|${limit}`;
+  if (cache.has(ck)) return cache.get(ck);
+  const p = (async () => {
+    try {
+      const res = await ctx.store.query('activities', {
+        where: { status: 'online', channelKey, scene },
+        orderBy: 'updatedAt', orderDir: 'desc', limit, offset: 0, skipCount: true
       });
       return (res && res.items) || [];
     } catch (e) { return []; }
@@ -292,23 +447,49 @@ async function comparePool(ctx, def, config, channelMap, sampleCache, opts = {})
   const candidateKeys = (poolCfg.channels && poolCfg.channels.length ? poolCfg.channels : def.channels);
   const metas = candidateKeys.map(k => channelMeta(k, channelMap));
   const connected = metas.filter(m => m.connected);
-  const pendingChannels = metas.filter(m => !m.connected).map(m => ({ key: m.key, name: m.name, status: m.status }));
+  const pendingChannels = metas.filter(m => !m.connected).map(m => ({ key: m.key, name: m.name, status: m.status, reason: m.reason }));
+  const watchStates = opts.watchStates instanceof Map ? opts.watchStates : await loadWatchStates(ctx);
+  const eligibleMap = new Map();
+  const blockedMap = new Map();
+  for (const meta of connected) {
+    const info = basicChannelEligibility(ctx, meta, def, channelMap, watchStates);
+    eligibleMap.set(meta.key, info);
+    if (!info.eligible) blockedMap.set(meta.key, info);
+  }
+  const basicEligible = connected.filter(m => eligibleMap.get(m.key).eligible);
   const base = {
     key: def.key, name: def.name, scene: def.scene, platform: def.platform || '',
-    comparedAt: now, sampleLimit: limit, pendingChannels
+    comparedAt: now, sampleLimit: limit, pendingChannels,
+    hardRuleVersion: HARD_RULE_VERSION
   };
   if (!connected.length) {
-    return { ...base, status: 'pending', winner: null, winnerName: '', winnerScore: 0, channels: [], durationMs: Date.now() - t0 };
+    return { ...base, status: 'pending', winner: null, winnerName: '', winnerScore: 0, channels: [], blockedChannels: [], durationMs: Date.now() - t0 };
   }
   const targetPlatform = def.platform ? channelPriority.canonicalPlatform({ platform: def.platform }) : '';
   // 查询时直接按平台过滤（抖音团购在库里存的是「抖音团购」，其余平台与展示名一致），
   // 否则聚推客电商池按任意抽样会被京东商品占满，导致拼多多/抖音池误判为无数据
   const rawPlatform = def.key === 'groupbuy_douyin' ? '抖音团购' : (def.platform || '');
   const channelData = [];
-  for (const meta of connected) {
+  for (const meta of basicEligible) {
+    const elig = eligibleMap.get(meta.key);
     const raw = await sampleProducts(ctx, sampleCache, def.scene, meta.key, limit, rawPlatform);
-    let valid = (raw || []).filter(p => p && p.status === 'active' && !p.synthetic);
+    // 硬筛商品：在架、非活动占位、非隐藏、有价格、有净佣金（可返利），否则不算有效供给
+    let valid = (raw || []).filter(p => p && p.status === 'active' && !p.synthetic && !isHiddenProduct(p)
+      && Number(p.priceCents) > 0 && channelPriority.effectiveNetC(p) > 0);
     if (targetPlatform) valid = valid.filter(p => channelPriority.canonicalPlatform(p) === targetPlatform);
+    // 转链链路实测：用抽样商品真实调一次转链，权限不足/配置错误的渠道直接前置淘汰
+    if (valid.length) {
+      const probe = await probeLinkReadiness(ctx, meta, elig, valid[0], sampleCache);
+      if (!probe.ok) {
+        elig.eligible = false;
+        elig.checks.link = false;
+        elig.checks.linkProbe = false;
+        elig.reasons.push(`转链不可用：${probe.error}`);
+        blockedMap.set(meta.key, { ...elig, validCount: valid.length });
+        continue;
+      }
+      elig.checks.linkProbe = probe.skipped ? 'skipped' : 'ok';
+    }
     const prices = [];
     const netRates = [];
     let updatedMax = 0;
@@ -376,6 +557,20 @@ async function comparePool(ctx, def, config, channelMap, sampleCache, opts = {})
       cd.overlapCommissionScore = commSum / overlap;
     }
   }
+  // 无平台限定的功能池（电影/打车/寄件/会员/旅行）商品表可能没有 SKU，但聚推客活动是真实供给：
+  // 当所有渠道都没有有效商品时，回退按在线活动供给量比较，避免这些功能池长期显示 empty。
+  let supplyType = 'product';
+  if (!targetPlatform && channelData.every(c => c.validCount === 0)) {
+    for (const cd of channelData) {
+      const acts = await sampleActivities(ctx, sampleCache, def.scene, cd.meta.key, limit);
+      cd.valid = acts;
+      cd.validCount = acts.length;
+      cd.avgPriceCents = 0;
+      cd.avgNetRateBps = 0;
+      cd.updatedMax = acts.reduce((mx, a) => Math.max(mx, Number(a && a.updatedAt) || 0), 0);
+    }
+    if (channelData.some(c => c.validCount > 0)) supplyType = 'activity';
+  }
   const maxValid = Math.max(...channelData.map(c => c.validCount), 1);
   const avgPrices = channelData.map(c => c.avgPriceCents).filter(x => x > 0);
   const minAvg = avgPrices.length ? Math.min(...avgPrices) : 0;
@@ -401,12 +596,15 @@ async function comparePool(ctx, def, config, channelMap, sampleCache, opts = {})
       weightNum(weights.winRate) * winRate +
       weightNum(weights.stability) * stability
     )) / 10;
+    const elig = eligibleMap.get(cd.meta.key) || { checks: {}, reasons: [] };
     return {
       key: cd.meta.key, name: cd.meta.name, isDirect: cd.meta.isDirect, type: cd.meta.type,
+      eligible: true, excludedReasons: [], checks: elig.checks || {},
       validCount: cd.validCount, avgPriceCents: cd.avgPriceCents, avgNetRateBps: cd.avgNetRateBps,
       priceScore: round2(priceScore), commissionScore: round2(commissionScore),
       coverageScore: round2(coverageScore), winRate: round2(winRate), stability: round2(stability),
-      overlapGroups: overlap, winGroups: cd.winGroups, score
+      overlapGroups: overlap, winGroups: cd.winGroups, score,
+      supplyType
     };
   }).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
@@ -415,17 +613,33 @@ async function comparePool(ctx, def, config, channelMap, sampleCache, opts = {})
     if (b.avgNetRateBps !== a.avgNetRateBps) return b.avgNetRateBps - a.avgNetRateBps;
     return String(a.key).localeCompare(String(b.key));
   });
+  // 被硬前置淘汰的渠道仍写入报告（便于运营看到具体原因），但不参与 winner 评选
+  const blockedRows = Array.from(blockedMap.entries()).map(([key, info]) => {
+    const meta = metas.find(m => m.key === key) || { key, name: key, isDirect: true, type: 'direct' };
+    return {
+      key, name: meta.name, isDirect: meta.isDirect, type: meta.type,
+      eligible: false, excludedReasons: info.reasons || [], checks: info.checks || {},
+      validCount: Number(info.validCount) || 0, avgPriceCents: 0, avgNetRateBps: 0,
+      priceScore: 0, commissionScore: 0, coverageScore: 0, winRate: 0, stability: 0,
+      overlapGroups: 0, winGroups: 0, score: 0, supplyType: 'blocked'
+    };
+  }).sort((a, b) => String(a.key).localeCompare(String(b.key)));
+  const allRows = ranking.concat(blockedRows);
+  const eligibleCount = ranking.length;
   const hasData = ranking.some(r => r.validCount > 0);
   const winner = hasData ? ranking.find(r => r.validCount > 0) : null;
+  const status = eligibleCount === 0 ? 'blocked' : (!hasData ? 'empty' : (eligibleCount === 1 ? 'single' : 'compared'));
   return {
     ...base,
-    status: !hasData ? 'empty' : (connected.length === 1 ? 'single' : 'compared'),
+    status,
     winner: winner ? winner.key : null,
     winnerName: winner ? winner.name : '',
     winnerScore: winner ? winner.score : 0,
+    supplyType,
     crossGroups: crossGroups.length,
     scanned: ranking.reduce((s, r) => s + r.validCount, 0),
-    channels: ranking,
+    channels: allRows,
+    blockedChannels: blockedRows.map(r => ({ key: r.key, name: r.name, reasons: r.excludedReasons, checks: r.checks, validCount: r.validCount })),
     durationMs: Date.now() - t0
   };
 }
@@ -457,8 +671,8 @@ function applyWinnerHysteresis(res, prev, thresholds, poolCfg, now) {
   const ranking = Array.isArray(res.channels) ? res.channels : [];
   const newRow = ranking.find(c => c && c.key === newWinner);
   const oldRow = ranking.find(c => c && c.key === prevWinner);
-  // 旧主渠道已无有效供给（下架/断供）直接切换，不做保留
-  if (!oldRow || !(Number(oldRow.validCount) > 0) || !newRow) {
+  // 旧主渠道已无有效供给（下架/断供/硬前置淘汰）直接切换，不做保留
+  if (!oldRow || oldRow.eligible === false || !(Number(oldRow.validCount) > 0) || !newRow) {
     res.winnerSinceAt = now;
     return res;
   }
@@ -513,6 +727,12 @@ async function writeReport(ctx, report) {
       await tx.insert('system_params', REPORT_ID, { key: REPORT_ID, value, createdAt: now, updatedAt: now });
     }
   });
+  // 新报告落库后立即失效 winner 缓存，保证用户端尽快切换到最新主渠道
+  winnerMemo = { at: 0, map: null };
+}
+
+function clearWinnerCache() {
+  winnerMemo = { at: 0, map: null };
 }
 
 let activeRun = null;
@@ -554,11 +774,12 @@ async function runDueComparisonsInner(ctx, opts = {}) {
   const maxPools = Math.max(1, Math.min(opts.force ? 30 : 6, Number(opts.maxPools) || (opts.force ? 30 : 4)));
   const targets = due.slice(0, maxPools);
   const sampleCache = new Map();
+  const watchStates = await loadWatchStates(ctx);
   const pools = { ...report.pools };
   const results = [];
   for (const item of targets) {
     try {
-      const rawRes = await comparePool(ctx, item.def, config, channelMap, sampleCache, opts);
+      const rawRes = await comparePool(ctx, item.def, config, channelMap, sampleCache, { ...opts, watchStates });
       const res = applyWinnerHysteresis(rawRes, report.pools[item.def.key], config.thresholds, config.pools[item.def.key] || {}, Date.now());
       pools[res.key] = res;
       results.push(res);
@@ -590,13 +811,17 @@ async function runDueComparisonsInner(ctx, opts = {}) {
     } catch (e) { /* 轮换记录失败不阻断比较 */ }
     await writeReport(ctx, { generatedAt: now, pools, history });
   }
-  const pending = results.filter(r => r.status === 'pending' || r.status === 'empty').length;
+  const pending = results.filter(r => r.status === 'pending' || r.status === 'empty' || r.status === 'blocked').length;
   return {
     ok: true, skipped: false, compared: results.length, pending,
     dueRemaining: Math.max(0, due.length - targets.length),
     results: results.map(r => ({
       key: r.key, name: r.name, status: r.status, winner: r.winner, winnerName: r.winnerName,
-      winnerScore: r.winnerScore, channels: r.channels.map(c => ({ key: c.key, score: c.score, validCount: c.validCount }))
+      winnerScore: r.winnerScore, blockedChannels: r.blockedChannels || [],
+      channels: (r.channels || []).map(c => ({
+        key: c.key, score: c.score, validCount: c.validCount,
+        eligible: c.eligible !== false, excludedReasons: c.excludedReasons || []
+      }))
     }))
   };
 }
@@ -635,5 +860,5 @@ module.exports = {
   POOL_DEFS, DEFAULT_CONFIG, DEFAULT_WEIGHTS, DEFAULT_THRESHOLDS,
   applyWinnerHysteresis,
   getConfig, saveConfig, getReport, getAdminState, runCompare, runDueComparisons, comparePool, sanitizeConfig,
-  getWinnerMap, winnerChannelOf, makeWinnerFor, preferWinnerOrder
+  getWinnerMap, clearWinnerCache, winnerChannelOf, makeWinnerFor, preferWinnerOrder
 };

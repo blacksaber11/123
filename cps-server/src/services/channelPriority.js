@@ -95,21 +95,22 @@ function effectiveCouponCents(product) {
 
 /**
  * 排序比较：负数表示 a 优先
- * 用户到手价低优先 → 同价下优惠券高优先 → 直连优先 → 同层净佣金高优先 → 毛佣金 → 更新时间 → id 稳定排序
+ * 渠道池当前最优渠道优先（强制切换到池子选出的最优渠道）→ 用户到手价低优先 → 同价下优惠券高优先
+ * → 直连优先 → 同层净佣金高优先 → 毛佣金 → 更新时间 → id 稳定排序
  */
 function compareOffers(a, b, channels, winnerFor) {
+  // 渠道池 winner 优先：只要同款存在于池子当前最优渠道，就切换到该渠道（winner 由渠道池按价格/佣金/覆盖/胜率/稳定性综合评出）
+  if (typeof winnerFor === 'function') {
+    const wa = winnerFor(a) ? 1 : 0;
+    const wb = winnerFor(b) ? 1 : 0;
+    if (wa !== wb) return wb - wa;
+  }
   const pa = effectivePriceCents(a);
   const pb = effectivePriceCents(b);
   if (pa !== pb) return pa - pb;
   const ca = effectiveCouponCents(a);
   const cb = effectiveCouponCents(b);
   if (ca !== cb) return cb - ca;
-  // 渠道池主渠道优先：同款同价同券时优先渠道池定期评选出的最优渠道，其余情况仍严格按用户到手价排序
-  if (typeof winnerFor === 'function') {
-    const wa = winnerFor(a) ? 1 : 0;
-    const wb = winnerFor(b) ? 1 : 0;
-    if (wa !== wb) return wb - wa;
-  }
   const ta = channelTier(a, channels);
   const tb = channelTier(b, channels);
   if (ta !== tb) return ta - tb;
@@ -175,6 +176,12 @@ const preferredCache = new Map();
 /** 清理同款直连优先查询缓存（测试用） */
 function clearPreferredCache() { preferredCache.clear(); }
 
+function channelConnected(channels, key) {
+  let ch = null;
+  if (channels) ch = typeof channels.get === 'function' ? channels.get(key) : channels[key];
+  return !!(ch && ch.status === 'connected' && !ch.guideOnly && !ch.offline);
+}
+
 function channelConnectedDirect(channels, key) {
   let ch = null;
   if (channels) ch = typeof channels.get === 'function' ? channels.get(key) : channels[key];
@@ -184,51 +191,85 @@ function channelConnectedDirect(channels, key) {
   return ch;
 }
 
+async function querySameOfferCandidates(ctx, product, channelKey) {
+  const scene = String(product.scene || '').trim();
+  try {
+    const res = await ctx.store.query('products', {
+      where: { status: 'active', channelKey, ...(scene ? { scene } : {}) },
+      orderBy: 'sortWeight', orderDir: 'desc', limit: 200, offset: 0, skipCount: true,
+      ...(scene ? { forceIndex: 'idx_products_status_scene_channel_sort' } : { forceIndex: 'idx_products_status_channel_sort' })
+    });
+    return ((res && res.items) || []);
+  } catch (e) { return []; }
+}
+
 /**
- * 读取/转链前解析同款直连替代品：若当前是聚推客聚合商品且同平台已接通直连渠道存在同款在架商品，
- * 返回直连同款（同层取净佣金最高者）；否则原样返回。短缓存避免详情/转链高频重复查询。
+ * 读取/转链前解析同款替代品：
+ * 1) 渠道池当前 winner 渠道存在同款在架商品时，强制切换到 winner 渠道（渠道池校验结果直接生效）；
+ * 2) 没有 winner 或 winner 渠道没有同款时，保留原有「直连同款优先」兜底；
+ * 3) 无同款替代时原样返回。短缓存避免详情/转链高频重复查询。
  */
 async function findPreferredProduct(ctx, product, channels, opts = {}) {
   if (!product) return product;
-  if (channelTier(product, channels) === 0) return product;
   const key = offerKey(product);
   if (!key) return product;
+  let winnerCh = String(opts.winnerChannel || '').trim();
+  if (!winnerCh && opts.usePoolWinner !== false) {
+    try {
+      // 延迟 require 避免 channelPool <-> channelPriority 循环依赖
+      const channelPool = require('./channelPool');
+      const map = await channelPool.getWinnerMap(ctx);
+      winnerCh = channelPool.winnerChannelOf(map, product.scene, product.platform);
+    } catch (e) { winnerCh = ''; }
+  }
   const ttlMs = Math.max(5000, Number(opts.ttlMs) || 30000);
-  const cached = preferredCache.get(key);
+  const cacheKey = `${key}|w:${winnerCh}`;
+  const cached = preferredCache.get(cacheKey);
   if (cached && cached.exp > Date.now()) {
     if (!cached.id || cached.id === product.id) return product;
     const hit = await ctx.store.get('products', cached.id).catch(() => null);
     if (hit && hit.status === 'active' && !hit.synthetic) return hit;
-    preferredCache.delete(key);
+    preferredCache.delete(cacheKey);
+  }
+  const remember = (id) => {
+    if (preferredCache.size > 800) preferredCache.clear();
+    preferredCache.set(cacheKey, { exp: Date.now() + ttlMs, id: id || null });
+  };
+  if (winnerCh && winnerCh === String(product.channelKey || '')) {
+    remember(null);
+    return product;
+  }
+  if (winnerCh && channelConnected(channels, winnerCh)) {
+    const winnerCandidates = await querySameOfferCandidates(ctx, product, winnerCh);
+    const sameWinner = winnerCandidates.filter(c => c && c.id !== product.id && c.status === 'active' && !c.synthetic && offerKey(c) === key);
+    if (sameWinner.length) {
+      const winner = pickBestOffer(sameWinner, channels);
+      remember(winner && winner.id !== product.id ? winner.id : null);
+      return winner || product;
+    }
+  }
+  if (channelTier(product, channels) === 0) {
+    remember(null);
+    return product;
   }
   const platform = canonicalPlatform(product);
   const directKeys = (CHANNEL_PLATFORM_DIRECT[platform] || []).filter(k => channelConnectedDirect(channels, k));
   if (!directKeys.length) {
-    preferredCache.set(key, { exp: Date.now() + ttlMs, id: null });
+    remember(null);
     return product;
   }
   const candidates = [];
-  const scene = String(product.scene || '').trim();
   for (const dk of directKeys) {
-    try {
-      const res = await ctx.store.query('products', {
-        where: { status: 'active', channelKey: dk, ...(scene ? { scene } : {}) },
-        orderBy: 'sortWeight', orderDir: 'desc', limit: 200, offset: 0, skipCount: true,
-        ...(scene ? { forceIndex: 'idx_products_status_scene_channel_sort' } : { forceIndex: 'idx_products_status_channel_sort' })
-      });
-      candidates.push(...((res && res.items) || []));
-    } catch (e) { /* 单渠道查询失败继续其他直连渠道 */ }
+    candidates.push(...(await querySameOfferCandidates(ctx, product, dk)));
   }
   const same = candidates.filter(c => c && c.id !== product.id && c.status === 'active' && !c.synthetic && offerKey(c) === key);
   if (!same.length) {
-    if (preferredCache.size > 800) preferredCache.clear();
-    preferredCache.set(key, { exp: Date.now() + ttlMs, id: null });
+    remember(null);
     return product;
   }
-  // 用户到手价最低优先：把当前商品也放进同款组比较，直连同款更贵时保留当前更便宜的聚合商品
+  // 无渠道池 winner 约束时保留原有兜底：同款按用户到手价/直连/净佣金综合选择
   const winner = pickBestOffer([product, ...same], channels);
-  if (preferredCache.size > 800) preferredCache.clear();
-  preferredCache.set(key, { exp: Date.now() + ttlMs, id: winner && winner.id !== product.id ? winner.id : null });
+  remember(winner && winner.id !== product.id ? winner.id : null);
   return winner || product;
 }
 
@@ -276,8 +317,8 @@ async function auditChannelPriority(ctx, opts = {}) {
     const channelSet = new Set(list.map(p => String(p.channelKey || '')));
     if (channelSet.size < 2) continue;
     crossChannelGroups += 1;
-    const winner = pickBestOffer(list, channels);
-    // 口径：用户到手价最低 → 同价券更高 → 直连优先 → 同层净佣金最高
+    const winner = pickBestOffer(list, channels, opts.winnerFor);
+    // 口径：渠道池 winner 优先 → 用户到手价最低 → 同价券更高 → 直连优先 → 同层净佣金最高
     const minPrice = Math.min(...list.map(effectivePriceCents));
     const priceCands = list.filter(p => effectivePriceCents(p) === minPrice);
     const maxCoupon = Math.max(...priceCands.map(effectiveCouponCents));
@@ -285,10 +326,12 @@ async function auditChannelPriority(ctx, opts = {}) {
     const minTier = Math.min(...couponCands.map(p => channelTier(p, channels)));
     const tierCands = couponCands.filter(p => channelTier(p, channels) === minTier);
     const maxNet = Math.max(...tierCands.map(effectiveNetC));
-    const ok = effectivePriceCents(winner) === minPrice
+    const winnerIsPoolWinner = typeof opts.winnerFor === 'function'
+      && opts.winnerFor(winner) && list.some(p => !opts.winnerFor(p));
+    const ok = winnerIsPoolWinner || (effectivePriceCents(winner) === minPrice
       && effectiveCouponCents(winner) === maxCoupon
       && channelTier(winner, channels) === minTier
-      && effectiveNetC(winner) >= maxNet;
+      && effectiveNetC(winner) >= maxNet);
     if (ok) {
       if (effectivePriceCents(winner) === minPrice) lowestPriceWins += 1;
       if (minTier === 0 && couponCands.some(p => channelTier(p, channels) === 0)) directPreferredGroups += 1;

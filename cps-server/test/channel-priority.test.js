@@ -14,6 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../src/app');
 const channelPriority = require('../src/services/channelPriority');
+const channelPool = require('../src/services/channelPool');
 const catalog = require('../src/services/catalog');
 
 process.env.HTTP_LOG = '0';
@@ -83,6 +84,61 @@ test('同款选源：用户到手价最低优先（同价再比券/直连/净佣
   assert.equal(out[0].id, 'jd_1', '同价同券时直连优先');
 });
 
+test('渠道池 winner 生效：同款强制切换到渠道池选出的最优渠道', async (t) => {
+  const channels = {
+    jd: { key: 'jd', type: 'direct', status: 'connected' },
+    jutuike: { key: 'jutuike', type: 'aggregator', status: 'connected' }
+  };
+  const winners = { byPool: { 'ec|京东': 'jd' } };
+  const winnerFor = channelPool.makeWinnerFor(winners);
+  const base = { channelType: 'direct', platform: '京东', scene: 'ec', title: '渠道池切换测试耳机', origPriceCents: 12000, netCCents: 500, cGrossCents: 500 };
+  const direct = { ...base, id: 'jd_pool_1', channelKey: 'jd', priceCents: 12000, couponCents: 0 };
+  const aggCheaper = { ...base, id: 'jtk_pool_1', channelKey: 'jutuike', channelType: 'aggregator', priceCents: 9000, couponCents: 2000 };
+  const out = channelPriority.selectBestOffers([aggCheaper, direct], channels, { winnerFor });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].id, 'jd_pool_1', '渠道池 winner 存在同款时应切换到 winner 渠道，而不是继续按价格选非 winner 渠道');
+
+  const app = await createApp({
+    NODE_ENV: 'test', DB_DRIVER: 'file', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'cps-chan-pool-winner-')),
+    HOST: '127.0.0.1', PORT: '0', APP_SECRET: 'test-app-secret-0123456789abcdef',
+    SEED_ADMIN_USERNAME: 'admin', SEED_ADMIN_PASSWORD: '123456', REQUIRE_SIGNED_WRITES: 'true', COOKIE_SECURE: 'false',
+    RATE_LIMIT_GLOBAL: '200000', RATE_LIMIT_LOGIN: '2000', RATE_LIMIT_USER_WRITE: '50000', RATE_LIMIT_ADMIN_WRITE: '50000',
+    RATE_LIMIT_ORDER_PLACE: '5000', RATE_LIMIT_EXCHANGE: '5000', RATE_LIMIT_WITHDRAW: '5000', RATE_LIMIT_REFUND: '5000'
+  });
+  await app.listen(0, '127.0.0.1');
+  t.after(async () => { await app.close(); });
+  const ctx = app.ctx;
+  for (const key of ['jd', 'jutuike']) {
+    const ch = await ctx.store.get('channels', key);
+    if (ch && ch.status !== 'connected') await ctx.store.update('channels', key, { status: 'connected', guideOnly: false, updatedAt: Date.now() }, { expectedVersion: ch._v });
+  }
+  const now = Date.now();
+  const common = {
+    status: 'active', scene: 'ec', platform: '京东', channelType: 'direct', spec: '', origPriceCents: 12000,
+    priceCents: 10000, couponCents: 2000, feeRateBps: 0, otherDeductCents: 0, tags: ['精选'], city: '',
+    imageUrl: '', category: '数码', spuKey: '', updatedAt: now, createdAt: now
+  };
+  await ctx.store.insert('products', 'jd_pool_direct', { ...common, id: 'jd_pool_direct', channelKey: 'jd', title: '渠道池端到端测试手表', cGrossCents: 500, netCCents: 500 });
+  await ctx.store.insert('products', 'jtk_pool_cheaper', { ...common, id: 'jtk_pool_cheaper', channelKey: 'jutuike', channelType: 'aggregator', platform: '京东', title: '渠道池端到端测试手表', priceCents: 8000, couponCents: 3000, cGrossCents: 9000, netCCents: 9000 });
+  const report = {
+    key: 'channel_pool_report',
+    value: { generatedAt: now, pools: { ec_jd: { key: 'ec_jd', status: 'compared', winner: 'jd', winnerName: '京东', comparedAt: now } }, history: [] },
+    createdAt: now, updatedAt: now
+  };
+  const old = await ctx.store.get('system_params', 'channel_pool_report');
+  if (old) await ctx.store.update('system_params', 'channel_pool_report', { value: report.value, updatedAt: now }, { expectedVersion: old._v });
+  else await ctx.store.insert('system_params', 'channel_pool_report', report);
+  channelPool.clearWinnerCache();
+  channelPriority.clearPreferredCache();
+  catalog.clearCatalogCaches(ctx);
+  const list = await catalog.listProductsPublic(ctx, null, { scene: 'ec', pageSize: 100, sort: 'default' });
+  const hits = (list.items || []).filter(x => String(x.title).includes('渠道池端到端测试手表'));
+  assert.equal(hits.length, 1, '同款应去重为一条');
+  assert.equal(hits[0].id, 'jd_pool_direct', '列表应切换到渠道池 winner 渠道');
+  const detail = await catalog.getProductPublic(ctx, null, 'jtk_pool_cheaper');
+  assert.equal(detail.id, 'jd_pool_direct', '详情/转链应切换到渠道池 winner 渠道');
+});
+
 test('目录与搜索接口读取时强制执行渠道优先级：直连下架后聚推客可兜底', async (t) => {
   const app = await createApp({
     NODE_ENV: 'test', DB_DRIVER: 'file', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'cps-chan-prio-')),
@@ -139,4 +195,69 @@ test('目录与搜索接口读取时强制执行渠道优先级：直连下架�
   hits = (res.items || []).filter(x => String(x.title).includes('优先级测试智能手表'));
   assert.equal(hits.length, 1);
   assert.equal(hits[0].id, 'jutuike_prio_agg');
+});
+
+test('渠道池评优硬前置：订单回传异常/配置不全的渠道直接淘汰，不产生 winner', async () => {
+  const now = Date.now();
+  const mkProduct = (id, channelKey, platform, netC) => ({
+    id, channelKey, channelType: channelKey === 'jutuike' ? 'aggregator' : 'direct', platform, scene: 'ec',
+    title: `硬前置测试商品-${id}`, status: 'active', priceCents: 10000, origPriceCents: 12000, couponCents: 1000,
+    cGrossCents: netC, netCCents: netC, feeRateBps: 0, otherDeductCents: 0, updatedAt: now, createdAt: now,
+    tags: [], city: '', imageUrl: '', category: '数码', spec: ''
+  });
+  const products = [
+    mkProduct('tb_hard_1', 'taobao', '淘宝', 800),
+    mkProduct('tb_hard_2', 'taobao', '淘宝', 700),
+    mkProduct('jtk_hard_1', 'jutuike', '淘宝', 500),
+    mkProduct('jtk_zero', 'jutuike', '淘宝', 0)
+  ];
+  const ctx = {
+    config: { fieldKey: 'test-field-key', liveChannelCalls: false },
+    store: {
+      async query(collection, spec) {
+        if (collection !== 'products') return { items: [] };
+        const w = (spec && spec.where) || {};
+        const items = products.filter(p => (!w.status || p.status === w.status) && (!w.channelKey || p.channelKey === w.channelKey)
+          && (!w.scene || p.scene === w.scene) && (!w.platform || p.platform === w.platform) && Number(p.priceCents) > 0);
+        return { items: items.slice(0, (spec && spec.limit) || items.length) };
+      }
+    }
+  };
+  const channelMap = {
+    taobao: {
+      key: 'taobao', name: '淘宝联盟', type: 'direct', status: 'connected', guideOnly: false, offline: false,
+      config: { appKey: 'k', appSecret: 's', pid: 'p', adzoneId: 'a', sessionKey: 'sess' }
+    },
+    jutuike: {
+      key: 'jutuike', name: '聚推客', type: 'aggregator', status: 'connected', guideOnly: false, offline: false,
+      config: { apiKey: 'k', sid: 'suanli' }
+    }
+  };
+  const watchStates = new Map([
+    ['taobao', { channelKey: 'taobao', health: 'critical', lastSyncRunStatus: 'error', lastSyncRunNote: 'Insufficient isv permissions', openIssues: { sync_failed: { severity: 'high' } } }],
+    ['jutuike', { channelKey: 'jutuike', health: 'healthy', lastSyncRunStatus: 'success', lastProbeOk: true, openIssues: {} }]
+  ]);
+  const def = { key: 'ec_taobao', name: '电商隐藏券 · 淘宝', scene: 'ec', platform: '淘宝', channels: ['taobao', 'jutuike'] };
+  const config = { pools: { ec_taobao: { enabled: true, intervalMinutes: 120, channels: ['taobao', 'jutuike'] } }, weights: channelPool.DEFAULT_WEIGHTS, thresholds: channelPool.DEFAULT_THRESHOLDS };
+
+  let res = await channelPool.comparePool(ctx, def, config, channelMap, new Map(), { watchStates });
+  assert.equal(res.status, 'single');
+  assert.equal(res.winner, 'jutuike', '淘宝订单回传异常应被淘汰，改由可回传的聚推客胜出');
+  const tbRow = res.channels.find(c => c.key === 'taobao');
+  assert.equal(tbRow.eligible, false);
+  assert.ok(tbRow.excludedReasons.some(r => r.includes('订单回传')), '应明确记录订单回传失败原因');
+  const jtkRow = res.channels.find(c => c.key === 'jutuike');
+  assert.equal(jtkRow.eligible, true);
+  assert.equal(jtkRow.validCount, 1, '净佣金为 0 的商品不能算有效可返利供给');
+
+  // 全部渠道都被硬前置淘汰 → blocked，winner 为空
+  const brokenMap = {
+    ...channelMap,
+    jutuike: { ...channelMap.jutuike, config: { apiKey: 'k' } }
+  };
+  res = await channelPool.comparePool(ctx, def, config, brokenMap, new Map(), { watchStates });
+  assert.equal(res.status, 'blocked');
+  assert.equal(res.winner, null);
+  assert.equal(res.blockedChannels.length, 2);
+  assert.ok(res.blockedChannels.some(c => c.key === 'jutuike' && c.reasons.some(r => r.includes('缺少必要配置'))));
 });

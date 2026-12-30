@@ -23,7 +23,7 @@
         </view>
       </view>
     </view>
-    <view class="home-search" bindtap="goSearch">
+    <view class="home-search" bindtap="goSearch" hover-class="tap-active" hover-start-time="0" hover-stay-time="70">
       <icon name="search" color="muted" size="{{30}}" />
       <text class="hs-text">{{isEmployee ? '搜团购 / 外卖 / 电商：商品 / 品牌，例如 火锅、咖啡' : '搜团购 / 外卖 / 电商：商品 / 品牌，例如 火锅、咖啡'}}</text>
       <text class="hs-btn">搜索</text>
@@ -42,7 +42,7 @@
     </view>
 
     <view class="scene-grid">
-      <view class="scene" wx:for="{{scenes}}" wx:key="key" data-key="{{item.key}}" bindtap="goScene">
+      <view class="scene" wx:for="{{scenes}}" wx:key="key" data-key="{{item.key}}" bindtap="goScene" hover-class="tap-active" hover-start-time="0" hover-stay-time="70">
         <view class="sc-ic" style="background:{{item.color}}">
           <image wx:if="{{item.image}}" class="sc-ic-img" src="{{item.image}}" mode="aspectFill" />
           <icon wx:else name="{{item.icon}}" color="{{item.iconColor}}" size="{{34}}" />
@@ -51,7 +51,7 @@
       </view>
     </view>
 
-    <view class="benefit-entry" bindtap="goBenefits">
+    <view class="benefit-entry" bindtap="goBenefits" hover-class="tap-active" hover-start-time="0" hover-stay-time="70">
       <view class="be-l">
         <view class="be-title"><icon name="gift" color="white" size="{{28}}" /> 高返福利专区</view>
         <view class="be-sub">霸王餐 · 试吃官 · 免单卡 · 新客礼 · 打车/酒店高返</view>
@@ -95,7 +95,7 @@
         <!-- 大牌推荐：一个品牌一个合集窗口，点进去只展示该品牌全国连锁通用券 -->
         <view class="brand-tip" wx:if="{{grp.brandMode}}">{{grp.nearbyBrands ? '附近大牌 · 按离您最近的门店优先 · 点击品牌查看全部套餐' : (isEmployee ? '全国连锁通用券 · 到手价低于直接购买' : '全国连锁通用券 · 到手价低于直接购买 · 下单再返金豆')}}</view>
         <view class="brand-grid" wx:if="{{grp.brandMode}}">
-          <view class="brand-win" wx:for="{{grp.brands}}" wx:for-item="b" wx:key="name" data-brand="{{b.name}}" bindtap="openBrand">
+          <view class="brand-win" wx:for="{{grp.brands}}" wx:for-item="b" wx:key="name" data-brand="{{b.name}}" bindtap="openBrand" hover-class="tap-active" hover-start-time="0" hover-stay-time="70">
             <view class="bw-logo">
               <image class="bw-img bw-logo-img" src="{{b.logo}}" mode="aspectFit" lazy-load="{{true}}" />
             </view>
@@ -106,7 +106,7 @@
           </view>
         </view>
         <view class="home-grid" wx:else>
-          <view class="hg-card" wx:for="{{grp.items}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct">
+          <view class="hg-card" wx:for="{{grp.items}}" wx:key="id" data-id="{{item.id}}" bindtap="openProduct" hover-class="tap-active" hover-start-time="0" hover-stay-time="70">
             <view class="hg-pic" style="background:{{item.bg}}">
               <image wx:if="{{item.imageUrl}}" class="hg-img" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" />
               <text wx:else class="hg-emoji">{{item.emoji}}</text>
@@ -129,7 +129,7 @@
           </view>
         </view>
         <!-- 还有其他商品：点这里进入分组页看完整列表（下方承接猜你喜欢），首屏保持只展示 6 个 -->
-        <view class="group-more" wx:if="{{grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" bindtap="tapGroupMore">查看全部 {{grp.total}} 个 ›</view>
+        <view class="group-more" wx:if="{{grp.hasMore}}" data-cat="{{grp.key}}" data-brand="{{grp.brandMode ? '1' : '0'}}" bindtap="tapGroupMore" hover-class="tap-active" hover-start-time="0" hover-stay-time="70">查看全部 {{grp.total}} 个 ›</view>
       </view>
       <view class="load-progress home-load-more" wx:if="{{loadingMore}}">
         <view class="lp-track"><view class="lp-fill"></view></view>

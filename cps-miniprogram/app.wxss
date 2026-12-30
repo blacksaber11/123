@@ -548,3 +548,6 @@ button::after { border: none; }
 .rule-no { flex: none; width: 34rpx; height: 34rpx; border-radius: 50%; background: #FFF1E8; color: #E8430C; font-size: 20rpx; font-weight: 700; display: flex; align-items: center; justify-content: center; line-height: 1; margin-top: 4rpx; }
 .rule-tx { flex: 1; min-width: 0; font-size: 22rpx; color: #4E5663; line-height: 1.7; }
 .rule-tx b { color: #191D26; font-weight: 650; }
+/* 点击即时反馈：按钮/入口按下立刻有视觉响应，避免用户觉得“点了没反应” */
+.tap-active { opacity: 0.66; }
+.tap-active-scale { transform: scale(0.97); opacity: 0.86; }

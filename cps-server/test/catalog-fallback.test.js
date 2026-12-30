@@ -65,32 +65,42 @@ test('无结果兜底：搜索无结果→周边城市同品类推荐（排除�
       scene: 'hotel', category: '酒店', platform: '美团', priceCents: 32900, origPriceCents: 45900, cGrossCents: 2500, netCCents: 2250, ...nanjing
     }));
 
-    // 1) 关键词搜索无结果 → 同类推荐（同城+周边城市同场景同品类，排除原关键词命中商品）
+    // 1) 关键词在本地无结果、但外地有真实命中 → 展示外地命中商品（标注其他城市），不用同类推荐替代
     const origin = encodeURIComponent('滁州市');
     let r = await req(`/api/search?q=${encodeURIComponent('海底捞火锅')}&city=${origin}&pageSize=10`);
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.data.recommendationFallback, false);
+    assert.equal(r.data.total, 1);
+    assert.equal(r.data.items.length, 1);
+    assert.equal(r.data.items[0].id, 'p_hotpot_excluded');
+    assert.equal(r.data.items[0].recommendation.type, 'other_city');
+    assert.equal(r.data.items[0].city, '南京市', '商品原始 city 不应被改写');
+
+    // 1b) 关键词在本地与外地都无命中 → 同类推荐（同城+周边城市同场景同品类，排除原关键词命中商品）
+    r = await req(`/api/search?q=${encodeURIComponent('捞王火锅')}&city=${origin}&pageSize=10`);
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.recommendationFallback, true);
     assert.equal(r.data.fallback.type, 'same_category');
     assert.equal(r.data.fallback.category, '火锅');
     assert.ok(r.data.fallback.cities.includes('南京市'));
-    assert.equal(r.data.total, 2, '应排除仍命中“海底捞火锅”的商品，仅保留同品类其它品牌');
-    assert.equal(r.data.items.length, 2);
+    assert.equal(r.data.total, 3, '应排除仍命中“捞王火锅”的商品，保留同品类其它品牌');
+    assert.equal(r.data.items.length, 3);
     assert.ok(r.data.items.every(i => i.recommendation && i.recommendation.type === 'same_category'));
     assert.ok(r.data.items.every(i => i.recommendation.label === '同类推荐' && i.recommendation.category === '火锅'));
     assert.ok(r.data.items.every(i => i.city === '南京市'), '商品原始 city 不应被改写');
     assert.ok(r.data.items.every(i => i.platform === '美团'));
-    assert.ok(r.data.items.every(i => !String(i.title).includes('海底捞')), '原品牌商品不应出现在同类推荐中');
+    assert.ok(r.data.items.every(i => !String(i.title).includes('捞王')));
     assert.ok(r.data.items.some(i => i.id === 'p_hotpot_1'));
 
     // 分页/total 正确
-    r = await req(`/api/search?q=${encodeURIComponent('海底捞火锅')}&city=${origin}&pageSize=1&page=1`);
+    r = await req(`/api/search?q=${encodeURIComponent('捞王火锅')}&city=${origin}&pageSize=1&page=1`);
     assert.equal(r.status, 200, r.text);
-    assert.equal(r.data.total, 2);
+    assert.equal(r.data.total, 3);
     assert.equal(r.data.items.length, 1);
     const firstId = r.data.items[0].id;
-    r = await req(`/api/search?q=${encodeURIComponent('海底捞火锅')}&city=${origin}&pageSize=1&page=2`);
+    r = await req(`/api/search?q=${encodeURIComponent('捞王火锅')}&city=${origin}&pageSize=1&page=2`);
     assert.equal(r.status, 200, r.text);
-    assert.equal(r.data.total, 2);
+    assert.equal(r.data.total, 3);
     assert.equal(r.data.items.length, 1);
     assert.notEqual(r.data.items[0].id, firstId);
     assert.equal(r.data.items[0].recommendation.type, 'same_category');
@@ -115,8 +125,8 @@ test('无结果兜底：搜索无结果→周边城市同品类推荐（排除�
     assert.equal(r.data.items.length, 1);
     assert.equal(r.data.items[0].recommendation.type, 'nearby_city');
 
-    // 3) 关键词“酒店”推断场景/品类 → 同行同类兜底（纯品类词不排除同品类商品）
-    r = await req(`/api/search?q=${encodeURIComponent('酒店')}&city=${origin}&pageSize=10`);
+    // 3) 关键词“民宿”推断场景/品类（且外地无该词命中商品）→ 同行同类兜底
+    r = await req(`/api/search?q=${encodeURIComponent('民宿')}&city=${origin}&pageSize=10`);
     assert.equal(r.status, 200, r.text);
     assert.equal(r.data.recommendationFallback, true);
     assert.equal(r.data.fallback.type, 'same_category');

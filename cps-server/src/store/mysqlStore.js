@@ -14,6 +14,17 @@ function matches(doc, filter) {
   }
   return true;
 }
+/** MySQL 死锁 / 锁等待超时可重试；语句超时等其它错误不重试 */
+function isRetryableTxError(e) {
+  if (!e) return false;
+  const code = String(e.code || '');
+  const errno = Number(e.errno || 0);
+  const msg = String(e.message || '');
+  if (code === 'ER_LOCK_DEADLOCK' || errno === 1213) return true;
+  if (code === 'ER_LOCK_WAIT_TIMEOUT' || errno === 1205) return true;
+  return /Deadlock found when trying to get lock|Lock wait timeout exceeded/i.test(msg);
+}
+
 function parseDoc(raw) {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === 'object') return raw;
@@ -93,7 +104,20 @@ class MysqlStore {
     try { return await fn(conn); } finally { conn.release(); }
   }
 
+  /** 事务执行（遇到 MySQL 死锁/锁等待超时自动重试，最多 3 次，退避 60/120ms + 抖动） */
   async transaction(fn) {
+    const maxAttempts = 3;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this._transactionOnce(fn);
+      } catch (e) {
+        if (attempt >= maxAttempts || !isRetryableTxError(e)) throw e;
+        await new Promise(r => setTimeout(r, 60 * attempt + Math.floor(Math.random() * 80)));
+      }
+    }
+  }
+
+  async _transactionOnce(fn) {
     const conn = await this.pool.getConnection();
     try {
       await conn.beginTransaction();
@@ -132,8 +156,10 @@ class MysqlStore {
           if (opts.expectedVersion !== undefined && existing._v !== opts.expectedVersion) throw new VersionConflictError();
           const p = typeof patch === 'function' ? await patch(clone(existing)) : patch;
           const record = { ...existing, ...(p || {}), id: sid, _v: existing._v + 1, createdAt: existing.createdAt, updatedAt: Date.now() };
-          const [res] = await conn.query(`UPDATE ${table} SET doc = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?`,
-            [JSON.stringify(record), record._v, record.updatedAt, sid, existing._v]);
+          // 行已被 SELECT ... FOR UPDATE 锁定，并发安全由 expectedVersion 校验保证；
+          // 不再用 version 列做额外条件（历史上批量写入会导致 version 列与文档 _v 偶发不一致，造成正常更新误报冲突）
+          const [res] = await conn.query(`UPDATE ${table} SET doc = ?, version = ?, updated_at = ? WHERE id = ?`,
+            [JSON.stringify(record), record._v, record.updatedAt, sid]);
           if (!res.affectedRows) throw new VersionConflictError();
           return clone(record);
         },

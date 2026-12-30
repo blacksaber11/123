@@ -62,6 +62,7 @@ Page({
     settledShareBeans: 0,
     promoCount: 0,
     directInvites: 0,
+    validInvitees: 0,
     docSheet: null,
     teamSheet: null,
     acting: false,
@@ -84,12 +85,17 @@ Page({
     share.init(this, query);
     this._autoOpen = !!(query && query.open === '1');
     this._autoOpened = false;
-    // 先用上次快照秒开推客中心，再后台刷新最新状态，避免每次进入都闪“正在加载推客中心…”
-    const cached = pageCache.get(promoterKey());
-    if (cached) {
-      this._hasView = true;
-      this.setData(Object.assign({}, cached, { loading: false, acting: false, docSheet: null, teamSheet: null }));
-    }
+    // 先用上次快照秒开推客中心：延后恢复，避免 onLoad 同步读存储 + setData 阻塞切 Tab/转场
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      try {
+        const cached = pageCache.get(promoterKey());
+        if (cached) {
+          this._hasView = true;
+          this.setData(Object.assign({}, cached, { loading: false, acting: false, docSheet: null, teamSheet: null }));
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
   },
   onShow() {
     tabbar.setActive(this, 'promoter');
@@ -180,11 +186,12 @@ Page({
         inviteCode: String((inv && inv.inviteCode) || pov.inviteCode || ''),
         inviteItems: ((inv && inv.items) || []).slice(0, 5).map((it, i) => ({
           key: 'iv_' + i, name: it.nickname || '好友', valid: !!it.valid,
-          timeText: fmtTime(it.lockedUntil ? Number(it.lockedUntil) - 30 * 86400000 : 0)
+          timeText: fmtTime(it.boundAt || (it.lockedUntil ? Number(it.lockedUntil) - 30 * 86400000 : 0))
         })),
         settledShareBeans: settled,
         promoCount: list.length,
-        directInvites: Number(pov.directInvitees || pov.validInvitees || 0)
+        directInvites: Number(pov.directInvitees || 0),
+        validInvitees: Number(pov.validInvitees || 0)
       });
       const snap = Object.assign({}, this.data, { loading: false, acting: false, docSheet: null, teamSheet: null });
       this._hasView = true;

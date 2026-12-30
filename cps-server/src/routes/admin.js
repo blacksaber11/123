@@ -212,22 +212,97 @@ function registerAdminRoutes(router) {
     for (const st of statuses) {
       for (const u of await h.ctx.store.findBy('users', 'leaderStatus', st)) usersMap.set(u.id, u);
     }
+    const agentCache = new Map();
+    const agentInfoOf = async (agentId) => {
+      if (!agentId) return null;
+      if (agentCache.has(agentId)) return agentCache.get(agentId);
+      let info = { id: agentId, cityName: '', agentName: '', userId: null };
+      try {
+        const ag = await h.ctx.store.get('region_agents', agentId);
+        if (ag) {
+          const au = ag.userId ? await h.ctx.store.get('users', ag.userId).catch(() => null) : null;
+          info = {
+            id: agentId, cityName: ag.cityName || '', userId: ag.userId || null,
+            agentName: (au && au.nickname) || (ag.cityName ? `${ag.cityName}区域经理` : '区域经理')
+          };
+        }
+      } catch (e) { /* 归属区域经理缺失时仍展示未归属 */ }
+      agentCache.set(agentId, info);
+      return info;
+    };
     const out = [];
     for (const u of usersMap.values()) {
       const team = u.leaderTeamId ? await h.ctx.store.get('teams', u.leaderTeamId) : null;
-      const membersAgg = team ? await h.ctx.store.aggregate('team_members', { where: { teamId: team.id, status: 'active' } }) : { count: 0 };
+      const memberRows = team
+        ? (await h.ctx.store.findBy('team_members', 'teamId', team.id)).filter(m => m.status === 'active' && m.role !== 'leader' && m.userId !== u.id)
+        : [];
       const ordersAgg = team ? await h.ctx.store.aggregate('orders', { where: { teamId: team.id } }) : { count: 0 };
+      const agent = await agentInfoOf(u.regionAgentId || null);
       out.push({
         userId: u.id, nickname: u.nickname, level: u.level, isLeader: !!u.isLeader, leaderStatus: u.leaderStatus || null,
         teamId: team ? team.id : null, teamName: team ? team.name : null, teamStatus: team ? team.status : null,
+        teamDescription: team ? (team.description || '') : '', teamNotice: team ? (team.notice || '') : '',
+        teamAllowMemberInvite: !!(team && team.allowMemberInvite === true),
+        teamShowLeaderboard: !team || team.showLeaderboard !== false,
+        teamCreatedAt: team ? (team.createdAt || null) : null,
+        memberCount: memberRows.length, peopleCount: memberRows.length + (team && team.status === 'active' ? 1 : 0),
+        regionAgentId: u.regionAgentId || null,
+        regionAgentName: agent ? agent.agentName : '',
+        regionAgentCity: agent ? agent.cityName : (u.regionAgentCity || ''),
         roleExpireAt: u.roleExpireAt || null, roleSource: u.roleSource || null,
         expireDateText: u.roleExpireAt ? new Date(Number(u.roleExpireAt)).toISOString().slice(0, 10) : null,
-        members: membersAgg.count, orders: ordersAgg.count, riskStatus: u.riskStatus,
+        members: memberRows.length, orders: ordersAgg.count, riskStatus: u.riskStatus,
         protectedMonth: u.protectedMonth || null, leaderApprovedAt: u.leaderApprovedAt || null, consecutiveMissed: u.leaderConsecutiveMissed || 0
       });
     }
+    const activeTeams = out.filter(x => x.teamId && x.teamStatus === 'active')
+      .sort((a, b) => (Number(b.teamCreatedAt) || 0) - (Number(a.teamCreatedAt) || 0));
+    const groupMap = new Map();
+    // 先放入所有在营区域经理（含 0 团队），便于管理端查看每位区域经理名下团队数
+    try {
+      const agentsRes = await h.ctx.store.query('region_agents', { where: { status: 'active' }, limit: 5000, offset: 0, skipCount: true });
+      for (const ag of (agentsRes.items || [])) {
+        if (!ag || !ag.id) continue;
+        const info = await agentInfoOf(ag.id);
+        groupMap.set(ag.id, {
+          regionAgentId: ag.id,
+          regionAgentName: (info && info.agentName) || ag.cityName || '区域经理',
+          cityName: (info && info.cityName) || ag.cityName || '',
+          teamCount: 0, memberCount: 0, teams: []
+        });
+      }
+    } catch (e) { /* 区域经理列表读取失败不影响团长团队统计 */ }
+    for (const t of activeTeams) {
+      const key = t.regionAgentId || '__unassigned__';
+      if (!groupMap.has(key)) {
+        groupMap.set(key, {
+          regionAgentId: t.regionAgentId || null,
+          regionAgentName: t.regionAgentName || '未归属区域经理',
+          cityName: t.regionAgentCity || '',
+          teamCount: 0, memberCount: 0, teams: []
+        });
+      }
+      const g = groupMap.get(key);
+      g.teamCount += 1;
+      g.memberCount += Number(t.memberCount) || 0;
+      g.teams.push({
+        teamId: t.teamId, teamName: t.teamName || '未命名团队',
+        leaderUserId: t.userId, leaderNickname: t.nickname || '团长',
+        memberCount: Number(t.memberCount) || 0, peopleCount: Number(t.peopleCount) || 0,
+        allowMemberInvite: !!t.teamAllowMemberInvite, showLeaderboard: t.teamShowLeaderboard !== false,
+        createdAt: t.teamCreatedAt || null
+      });
+    }
+    const byAgent = Array.from(groupMap.values()).sort((a, b) => (b.teamCount - a.teamCount) || (b.memberCount - a.memberCount));
+    const summary = {
+      teams: activeTeams.length,
+      teamMembers: activeTeams.reduce((s, t) => s + (Number(t.memberCount) || 0), 0),
+      closedTeams: out.filter(x => x.teamId && x.teamStatus && x.teamStatus !== 'active').length,
+      agentsWithTeams: byAgent.filter(g => g.regionAgentId).length,
+      leadersWithTeam: activeTeams.length
+    };
     const applies = await h.ctx.store.query('leader_applies', { orderBy: 'createdAt', orderDir: 'desc', limit: 100, offset: 0 });
-    return { leaders: out, applies: applies.items };
+    return { leaders: out, applies: applies.items, summary, byAgent };
   });
   router.post('/api/admin/leaders/:userId/grant', { auth: 'admin', perm: 'leaders:write', signed: true }, async (h) => rolesSvc.adminGrantLeader(h.ctx, actorOf(h), h.params.userId, h.body, h.meta));
   router.post('/api/admin/leaders/:userId/action', { auth: 'admin', perm: 'leaders:write', signed: true }, async (h) => promotersSvc.adminLeaderAction(h.ctx, actorOf(h), h.params.userId, h.body, h.meta));
@@ -465,6 +540,8 @@ function registerAdminRoutes(router) {
   router.get('/api/admin/tier-plans/:key/versions', { auth: 'admin', perm: 'roles:read' }, async (h) => rolesSvc.getPlanVersions(h.ctx, h.params.key));
   router.get('/api/admin/tier-payment-info', { auth: 'admin', perm: 'roles:read' }, async (h) => rolesSvc.getPaymentInfo(h.ctx));
   router.put('/api/admin/tier-payment-info', { auth: 'admin', perm: 'roles:write', signed: true }, async (h) => rolesSvc.adminSavePaymentInfo(h.ctx, actorOf(h), h.body, h.meta));
+  router.get('/api/admin/recruit-content', { auth: 'admin', perm: 'roles:read' }, async (h) => rolesSvc.getRecruitContent(h.ctx));
+  router.put('/api/admin/recruit-content', { auth: 'admin', perm: 'roles:write', signed: true }, async (h) => rolesSvc.adminSaveRecruitContent(h.ctx, actorOf(h), h.body, h.meta));
 
   /* ---------- 角色申请审核 ---------- */
   router.get('/api/admin/tier-applications', { auth: 'admin', perm: 'applications:read' }, async (h) => rolesSvc.adminListApplications(h.ctx, h.query));
@@ -485,6 +562,8 @@ function registerAdminRoutes(router) {
   router.get('/api/admin/employee-policy', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.getEmployeePolicy(h.ctx));
   router.put('/api/admin/employee-policy', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.saveEmployeePolicy(h.ctx, actorOf(h), h.body, h.meta));
   router.get('/api/admin/employees', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.adminListEmployees(h.ctx, h.query));
+  router.post('/api/admin/employees/upload', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminUploadEmployees(h.ctx, actorOf(h), h.body, h.meta));
+  router.post('/api/admin/employees/:id/delete', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminDeleteEmployee(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
   router.post('/api/admin/employees/:id/unbind', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminUnbindEmployee(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
   router.post('/api/admin/employees/:id/transfer', { auth: 'admin', perm: 'employees:write', signed: true }, async (h) => employeesSvc.adminTransferEmployee(h.ctx, actorOf(h), h.params.id, h.body, h.meta));
   router.get('/api/admin/employee-change-requests', { auth: 'admin', perm: 'employees:read' }, async (h) => employeesSvc.adminListEmployeeChangeRequests(h.ctx, h.query));

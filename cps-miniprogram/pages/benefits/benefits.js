@@ -11,7 +11,26 @@ Page({
     groups: [],
     total: 0
   },
-  onShow() { share.init(this); this.refresh(false); },
+  onShow() {
+    share.init(this);
+    // 首次进入等首帧渲染（onReady）后再计算权益分组，避免阻塞点击后的跳转动画
+    if (!this._ready) { this._pendingRefresh = true; return; }
+    this._scheduleRefresh(60);
+  },
+  onReady() {
+    this._ready = true;
+    if (this._pendingRefresh) {
+      this._pendingRefresh = false;
+      this._scheduleRefresh(90);
+    }
+  },
+  _scheduleRefresh(delay) {
+    if (this._timer) return;
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      this.refresh(false);
+    }, delay == null ? 60 : delay);
+  },
   async refresh(force) {
     const st = await catalog.load(!!force);
     const map = {};

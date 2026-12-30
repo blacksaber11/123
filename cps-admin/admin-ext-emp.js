@@ -44,7 +44,7 @@
       Ext.can('employees:write') && pendingCount ? `<button class="btn primary" onclick="extApproveReportsSelected()">批量通过选中</button>` : '',
       `<button class="btn" onclick="AdminExt.reload('emp-reports')">刷新</button>`
     ]) +
-      H.notice(`当前报备政策：${policy.autoApprove ? '自动通过（合作伙伴提交后直接绑定）' : '平台人工审核'}。审核通过后已注册用户立即切换为员工模式并隐藏金豆/返利相关展示，未注册手机号将在首次登录匹配手机号时自动认领。`, 'blue') +
+      H.notice(`当前报备政策（旧版报备接口）：${policy.autoApprove ? '自动通过' : '平台人工审核'}。区域代理工作台「上传员工」与平台管理员「上传员工」均为立即生效，不经过此审核。审核 / 上传后已注册用户立即切换为员工模式并隐藏金豆/返利相关展示，未注册手机号将在首次登录匹配手机号时自动认领。`, 'blue') +
       H.kpis([
         ['报备总数', all.length, '最近 200 条'],
         ['待审核', pendingCount, '需平台处理'],
@@ -104,11 +104,12 @@
       `${esc(e.consumptionOrders ?? 0)} / ${esc(e.expandOrders ?? 0)}<div class="small muted">消费单 / 拓展单</div>`,
       `${esc(e.expandUsers ?? 0)} 人<div class="small muted">拓展人数</div>`,
       `<span class="small">${esc(e.boundAt ? dText(e.boundAt) : dText(e.createdAt))}</span>`,
-      (Ext.can('employees:write') && e.status !== 'unbound'
-        ? `<button class="btn sm danger" onclick="extUnbindEmployee('${escAttr(e.id)}')">解绑</button> <button class="btn sm" onclick="extOpenTransfer('${escAttr(e.id)}')">转组</button>`
+      (Ext.can('employees:write')
+        ? `${e.status !== 'unbound' ? `<button class="btn sm danger" onclick="extUnbindEmployee('${escAttr(e.id)}')">解绑</button> <button class="btn sm" onclick="extOpenTransfer('${escAttr(e.id)}')">转组</button> ` : ''}<button class="btn sm danger" onclick="extDeleteEmployee('${escAttr(e.id)}')">删除</button>`
         : '<span class="muted">—</span>')
     ]));
-    return H.head('员工管理', '已绑定员工、待认领员工及其消费订单、拓展人数与贡献佣金', [
+    return H.head('员工管理', '平台管理员可直接上传员工（立即生效）或删除员工；已绑定员工、待认领员工及其消费订单、拓展人数与贡献佣金', [
+      Ext.can('employees:write') ? `<button class="btn primary" onclick="extOpenUploadEmployee()">上传员工</button>` : '',
       `<button class="btn" onclick="AdminExt.reload('emp-list')">刷新</button>`
     ]) +
       H.notice('员工 C 端不展示佣金/金豆/拓展/提现；员工消费订单按员工消费贡献比例（默认 35% C）与拓展订单按员工拓展贡献比例（默认 20% C）归集至所属团长/代理，订单退款同步冲正。解绑与转组仅平台管理员可操作，需填写原因。', 'blue') +
@@ -123,6 +124,49 @@
         `<select class="select" onchange="extSetF('empType', this.value)"><option value="">全部组织类型</option><option value="leader" ${F.empType === 'leader' ? 'selected' : ''}>团长</option><option value="region_agent" ${F.empType === 'region_agent' ? 'selected' : ''}>区域代理</option></select>`,
         `<input class="input" style="width:220px" placeholder="昵称 / 手机号 / 组织" value="${escAttr(F.empKw)}" onchange="extSetF('empKw', this.value)">`
       ]) + H.table(['员工', '归属组织', '状态', '贡献佣金', '订单（消费/拓展）', '拓展人数', '绑定时间', '操作'], rows.length ? rows : [`<tr><td colspan="8" style="text-align:center;color:#8a96aa">暂无员工记录</td></tr>`]), { plain: true, sub: `筛选结果 ${items.length} / ${all.length} 人` });
+  };
+
+  window.extOpenUploadEmployee = function () {
+    const opts = orgOptions('');
+    if (!opts) { alert('暂无可归入的生效组织（团长团队 / 区域代理）'); return; }
+    openDrawer('上传员工',
+      `<div class="notice blue" style="margin-bottom:10px">上传后立即生效：已注册手机号直接绑定为员工并切换员工模式；未注册手机号转为「待认领」，首次登录匹配手机号自动认领。</div>
+       <div class="field" style="margin-bottom:10px"><label>归属组织（必选）</label><select class="select" id="emp_up_owner">${opts}</select></div>
+       <div class="field" style="margin-bottom:10px"><label>员工手机号（换行 / 逗号 / 空格分隔，最多 100 个/次）</label><textarea class="input" id="emp_up_phones" style="height:96px" placeholder="13800000000&#10;13900000000"></textarea></div>
+       <div class="grid-2 even" style="margin-bottom:10px">
+         <div class="field"><label>员工姓名（可选）</label><input class="input" id="emp_up_name" maxlength="20"></div>
+         <div class="field"><label>备注（可选）</label><input class="input" id="emp_up_remark" maxlength="100"></div>
+       </div>
+       <div class="small muted">团长 / 区域代理账号不可作为员工；同一手机号仅可归属一个组织；已归属其他组织的员工需先解绑或转组。</div>`,
+      `<button class="btn ghost" onclick="closeDrawer()">取消</button><button class="btn primary" onclick="extSubmitUploadEmployee()">确认上传并生效</button>`);
+  };
+  window.extSubmitUploadEmployee = function () {
+    const owner = String((document.getElementById('emp_up_owner') || {}).value || '');
+    const phones = String((document.getElementById('emp_up_phones') || {}).value || '').trim();
+    const name = String((document.getElementById('emp_up_name') || {}).value || '').trim();
+    const remark = String((document.getElementById('emp_up_remark') || {}).value || '').trim();
+    if (!owner) { toast('请选择归属组织'); return; }
+    if (!phones) { toast('请填写员工手机号'); return; }
+    const [ownerType, ownerId] = owner.split('|');
+    window.AdminAPI.uploadEmployees({ ownerType, ownerId, phones, name: name || undefined, remark: remark || undefined }).then(res => {
+      const created = (res && res.created) || [], skipped = (res && res.skipped) || [];
+      let msg = `已上传 ${created.length} 名员工并立即生效`;
+      if (skipped.length) msg += `\n跳过 ${skipped.length} 条：\n` + skipped.slice(0, 10).map(s => `${s.phoneMask}：${s.reason}`).join('\n');
+      window.alert(msg);
+      closeDrawer();
+      Ext.reload('emp-list');
+    }).catch(e => { if (!(e && e.cancelled)) alert('上传失败：' + ((e && e.message) || e)); });
+  };
+  window.extDeleteEmployee = function (id) {
+    const e = (Ext.data.employees || []).find(x => x.id === id);
+    if (!e) return;
+    if (!window.confirm(`确认删除员工「${e.nickname || e.name || e.phoneMask}」？\n删除后将解除其员工身份（恢复正常小程序视图）并删除员工记录；历史订单贡献快照保留，此操作不可恢复。`)) return;
+    const reason = window.prompt('请输入删除原因（选填，写入审计日志）：', '平台管理员删除');
+    if (reason === null) return;
+    window.AdminAPI.deleteEmployee(id, { reason: String(reason || '').trim() }).then(() => {
+      toast('员工已删除');
+      Ext.reload('emp-list');
+    }).catch(err => { if (!(err && err.cancelled)) alert('删除失败：' + ((err && err.message) || err)); });
   };
 
   window.extUnbindEmployee = function (id) {
@@ -184,7 +228,7 @@
     });
     const policyCard = H.card('员工报备政策',
       `<label style="display:flex;gap:8px;align-items:center;font-size:12px;margin-bottom:10px"><input type="checkbox" id="emp_policy_auto" ${policy.autoApprove ? 'checked' : ''}> 合作伙伴报备员工后自动通过（免平台人工审核）</label>` +
-      `<div class="small muted" style="margin-bottom:10px">关闭时所有报备进入「待审核」由平台审核；政策变更写入审计日志。最近更新：${esc(policy.updatedAt ? dText(policy.updatedAt) : '默认关闭')}</div>` +
+      `<div class="small muted" style="margin-bottom:10px">仅影响旧版报备接口；区域代理工作台与平台管理员的「上传员工」均立即生效。关闭时旧版报备进入「待审核」由平台审核；政策变更写入审计日志。最近更新：${esc(policy.updatedAt ? dText(policy.updatedAt) : '默认关闭')}</div>` +
       (Ext.can('employees:write') ? `<button class="btn primary" onclick="extSaveEmployeePolicy()">保存政策</button>` : ''),
       { sub: '单层归集 · 手机号唯一 · 禁止互为上下级' });
     return H.head('员工变更与政策', '合作伙伴发起的解绑 / 转组申请审核，以及员工报备自动通过开关', [

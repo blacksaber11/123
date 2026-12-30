@@ -201,13 +201,15 @@ async function patrolChannel(ctx, channel, opts, result, now) {
   } else if (typeof adapter.fetchProductByItemId === 'function') {
     // 淘宝 / 京东等支持按平台商品 ID 实时查询的渠道
     for (const p of items) {
-      const itemId = String(p.itemId || p.platformItemId || p.externalId || '').trim();
+      // 京东/淘宝直连商品 itemId 可能是加密令牌，实时查价必须优先使用真实数字商品 ID（platformItemId）
+      const itemId = productExternalId(p);
       if (!itemId) continue;
       try {
         const r = await channelAdapters.fetchChannelProductByItemId(key, {
           config, itemId, fetchImpl: opts.fetchImpl, timeoutMs
         });
-        if (!r || r.supported === false) continue;
+        // 渠道不支持按 ID 实时查询（如加密令牌/无权限接口）时跳过本轮，不能误判为商品下架
+        if (!r || r.supported === false || r.unsupported === true) continue;
         stat.checked += 1;
         const list = Array.isArray(r.items) ? r.items : [];
         if (!list.length) {
@@ -229,8 +231,8 @@ async function patrolChannel(ctx, channel, opts, result, now) {
         if (e && (e.notFound || /未查询到|无结果|not\s*found/i.test(msg))) {
           stat.checked += 1;
           await offlineProduct(ctx, p, 'patrol_not_found', now, result, key);
-        } else if (e && (e.permission || e.notConfigured || /权限|未配置/.test(msg))) {
-          // 无权限/未配置：本轮跳过，不误判下架
+        } else if (e && (e.permission || e.notConfigured || e.unsupported || /权限|未配置/.test(msg))) {
+          // 无权限/未配置/不支持实时查询：本轮跳过，不误判下架
         } else {
           stat.errors.push(`${p.id}: ${msg.slice(0, 120)}`);
         }

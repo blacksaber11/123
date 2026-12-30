@@ -524,13 +524,21 @@ function registerUserRoutes(router) {
   router.get('/api/promoter/orders', { auth: 'user' }, async (h) => { assertNotEmployee(h); return ordersSvc.listPromoterShareOrders(h.ctx, h.user); });
   router.get('/api/invites', { auth: 'user' }, async (h) => {
     assertNotEmployee(h);
-    const relations = (await h.ctx.store.findBy('user_relations', 'inviterId', h.user.id)).filter(r => r.status === 'active');
+    const now = Date.now();
+    const relations = (await h.ctx.store.findBy('user_relations', 'inviterId', h.user.id)).filter(r => r.status === 'active' && promoters.relationExpiresAtOf(r) > now);
     const items = [];
     for (const r of relations) {
       const u = await h.ctx.store.get('users', r.inviteeId);
       if (!u) continue;
       const valid = (await h.ctx.store.findBy('orders', 'buyerId', u.id)).some(o => isFirstOrderStatus(o.status));
-      items.push({ inviteeId: u.id, nickname: require('../util').maskNickname(u.nickname), lockedUntil: r.lockedUntil, valid, status: r.status });
+      const boundAt = Number(r.boundAt || r.createdAt) || null;
+      items.push({
+        inviteeId: u.id, nickname: require('../util').maskNickname(u.nickname), boundAt,
+        // 兼容旧版小程序：旧版用 lockedUntil-30天 反推绑定时间；实际邀请窗口为15天，这里按30天回填保证显示正确
+        lockedUntil: boundAt ? boundAt + 30 * 86400000 : r.lockedUntil,
+        expiresAt: Number(r.expiresAt) || null,
+        valid, status: r.status
+      });
     }
     const code = encodeURIComponent(h.user.inviteCode || '');
     return {
@@ -539,7 +547,7 @@ function registerUserRoutes(router) {
       miniPath: `/pages/index/index?inviteCode=${code}`,
       inviteLink: '',
       directInvitees: items.length, validInvitees: items.filter(i => i.valid).length, items,
-      note: '邀请仅用于等级统计（直邀有效用户），不产生人头奖励；首次绑定后不可改绑；15天内未使用小程序下单将自动解绑，解绑后可重新绑定；两个账号不可互为下级'
+      note: '邀请关系用于15天内下单归因与等级统计，不产生人头奖励；首次绑定后不可改绑；15天内未使用小程序下单将自动解绑，解绑后可重新绑定；两个账号不可互为下级'
     };
   });
   router.post('/api/invites/bind', { auth: 'user', signed: true }, async (h) => { assertNotEmployee(h); return promoters.bindInvite(h.ctx, h.user, h.body, h.meta); });
@@ -554,6 +562,8 @@ function registerUserRoutes(router) {
   router.post('/api/leader/contact', { auth: 'user', signed: true }, async (h) => { assertNotEmployee(h); return promoters.registerLeaderContact(h.ctx, h.user, h.body, h.meta); });
   router.get('/api/leader/center', { auth: 'user' }, async (h) => { assertNotEmployee(h); return promoters.leaderCenter(h.ctx, h.user); });
   router.post('/api/leader/team/invite', { auth: 'user', signed: true }, async (h) => { assertNotEmployee(h); return promoters.leaderGenerateInvite(h.ctx, h.user, h.meta); });
+  router.put('/api/leader/team', { auth: 'user', signed: true }, async (h) => { assertNotEmployee(h); return promoters.updateLeaderTeam(h.ctx, h.user, h.body, h.meta); });
+  router.post('/api/teams/invite', { auth: 'user', signed: true }, async (h) => { assertNotEmployee(h); return promoters.memberGenerateInvite(h.ctx, h.user, h.meta); });
   router.get('/api/teams/card/:code', { auth: 'user_optional' }, async (h) => promoters.getTeamCard(h.ctx, h.params.code));
   router.get('/api/teams/current', { auth: 'user' }, async (h) => { assertNotEmployee(h); return promoters.currentTeam(h.ctx, h.user); });
   router.get('/api/teams/overview', { auth: 'user' }, async (h) => { assertNotEmployee(h); return promoters.teamOverview(h.ctx, h.user); });

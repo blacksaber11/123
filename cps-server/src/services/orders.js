@@ -2,17 +2,42 @@
 
 const crypto = require('node:crypto');
 const { badRequest, forbidden, notFound, conflict, newId, yuan, nowMs, assert, startOfDayMs } = require('../util');
-const { STATUS, STATUS_LABEL, assertTransition, refundable, isFinal } = require('../domain/orders');
+const { STATUS, STATUS_LABEL, assertTransition, refundable, isFinal, SCENE_SETTLE_DAYS } = require('../domain/orders');
 const { computeCommission } = require('../domain/commission');
 const rebateRules = require('../domain/rebateRules');
 const { findChannelDef, resolveChannelDef, displayPlatform, isPublicChannelBlocked } = require('../domain/channels');
 const { hmacHex, timingSafeEqualStr, decryptField } = require('../security/crypto');
 const { getCommissionConfig, getSystemParams, audit, getRiskRules } = require('./config');
 const { resolveTeamContext, notify, evaluatePromoterUpgrade } = require('./promoters');
-const { ensureAccounts, creditCommissions, reverseOrderCommissions, insertBeanFlow, insertCashFlow, refreshPendingBeans } = require('./finance');
+const { ensureAccounts, creditCommissions, reverseOrderCommissions, insertBeanFlow, insertCashFlow, refreshPendingBeans, isOfflineSettlementRole } = require('./finance');
 
 function timelineEntry(status, label, at, note) {
   return { status, label: label || STATUS_LABEL[status] || status, at: at || Date.now(), note: note || null };
+}
+
+/** 售后期天数：商品单独配置 > 场景配置（外卖默认 7 天，可在系统参数 settleAfterDaysByScene 覆盖）> 全局配置 > 15 天 */
+function resolveSettleAfterDays(scene, sysParams) {
+  const byScene = sysParams && sysParams.settleAfterDaysByScene;
+  const custom = byScene && Number(byScene[scene]);
+  if (Number.isFinite(custom) && custom > 0) return custom;
+  if (SCENE_SETTLE_DAYS[scene]) return SCENE_SETTLE_DAYS[scene];
+  return (sysParams && Number(sysParams.afterSaleDays)) || 15;
+}
+
+function orderProductImage(p) {
+  if (!p) return '';
+  return String(p.imageUrl || (Array.isArray(p.images) && p.images[0]) || '').trim();
+}
+
+function orderProductActivityId(p) {
+  if (!p) return '';
+  const spu = String(p.spuKey || '');
+  return String(
+    p.activityId ||
+    (p.actId ? `jutuike_${p.actId}` : '') ||
+    (spu.startsWith('ACT-') ? spu.slice(4) : '') ||
+    (String(p.id || '').startsWith('jutuike_') ? p.id : '')
+  ).trim();
 }
 
 function makeOrderNo(now) {
@@ -136,9 +161,10 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
       const promotersSvc = require('./promoters');
       const activeInviterRel = await promotersSvc.getActiveInviteRelation(tx, buyer.id, Date.now());
       let sharer = null;
+      // 点击他人分享链接：推客佣金归对应分享人（优先于绑定上游）
       if (click.promoterId && click.promoterId !== buyer.id) sharer = await tx.get('users', click.promoterId);
-      else if (click.promoterId === buyer.id) sharer = buyer; // 自购从自己链接进入 → 按自购，不产生分享佣金
-      // 无点击归因推客时，回退到当前有效（15 天内）的绑定上级；已过期绑定不再参与
+      // 其余情况（含已开通推客自主打开商品/点击自己的专属链接，点击记录的 promoterId 为本人）：
+      // 回退到当前有效（15 天内）的绑定上游，由绑定上游获得分享佣金；无有效绑定时按自购处理
       if (!sharer && activeInviterRel && activeInviterRel.inviterId && activeInviterRel.inviterId !== buyer.id) {
         sharer = await tx.get('users', activeInviterRel.inviterId);
       }
@@ -147,7 +173,7 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
       const net = computeNetC(product, channel);
       if (channel.type === 'aggregator' && product.forceAggregatorNetC) net.netCCents = product.netCCents;
       const now = Date.now();
-      const afterSaleDays = product.afterSaleDays || sysParams.afterSaleDays || 15;
+      const afterSaleDays = product.afterSaleDays || resolveSettleAfterDays(product.scene, sysParams);
       const orderId = newId('ord');
       const upstreamOrderId = `UP${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
       const def = findChannelDef(channel.key) || { type: channel.type, shortName: channel.shortName || channel.name || product.platform };
@@ -158,7 +184,8 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
         product, scene: product.scene, now
       });
       // 本地生活订单命中城市代理时，若买家尚未归属代理则绑定到该城市唯一代理（只隶属一个代理）
-      if (roleCtx.regional && buyer && !buyer.regionAgentId && buyer.role !== 'employee' && !buyer.isEmployee) {
+      if (roleCtx.regional && buyer && !buyer.regionAgentId && buyer.role !== 'employee' && !buyer.isEmployee
+        && !buyer.regionAgentExempt && !buyer.noUpstream && !buyer.upstreamExempt) {
         try {
           await tx.update('users', buyer.id, {
             regionAgentId: roleCtx.regional.agentId, regionAgentCity: roleCtx.regional.cityName, regionAgentAssignedAt: now, updatedAt: now
@@ -166,7 +193,7 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
         } catch (e) {}
       }
       const empOwner = (roleCtx.employee && (roleCtx.employee.buyer || roleCtx.employee.sharer)) || null;
-      // 不返利场景：电影票 / 软件会员 / 大牌在线点单 / 外卖团购通用优惠券下单
+      // 不返利场景：电影票 / 软件会员 / 大牌在线点单 / 打车加油 / 快递寄件等（外卖团购优惠券下单正常返利）
       let clickActivity = null;
       if (click.activityId) clickActivity = await tx.get('activities', click.activityId).catch(() => null);
       const exclusion = rebateRules.detectRebateExclusion({
@@ -216,6 +243,8 @@ async function placeOrder(ctx, user, input, meta = {}, opts = {}) {
         employeeOwnerUserId: empOwner ? empOwner.ownerId : null,
         productId: product.id, productTitle: product.title, platform: displayPlatform(def, product.platform),
         platformRaw: product.platform,
+        productImage: orderProductImage(product),
+        activityId: orderProductActivityId(product) || null,
         scene: product.scene, payAmountCents: product.priceCents, couponCents: product.couponCents || 0,
         savedCents: Math.max(0, (product.origPriceCents || product.priceCents) - product.priceCents),
         cGrossCents: net.cGrossCents, feeRateBps: net.feeRateBps, otherDeductCents: net.otherDeductCents, netCCents: net.netCCents,
@@ -514,7 +543,8 @@ async function confirmReceipt(ctx, user, orderId, { verify = false, actor = null
         createdAt: now
       });
     }
-    const settleAt = now + (order.settleAfterDays || 15) * 86400000;
+    const settleDays = order.settleAfterDays || resolveSettleAfterDays(order.scene, null);
+    const settleAt = now + settleDays * 86400000;
     const patch = {
       status: STATUS.PENDING_REVIEW,
       orderType: snap.orderType, teamId: snap.teamId || null, leaderId: snap.leaderId || null,
@@ -522,7 +552,7 @@ async function confirmReceipt(ctx, user, orderId, { verify = false, actor = null
       commissionSnapshot: snap, settleAt, configVersion: snap.configVersion,
       chainTotalCents: snap.chainTotalCents, platformRetentionCents: snap.platformRetentionCents,
       [order.requiresVerify ? 'verifiedAt' : 'receivedAt']: now,
-      timeline: [...(order.timeline || []), timelineEntry(STATUS.PENDING_REVIEW, order.requiresVerify ? '已到店核销 · 待审核' : '已确认收货 · 待审核', now, `售后期 ${order.settleAfterDays || 15} 天`)],
+      timeline: [...(order.timeline || []), timelineEntry(STATUS.PENDING_REVIEW, order.requiresVerify ? '已到店核销 · 待审核' : '已确认收货 · 待审核', now, `售后期 ${settleDays} 天`)],
       updatedAt: now
     };
     const updated = await tx.update('orders', order.id, patch, { expectedVersion: order._v });
@@ -589,11 +619,12 @@ async function settleOrderInternal(ctx, orderId, opts = {}) {
       }
       const { credited } = await creditCommissions(tx, order, now);
       patch.status = STATUS.CREDITED;
-      patch.creditedBeans = snap.chainTotalCents || 0;
+      // 已发金豆仅统计实际进入小程序金豆账户的金额（区域代理津贴走线下结算，不计入）
+      patch.creditedBeans = roles.filter(r => !isOfflineSettlementRole(r)).reduce((s, r) => s + (Number(r.beans) || 0), 0);
       const updated = await tx.update('orders', order.id, patch, { expectedVersion: order._v });
-      for (const role of roles) await refreshPendingBeans(tx, role.userId);
+      for (const role of roles) if (!isOfflineSettlementRole(role)) await refreshPendingBeans(tx, role.userId);
       await audit(tx, { action: 'order_credit', module: 'orders', actor: { type: 'system', id: 'system', name: opts.actor ? opts.actor.name : 'settlement', role: opts.actor ? opts.actor.role : 'system' }, target: order.id, detail: { credited }, ip: null, requestId: null });
-      affectedUsers = roles.map(r => r.userId);
+      affectedUsers = roles.filter(r => !isOfflineSettlementRole(r)).map(r => r.userId);
       return { ok: true, status: STATUS.CREDITED, credited };
     });
   } catch (e) {
@@ -630,6 +661,25 @@ async function settleDueOrders(ctx, { nowMs = Date.now(), limit = 500 } = {}) {
   for (const o of due.items) {
     results.push({ orderId: o.id, ...(await settleOrderInternal(ctx, o.id, { nowMs, requireActualCommission: true })) });
   }
+  // 外卖订单闭环：美团回传「已完成」并带回真实佣金后，售后期（默认 7 天）满由系统自动确认渠道结算并入账，
+  // 不再依赖人工确认「渠道结算款到账」；若美团更早回传「已结算」，progressOrder 会直接即时入账。
+  try {
+    const autoDue = await store.query('orders', {
+      where: { status: STATUS.PENDING_REVIEW, scene: 'waimai', commissionSource: 'actual' },
+      range: { settleAt: { gte: 1, lte: nowMs } },
+      orderBy: 'settleAt', orderDir: 'asc', limit: Math.min(1000, Math.max(1, limit)), offset: 0
+    });
+    for (const o of autoDue.items) {
+      if (Number(o.channelReceivedAt) >= 1) continue;
+      if (!(Number(o.netCCents) > 0)) continue;
+      if (o.commissionSnapshot && o.commissionSnapshot.checks && o.commissionSnapshot.checks.ok === false) continue;
+      const r = await settleOrderInternal(ctx, o.id, {
+        nowMs, requireActualCommission: true, channelReceived: true,
+        channelReceivedCents: o.netCCents, channelSettleRef: 'auto:waimai_after_sale'
+      });
+      results.push({ orderId: o.id, autoChannelReceipt: true, ...r });
+    }
+  } catch (e) { /* 外卖自动闭环失败不影响主入账流程 */ }
   let waitingChannelReceipt = 0;
   try {
     // 售后期已满但仍缺结算款/真实佣金的订单：不静默积压，统计并生成一次告警供运营跟进取数
@@ -747,7 +797,7 @@ async function refundOrder(ctx, { orderId, actor, user = null, reason = '', part
     if (remaining <= 0) throw conflict('订单已全部退款');
     const isPartial = partial > 0 && partial < remaining;
     const snap = order.commissionSnapshot;
-    const actors = snap && snap.roles ? snap.roles.map(r => r.userId) : [];
+    const actors = snap && snap.roles ? Array.from(new Set(snap.roles.filter(r => !isOfflineSettlementRole(r)).map(r => r.userId))) : [];
     let refundResult = null;
     if (beforeStatus === STATUS.CREDITED) {
       if (isPartial) {
@@ -789,6 +839,7 @@ async function refundOrder(ctx, { orderId, actor, user = null, reason = '', part
     for (const uid of actors) await refreshPendingBeans(tx, uid);
     if (snap && snap.roles) {
       for (const r of snap.roles) {
+        if (isOfflineSettlementRole(r)) continue;
         await tx.insert('notifications', newId('ntf'), { userId: r.userId, type: 'order_refunded', title: '订单已退款', content: `订单 ${order.orderNo} 已退款，预估奖励已撤销`, read: false, createdAt: now });
       }
     }
@@ -804,7 +855,7 @@ async function refundOrder(ctx, { orderId, actor, user = null, reason = '', part
 }
 
 async function reverseOrderCommissionsScaled(tx, order, partialCents, payCents, seq, nowMs) {
-  const flows = (await tx.findBy('profit_flows', 'orderId', order.id)).filter(f => ['buyer_self', 'share', 'leader_award', 'regional_award', 'employee_contribution'].includes(f.type) && f.status === 'settled');
+  const flows = (await tx.findBy('profit_flows', 'orderId', order.id)).filter(f => ['buyer_self', 'share', 'leader_award', 'employee_contribution'].includes(f.type) && f.status === 'settled' && !isOfflineSettlementRole(f));
   const reversed = [];
   for (const flow of flows) {
     const revKey = `${order.channelKey}:${order.upstreamOrderId}:reversal:${flow.id}:partial:${seq}`;
@@ -852,6 +903,16 @@ async function reverseOrderCommissionsScaled(tx, order, partialCents, payCents, 
 }
 
 /* ---------- 序列化（用户端隔离：不暴露内部字段 / 渠道 / 分润口径） ---------- */
+// 尚未生成结算快照（已付款/待确认）时，按下单时归属与配置试算分润，仅用于展示本人的“预计”分享佣金/返现，不落库、不暴露平台口径
+function estimateOrderSnapshot(order) {
+  if (!order || !order.attribution || !(Number(order.netCCents) > 0)) return null;
+  if (['refunded', 'reversed'].includes(order.status)) return null;
+  try {
+    const est = computeCommission(buildSnapshotInput(order));
+    return est && est.ok && est.snapshot ? est.snapshot : null;
+  } catch (e) { return null; }
+}
+
 function userOrderView(order, user, opts = {}) {
   const buyerView = !opts.roleLabel;
   // 员工模式：C 端不展示佣金、返利、金豆等收益信息（贡献归集至所属组织）
@@ -888,7 +949,9 @@ function userOrderView(order, user, opts = {}) {
       case 'pending_review':
         return {
           label: '售后期中',
-          nextStep: `订单已确认，售后期${settleAtText ? '至 ' + settleAtText : '中'}；期满且平台确认结算后自动发放${rewardName}`
+          nextStep: order.scene === 'waimai'
+            ? `订单已确认，售后期${settleAtText ? '至 ' + settleAtText : '中'}；期满系统自动核对佣金并发放${rewardName}`
+            : `订单已确认，售后期${settleAtText ? '至 ' + settleAtText : '中'}；期满且平台确认结算后自动发放${rewardName}`
         };
       case 'credited':
         return { label: '奖励已发放', nextStep: `${rewardName}已入账，可在金豆余额中查看` };
@@ -914,6 +977,8 @@ function userOrderView(order, user, opts = {}) {
     kind: buyerView ? 'self' : (opts.kind || 'share'),
     orderTypeLabel: buyerView ? '自购' : (opts.orderTypeLabel || '分享单'),
     productId: order.productId,
+    imageUrl: opts.imageUrl || order.productImage || '',
+    activityId: opts.activityId || order.activityId || '',
     title: order.productTitle,
     platform: order.platform,
     scene: order.scene,
@@ -1015,21 +1080,51 @@ function adminOrderView(order) {
   };
 }
 
+async function orderLinkInfo(ctx, orders) {
+  const productIds = Array.from(new Set((orders || []).map(o => o && o.productId).filter(Boolean)));
+  const info = {};
+  await Promise.all(productIds.map(async (pid) => {
+    let p = null;
+    try { p = await ctx.store.get('products', pid); } catch (e) { /* 商品缺失时仍可回退活动页 */ }
+    let imageUrl = orderProductImage(p);
+    let activityId = orderProductActivityId(p) || (String(pid).startsWith('jutuike_') ? String(pid) : '');
+    if (!imageUrl && activityId) {
+      try {
+        const act = await ctx.store.get('activities', activityId);
+        if (act) imageUrl = String(act.image || act.icon || act.headUrl || act.picUrl || act.cover || '').trim();
+      } catch (e) { /* 活动缺失时不影响订单展示 */ }
+    }
+    info[pid] = { imageUrl, activityId };
+  }));
+  return info;
+}
+
 async function listUserOrders(ctx, user) {
   const orders = await ctx.store.findBy('orders', 'buyerId', user.id);
   orders.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  return orders.map(o => userOrderView(o, user));
+  const info = await orderLinkInfo(ctx, orders);
+  return orders.map(o => userOrderView(o, user, info[o.productId] || {}));
 }
 
 async function getUserOrder(ctx, user, orderId) {
   const order = await ctx.store.get('orders', orderId);
   if (!order) throw notFound('订单不存在');
-  if (order.buyerId === user.id) return userOrderView(order, user);
+  const link = (await orderLinkInfo(ctx, [order]))[order.productId] || {};
+  if (order.buyerId === user.id) return userOrderView(order, user, link);
   const snap = order.commissionSnapshot;
   if (order.sharerId && order.sharerId === user.id) {
+    let shareCents = 0;
+    if (['refunded', 'reversed'].includes(order.status)) shareCents = 0;
+    else if (snap) shareCents = (snap.sharerId && snap.sharerId !== user.id) ? 0 : (snap.sharerCommissionCents || 0);
+    else {
+      // 已付款未结算：按下单时归属试算预计分享佣金，避免上游此时只能看到 0
+      const est = estimateOrderSnapshot(order);
+      shareCents = est && est.sharerId === user.id ? (Number(est.sharerCommissionCents) || 0) : 0;
+    }
     return userOrderView(order, user, {
+      ...link,
       roleLabel: 'share', kind: 'share', orderTypeLabel: '分享单', rewardLabel: '本单分享佣金',
-      rewardBeans: snap ? (snap.sharerCommissionCents || 0) : 0
+      rewardBeans: shareCents
     });
   }
   // 团长仅可查看自己当前有效团长身份下的本团订单，且仅见团长管理奖口径；过期/冻结/已撤销团长不可查看
@@ -1039,6 +1134,7 @@ async function getUserOrder(ctx, user, orderId) {
   const leaderCanView = leaderActive && snap && ['pending_review', 'credited', 'completed', 'reversed'].includes(order.status) && order.leaderId === viewer.id;
   if (leaderCanView) {
     return userOrderView(order, user, {
+      ...link,
       roleLabel: 'team', kind: 'team', orderTypeLabel: '团内订单', rewardLabel: '团长管理奖',
       rewardBeans: snap ? (snap.leaderAwardCents || 0) : 0
     });
@@ -1064,9 +1160,23 @@ async function listPromoterShareOrders(ctx, user) {
   return orders.map(o => {
     const snap = o.commissionSnapshot;
     // 收益明细与实际分润口径一致：只取本人分享角色应得金额；退款/冲正订单展示为 0（已撤销）
-    const shareRole = snap && snap.roles ? snap.roles.find(r => r.type === 'share' && r.userId === user.id) : null;
+    // 未结算订单（已付款/待确认）按订单归属试算本人预计分享佣金，结算后自动替换为实际快照
     const reversed = ['refunded', 'reversed'].includes(o.status);
-    const shareBeans = reversed ? 0 : (shareRole ? (shareRole.beans || 0) : 0);
+    let shareBeans = 0;
+    if (!reversed) {
+      if (snap) {
+        const roles = Array.isArray(snap.roles) ? snap.roles : [];
+        if (roles.length) {
+          const shareRole = roles.find(r => r.type === 'share' && r.userId === user.id);
+          shareBeans = shareRole ? (shareRole.beans || 0) : 0;
+        } else {
+          shareBeans = (snap.sharerId && snap.sharerId !== user.id) ? 0 : (Number(snap.sharerCommissionCents) || 0);
+        }
+      } else {
+        const est = estimateOrderSnapshot(o);
+        shareBeans = est && est.sharerId === user.id ? (Number(est.sharerCommissionCents) || 0) : 0;
+      }
+    }
     return {
       id: o.id, orderNo: o.orderNo, kind: 'share', orderTypeLabel: '分享单', title: o.productTitle, platform: o.platform,
       payAmount: yuan(o.payAmountCents), status: o.status, statusLabel: STATUS_LABEL[o.status] || o.status,

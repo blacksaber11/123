@@ -49,7 +49,8 @@ function isAllowedTargetAppId(appId) {
 function isSafeMiniPath(rawPath) {
   const path = String(rawPath || '').trim().replace(/^\/+/, '');
   if (!path) return true;
-  if (path.length > 500) return false;
+  // 京东等平台内嵌 webview 路径需携带完整推广链接（含归因参数），放宽到 1200 字符
+  if (path.length > 1200) return false;
   if (/[\u0000-\u001f\u007f\s\\]/.test(path)) return false;
   if (/\.\./.test(path) || /%2e%2e/i.test(path) || /%5c/i.test(path)) return false;
   return true;
@@ -57,7 +58,7 @@ function isSafeMiniPath(rawPath) {
 
 module.exports = {
   // 小程序版本号唯一来源：页面内展示与上传脚本均读取此值，发版时只改这里
-  APP_VERSION: '1.4.20',
+  APP_VERSION: '1.4.22',
   API_BASE_DEVELOP: 'http://127.0.0.1:3100',
   API_BASE_PRODUCTION: 'https://sljh.qining.xin',
   TARGET_APP_IDS,

@@ -88,14 +88,15 @@ test('未开通推客的分享人不拿分享佣金（仅买家自购返现）',
   assert.ok(r.snapshot.notes.includes('SHARER_NOT_OPENED_NO_COMMISSION'));
 });
 
-test('团内：团员自购 324 + 团长管理奖 5% 36 = 360，平台留存 360', () => {
+test('团内：团员自购 324 + 团长管理奖（自购返利 324×5%=16）= 340，平台留存 380', () => {
   const r = run({ buyer: { id: 'member', level: 3, opened: true, isTeamMember: true }, team: team(true) });
   assert.equal(r.ok, true);
   assert.equal(r.snapshot.orderType, 'team');
   assert.equal(r.snapshot.buyerSelfCents, 324);
-  assert.equal(r.snapshot.leaderAwardCents, 36);
-  assert.equal(r.snapshot.chainTotalCents, 360);
-  assert.equal(r.snapshot.platformRetentionCents, C - 360);
+  assert.equal(r.snapshot.leaderBaseCents, 324);
+  assert.equal(r.snapshot.leaderAwardCents, 16);
+  assert.equal(r.snapshot.chainTotalCents, 340);
+  assert.equal(r.snapshot.platformRetentionCents, C - 340);
   assert.equal(r.snapshot.roles.find(x => x.role === 'leader').userId, 'leader');
 });
 
@@ -123,7 +124,7 @@ test('团长直接分享 → 团员 Lv3 买：自购 324 + 加团分享 30% 216 
   assert.equal(r.snapshot.platformRetentionCents, C - 540);
 });
 
-test('单层：a 团长 → b 团员 Lv3 分享 → c（未开通）下单：仅 c 自购 324 + b 加团分享 216 + 团长管理奖 36，共 576（80% 封顶），a 不参与', () => {
+test('单层：a 团长 → b 团员 Lv3 分享 → c（未开通）下单：c 自购 324 + b 加团分享 216 + 团长管理奖（540×5%=27）= 567，a 不参与', () => {
   const r = run({
     buyer: { id: 'c', level: 1, opened: false },
     sharer: { id: 'b', level: 3, opened: true, isTeamMember: true },
@@ -133,16 +134,17 @@ test('单层：a 团长 → b 团员 Lv3 分享 → c（未开通）下单：仅
   assert.equal(r.snapshot.orderType, 'team');
   assert.equal(r.snapshot.buyerSelfCents, 324);
   assert.equal(r.snapshot.sharerCommissionCents, 216);
-  assert.equal(r.snapshot.leaderAwardCents, 36);
-  assert.equal(r.snapshot.chainTotalCents, 576);
-  assert.equal(r.snapshot.chainTotalCents, Math.floor(C * 0.80));
-  assert.equal(r.snapshot.platformRetentionCents, C - 576);
+  assert.equal(r.snapshot.leaderBaseCents, 540);
+  assert.equal(r.snapshot.leaderAwardCents, 27);
+  assert.equal(r.snapshot.chainTotalCents, 567);
+  assert.ok(r.snapshot.chainTotalCents < Math.floor(C * 0.80));
+  assert.equal(r.snapshot.platformRetentionCents, C - 567);
   const roles = r.snapshot.roles.map(x => x.userId);
   assert.deepEqual(roles.sort(), ['b', 'c', 'a'].sort());
 });
 
-test('加团分享 Lv1/Lv2/Lv3 = 20%/25%/30%，且团员分享单不超 80% 团内封顶', () => {
-  for (const [lv, expected] of [[1, 144], [2, 180], [3, 216]]) {
+test('加团分享 Lv1/Lv2/Lv3 = 20%/25%/30%，团长津贴按（自购返利+分享佣金）×5%，且不超 80% 团内封顶', () => {
+  for (const [lv, expected, leaderExpected] of [[1, 144, 23], [2, 180, 25], [3, 216, 27]]) {
     const r = run({
       buyer: { id: 'c', level: 1, opened: true },
       sharer: { id: 'b', level: lv, opened: true, isTeamMember: true },
@@ -151,9 +153,28 @@ test('加团分享 Lv1/Lv2/Lv3 = 20%/25%/30%，且团员分享单不超 80% 团�
     assert.equal(r.ok, true);
     assert.equal(r.snapshot.sharerRateType, 'r_share_team');
     assert.equal(r.snapshot.sharerCommissionCents, expected);
-    assert.equal(r.snapshot.leaderAwardCents, 36);
-    assert.equal(r.snapshot.chainTotalCents, 324 + expected + 36);
+    assert.equal(r.snapshot.leaderBaseCents, 324 + expected);
+    assert.equal(r.snapshot.leaderAwardCents, leaderExpected);
+    assert.equal(r.snapshot.chainTotalCents, 324 + expected + leaderExpected);
   }
+});
+
+test('团内分享 + 区域代理：团长按（自购返利+分享佣金）×5%，区域代理按（自购返利+分享佣金+团长津贴）×10%', () => {
+  const r = run({
+    buyer: { id: 'c', level: 1, opened: true },
+    sharer: { id: 'b', level: 3, opened: true, isTeamMember: true },
+    team: team(true, { leaderId: 'a' }),
+    regional: { agentId: 'ra1', agentUserId: 'agent', cityName: '南京' }
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.snapshot.buyerSelfCents, 324);
+  assert.equal(r.snapshot.sharerCommissionCents, 216);
+  assert.equal(r.snapshot.leaderBaseCents, 540);
+  assert.equal(r.snapshot.leaderAwardCents, 27);
+  assert.equal(r.snapshot.regionalBaseCents, 324 + 216 + 27);
+  assert.equal(r.snapshot.regionalAwardCents, 56);
+  assert.equal(r.snapshot.chainTotalCents, 324 + 216 + 27 + 56);
+  assert.equal(r.snapshot.platformRetentionCents, C - 623);
 });
 
 test('团长未达标 / 体系关闭：回到普通规则，无管理奖', () => {

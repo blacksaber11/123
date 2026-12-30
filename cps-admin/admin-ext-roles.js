@@ -35,13 +35,77 @@
           `<button class="btn sm" onclick="extPlanVersions('${escAttr(p.key)}')">版本</button>`
       ]);
     });
-    return H.head('角色与等级配置', '团长 / 区域代理套餐价格、有效期、申请门槛、分佣比例、封顶与续费规则 · 版本化保存', [
+    const rc = Ext.data.recruitContent || {};
+    return H.head('角色与等级配置', '团长 / 区域代理套餐价格、有效期、申请门槛、分佣比例、封顶与续费规则、招募内容 · 版本化保存', [
       `<button class="btn" onclick="AdminExt.reload('role-plans')">刷新</button>`,
+      Ext.can('roles:write') ? `<button class="btn" onclick="extEditRecruitContent()">编辑招募内容</button>` : '',
       Ext.can('roles:write') ? `<button class="btn" onclick="extEditPaymentInfo()">编辑付款说明</button>` : ''
     ]) +
-      H.notice('真实接口：GET/PUT /api/admin/tier-plans、/tier-payment-info。价格单位元；分佣比例按 % 展示（写入 bps）；修改与保存付款说明直接生效并写审计日志，每次保存生成新版本。<br><b>区域代理津贴资金链路（v5）：</b>每笔订单以渠道结算净佣金 C 为唯一分配池，自购返利 45% C、分享佣金 Lv1/Lv2/Lv3 20%/25%/30% C、团长管理津贴 5% C；<b>区域代理津贴 = 平台实际分给用户 / 推客 / 团长的佣金（自购返利 + 分享佣金 + 团长管理津贴）× 10%</b>，不是按订单净佣金 C 或平台留存计算，也不是平台额外补贴；平台留存 = C − 各项分配，区域订单平台至少留存 10% C；不返利场景不产生任何分佣。<br><b>年度考核按城市等级区分：</b>一线、新一线、二线、三线及以下分别设置年度净佣金 C 目标与年度有效订单门槛，并需无违规、无欠款；区域代理还需建立并运营本市推客群、分享推广经验。', 'blue') +
+      H.notice('真实接口：GET/PUT /api/admin/tier-plans、/tier-payment-info。价格单位元；分佣比例按 % 展示（写入 bps）；修改与保存付款说明直接生效并写审计日志，每次保存生成新版本。<br><b>区域代理津贴资金链路（v5）：</b>每笔订单以渠道结算净佣金 C 为唯一分配池，自购返利 45% C、分享佣金 Lv1/Lv2/Lv3 20%/25%/30% C；<b>团长管理津贴 = 团内订单（自购返利 + 分享佣金）合计 × 5%</b>；<b>区域代理津贴 =（自购返利 + 分享佣金 + 团长管理津贴）合计 × 10%</b>，不是按订单净佣金 C 或平台留存计算，也不是平台额外补贴；平台留存 = C − 各项分配，区域订单平台至少留存 10% C；不返利场景不产生任何分佣。<br><b>年度考核按城市等级区分：</b>一线、新一线、二线、三线及以下分别设置年度净佣金 C 目标与年度有效订单门槛，并需无违规、无欠款；区域代理还需建立并运营本市推客群、分享推广经验。', 'blue') +
       H.card('套餐方案', H.table(['方案', '角色 / 城市档位', '价格', '有效期', '申请门槛', '年度 KPI', '续费折扣', '状态', '操作'], rows), { plain: true, sub: `共 ${plans.length} 个方案` }) +
-      H.card('付款说明（C 端申请页展示）', `<div style="white-space:pre-wrap;font-size:12px;line-height:1.8">${esc(pay.content || '—')}</div><div class="small muted" style="margin-top:8px">最近更新：${esc(pay.updatedAt ? dText(pay.updatedAt) : '默认文案')}</div>`);
+      H.card('付款说明（C 端申请页展示）', `<div style="white-space:pre-wrap;font-size:12px;line-height:1.8">${esc(pay.content || '—')}</div><div class="small muted" style="margin-top:8px">最近更新：${esc(pay.updatedAt ? dText(pay.updatedAt) : '默认文案')}</div>`) +
+      H.card('招募内容（小程序区域代理 / 团长招募页展示）',
+        `<div class="grid-2 even">
+          <div><div class="strong" style="margin-bottom:6px">团长招募</div><div class="small muted" style="line-height:1.8">联系说明：${esc((rc.leader && rc.leader.contactNote) || '默认文案')}<br>团长优势 ${((rc.leader && rc.leader.benefits) || []).length} 条 · 开通流程 ${((rc.leader && rc.leader.process) || []).length} 步 · 返佣规则 ${((rc.leader && rc.leader.rulesItems) || []).length} 条</div></div>
+          <div><div class="strong" style="margin-bottom:6px">区域代理招募</div><div class="small muted" style="line-height:1.8">标题：${esc((rc.region_agent && rc.region_agent.heroTitle) || '区域代理招募')} · ${esc((rc.region_agent && rc.region_agent.heroSub) || '')}<br>区域代理优势 ${((rc.region_agent && rc.region_agent.benefits) || []).length} 条 · 津贴说明 ${((rc.region_agent && rc.region_agent.calcItems) || []).length} 条 · 返佣规则 ${((rc.region_agent && rc.region_agent.rulesItems) || []).length} 条</div></div>
+        </div><div class="small muted" style="margin-top:8px">最近更新：${esc(rc.updatedAt ? dText(rc.updatedAt) : '默认文案')}</div>`, { sub: '直接保存到服务端，小程序下次打开即生效，无需修改代码' });
+  };
+
+  window.extEditRecruitContent = function () {
+    const rc = Ext.data.recruitContent || {};
+    const l = rc.leader || {}, r = rc.region_agent || {};
+    const lines = (arr) => (Array.isArray(arr) ? arr.join('\n') : (arr || ''));
+    const proc = (Array.isArray(l.process) ? l.process : []).map(x => `${x.title || ''} | ${x.desc || ''}`).join('\n');
+    const body =
+      `<div class="notice blue" style="margin-bottom:10px">小程序「区域代理招募 / 团长招募」展示内容，保存后下次打开页面即生效；每行一条，列表为空时使用默认文案。</div>
+       <div class="card-h" style="padding:8px 0 6px;border:0"><h3>团长招募</h3></div>
+       <div class="field" style="margin-bottom:10px"><label>联系 / 申请说明（contactNote）</label><textarea class="input" id="rc_l_note" style="height:74px">${esc(l.contactNote || '')}</textarea></div>
+       <div class="field" style="margin-bottom:10px"><label>团长优势（每行一条）</label><textarea class="input" id="rc_l_benefits" style="height:130px">${esc(lines(l.benefits))}</textarea></div>
+       <div class="field" style="margin-bottom:10px"><label>开通流程（每行一步，格式：标题 | 说明）</label><textarea class="input" id="rc_l_process" style="height:110px">${esc(proc)}</textarea></div>
+       <div class="field" style="margin-bottom:14px"><label>团长返佣规则（每行一条）</label><textarea class="input" id="rc_l_rules" style="height:120px">${esc(lines(l.rulesItems))}</textarea></div>
+       <div class="card-h" style="padding:8px 0 6px;border:0"><h3>区域代理招募</h3></div>
+       <div class="grid-2 even" style="margin-bottom:10px">
+         <div class="field"><label>页面标签（heroLabel）</label><input class="input" id="rc_r_label" value="${escAttr(r.heroLabel || '')}"></div>
+         <div class="field"><label>页面主标题（heroTitle）</label><input class="input" id="rc_r_title" value="${escAttr(r.heroTitle || '')}"></div>
+       </div>
+       <div class="field" style="margin-bottom:10px"><label>页面副标题（heroSub）</label><input class="input" id="rc_r_sub" value="${escAttr(r.heroSub || '')}"></div>
+       <div class="field" style="margin-bottom:10px"><label>区域代理优势说明（leadText）</label><textarea class="input" id="rc_r_lead" style="height:70px">${esc(r.leadText || '')}</textarea></div>
+       <div class="field" style="margin-bottom:10px"><label>区域代理优势（每行一条）</label><textarea class="input" id="rc_r_benefits" style="height:140px">${esc(lines(r.benefits))}</textarea></div>
+       <div class="grid-2 even" style="margin-bottom:10px">
+         <div class="field"><label>津贴计算标题（calcTitle）</label><input class="input" id="rc_r_calctitle" value="${escAttr(r.calcTitle || '')}"></div>
+       </div>
+       <div class="field" style="margin-bottom:10px"><label>津贴计算说明（每行一条）</label><textarea class="input" id="rc_r_calcitems" style="height:110px">${esc(lines(r.calcItems))}</textarea></div>
+       <div class="field" style="margin-bottom:10px"><label>招募说明 / 补充文案（note）</label><textarea class="input" id="rc_r_note" style="height:150px">${esc(r.note || '')}</textarea></div>
+       <div class="field" style="margin-bottom:10px"><label>区域代理返佣规则（每行一条）</label><textarea class="input" id="rc_r_rules" style="height:120px">${esc(lines(r.rulesItems))}</textarea></div>`;
+    openDrawer('编辑招募内容', body, `<button class="btn ghost" onclick="closeDrawer()">取消</button><button class="btn primary" onclick="extSaveRecruitContent()">保存招募内容</button>`);
+  };
+  window.extSaveRecruitContent = function () {
+    const v = id => String((document.getElementById(id) || {}).value || '');
+    const splitLines = s => s.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    const payload = {
+      leader: {
+        contactNote: v('rc_l_note').trim(),
+        benefits: splitLines(v('rc_l_benefits')),
+        process: splitLines(v('rc_l_process')),
+        rulesItems: splitLines(v('rc_l_rules'))
+      },
+      region_agent: {
+        heroLabel: v('rc_r_label').trim(),
+        heroTitle: v('rc_r_title').trim(),
+        heroSub: v('rc_r_sub').trim(),
+        leadText: v('rc_r_lead').trim(),
+        benefits: splitLines(v('rc_r_benefits')),
+        calcTitle: v('rc_r_calctitle').trim(),
+        calcItems: splitLines(v('rc_r_calcitems')),
+        note: v('rc_r_note').trim(),
+        rulesItems: splitLines(v('rc_r_rules'))
+      }
+    };
+    window.AdminAPI.saveRecruitContent(payload).then(() => {
+      toast('招募内容已保存，小程序下次打开即生效');
+      closeDrawer();
+      Ext.reload('role-plans');
+    }).catch(e => { alert('保存失败：' + ((e && e.message) || e)); });
   };
 
   window.extPlanVersions = function (key) {
@@ -342,7 +406,7 @@
         `<select class="select" onchange="extSetF('agentStatus', this.value)"><option value="">全部状态</option>${Object.entries(AGENT_STATUS).map(([k, v]) => `<option value="${k}" ${F.agentStatus === k ? 'selected' : ''}>${v}</option>`).join('')}</select>`,
         `<input class="input" style="width:220px" placeholder="城市 / 代理商 / 方案" value="${escAttr(F.agentKw)}" onchange="extSetF('agentKw', this.value)">`
       ]) + H.table(['城市', '代理商', '状态', '有效期', '年度净佣金 KPI', '续费资格', '续费报价', '操作'], rows.length ? rows : [`<tr><td colspan="8" style="text-align:center;color:#8a96aa">暂无城市代理记录</td></tr>`]), { plain: true, sub: `筛选结果 ${items.length} / ${all.length} 家` }) +
-      H.note('年度 KPI 口径：授权城市内本地生活有效订单（已结算/已核销，退款与冲正不计）实际净佣金 C；不同城市等级执行不同年度净佣金 C 目标与有效订单门槛，且需无重大违规、无逾期欠款。区域代理津贴 = 平台实际分给用户/推客/团长的佣金（自购返利 + 分享佣金 + 团长管理津贴）× 10%，不是按订单净佣金 C 或平台留存计算。');
+      H.note('年度 KPI 口径：授权城市内本地生活有效订单（已结算/已核销，退款与冲正不计）实际净佣金 C；不同城市等级执行不同年度净佣金 C 目标与有效订单门槛，且需无重大违规、无逾期欠款。团长管理津贴 = 团内订单（自购返利 + 分享佣金）× 5%；区域代理津贴 =（自购返利 + 分享佣金 + 团长管理津贴）× 10%，不是按订单净佣金 C 或平台留存计算；区域代理津贴不计入小程序金豆余额、不参与金豆换钱或提现，在区域代理工作台按月对账并按约定统一结算，代理本人购买或分享按普通规则正常计算金豆。');
   };
 
   window.extRenewAgent = function (id) {

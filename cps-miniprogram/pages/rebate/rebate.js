@@ -111,12 +111,13 @@ Page({
       const meta = VERDICT_META[verdict] || VERDICT_META.not_found;
       const cards = normalized.map(productCard);
       const exact = verdict === 'has_rebate' || verdict === 'no_rebate';
+      const noRebate = verdict === 'no_rebate';
       const top = exact ? (cards[0] || null) : null;
       let list = [];
       if (verdict === 'similar' || verdict === 'keyword') {
         list = exact ? [] : cards.slice(0, 8);
       } else if (exact) {
-        list = cards.slice(1, 4);
+        list = cards.slice(1, noRebate ? 9 : 4);
       }
       const result = {
         verdict,
@@ -127,7 +128,7 @@ Page({
         summary: String(res.summary || ''),
         top,
         list,
-        listTitle: exact ? '同款其他可选' : '相似商品',
+        listTitle: exact ? (noRebate ? '同类相似商品' : '同款其他可选') : '相似商品',
         note: String(res.note || ''),
         sourcePlatform: res.sourcePlatform || ''
       };

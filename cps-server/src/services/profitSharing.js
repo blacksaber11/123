@@ -322,7 +322,8 @@ async function userOverview(ctx, user) {
   for (const o of orders) {
     const snap = o.commissionSnapshot || {};
     const roles = Array.isArray(snap.roles) ? snap.roles : [];
-    const mine = roles.filter(r => r && r.userId === user.id && r.type);
+    // 区域代理津贴不进小程序金豆 / 分账提现，仅在区域代理工作台对账并按约定结算，这里不展示
+    const mine = roles.filter(r => r && r.userId === user.id && r.type && r.type !== 'regional_award' && r.creditable !== false && r.payoutMode !== 'offline');
     if (!mine.length) continue;
     const reversed = ['refunded', 'reversed', 'cancelled'].includes(o.status);
     for (const r of mine) {

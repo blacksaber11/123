@@ -31,8 +31,14 @@ async function insertCashFlow(tx, { userId, type, deltaCents, balanceAfter, refI
   return id;
 }
 
+/** 非小程序金豆入账角色（区域代理津贴仅后台对账、按约定线下结算） */
+function isOfflineSettlementRole(role) {
+  return !!role && (role.creditable === false || role.payoutMode === 'offline' || role.type === 'regional_award');
+}
+
 async function refreshPendingBeans(tx, userId) {
-  // 待结算金豆仅汇总用户实际可领取的分润角色，每个订单角色只计一次
+  // 待结算金豆仅汇总用户实际可领取到小程序金豆账户的分润角色，每个订单角色只计一次；
+  // 区域代理津贴不在小程序金豆账户发放，也不计入待结算金豆（仅在区域代理后台对账、按约定结算）
   const seen = new Set();
   const orders = [];
   const addOrders = (list) => {
@@ -46,13 +52,7 @@ async function refreshPendingBeans(tx, userId) {
   if (userDoc && userDoc.leaderTeamId) {
     addOrders((await tx.findBy('orders', 'teamId', userDoc.leaderTeamId)).filter(o => o.leaderId === userId));
   }
-  // 区域运营奖（城市代理）与员工贡献归集：按订单归属字段补充待结算订单
-  try {
-    const regOrders = typeof tx.query === 'function'
-      ? ((await tx.query('orders', { where: { status: 'pending_review', regionalAgentId: userId }, limit: 2000 })).items || [])
-      : await tx.list('orders', { status: 'pending_review', regionalAgentId: userId });
-    addOrders(regOrders);
-  } catch {}
+  // 员工贡献归集：按订单归属字段补充待结算订单
   try {
     const empOrders = typeof tx.query === 'function'
       ? ((await tx.query('orders', { where: { status: 'pending_review', employeeOwnerUserId: userId }, limit: 2000 })).items || [])
@@ -65,12 +65,12 @@ async function refreshPendingBeans(tx, userId) {
     if (!snap || !Array.isArray(snap.roles)) continue;
     const roleKeys = new Set();
     for (const r of snap.roles) {
-      if (r.userId !== userId || !['buyer_self', 'share', 'leader_award', 'regional_award', 'employee_contribution'].includes(r.type)) continue;
+      if (r.userId !== userId || !['buyer_self', 'share', 'leader_award', 'employee_contribution'].includes(r.type)) continue;
+      if (isOfflineSettlementRole(r)) continue;
       if (o.buyerId === userId && r.type !== 'buyer_self') continue;
       if (r.type === 'buyer_self' && o.buyerId !== userId) continue;
       if (r.type === 'share' && (o.sharerId !== userId || o.buyerId === userId)) continue;
       if (r.type === 'leader_award' && o.leaderId !== userId) continue;
-      if (r.type === 'regional_award' && o.regionalAgentId !== userId) continue;
       if (r.type === 'employee_contribution' && o.employeeOwnerUserId !== userId) continue;
       const key = `${r.type}:${r.subKey || ''}`;
       if (roleKeys.has(key)) continue;
@@ -98,6 +98,12 @@ async function creditCommissions(tx, order, nowMs = Date.now()) {
     } catch (e) {
       if (e.code === 'CONFLICT') continue; // 已发放，幂等忽略
       throw e;
+    }
+    if (isOfflineSettlementRole(role)) {
+      // 区域代理津贴：金额由订单快照记录，在区域代理工作台对账并按约定结算；
+      // 不写入小程序金豆账户 / 待结算 / 现金余额 / 提现 / 金豆流水 / 分润流水（profit_flows 仅用于金豆计提），也不发入账通知
+      credited.push({ userId: role.userId, type: role.type, beans: 0, amountCents: role.amountCents, offline: true });
+      continue;
     }
     const { beans, cash } = await ensureAccounts(tx, role.userId, nowMs);
     const flowId = newId('pf');
@@ -150,7 +156,7 @@ async function creditCommissions(tx, order, nowMs = Date.now()) {
  * 退款冲正：独立负向流水 + 幂等；先扣可用金豆，不足转现金可用余额扣减（可形成负余额）。
  */
 async function reverseOrderCommissions(tx, order, nowMs = Date.now()) {
-  const flows = (await tx.findBy('profit_flows', 'orderId', order.id)).filter(f => ['buyer_self', 'share', 'leader_award', 'regional_award', 'employee_contribution'].includes(f.type) && f.status === 'settled');
+  const flows = (await tx.findBy('profit_flows', 'orderId', order.id)).filter(f => ['buyer_self', 'share', 'leader_award', 'employee_contribution'].includes(f.type) && f.status === 'settled' && !isOfflineSettlementRole(f));
   const reversed = [];
   const userBalances = new Map();
   for (const flow of flows) {
@@ -349,6 +355,7 @@ async function listCashAccount(ctx, user) {
 }
 
 module.exports = {
+  isOfflineSettlementRole,
   ensureAccounts, insertBeanFlow, insertCashFlow, refreshPendingBeans, creditCommissions,
   reverseOrderCommissions, getBeanAccount, listBeanFlows, exchangeBeans, adminAdjustBeans, listCashAccount
 };

@@ -41,7 +41,7 @@ const INDEX_DEFS = {
   admin_users: { username: { fields: ['username'], unique: true }, userId: { fields: ['userId'] } },
   user_sessions: { tokenHash: { fields: ['tokenHash'], unique: true } },
   admin_sessions: { tokenHash: { fields: ['tokenHash'], unique: true }, adminId: { fields: ['adminId'] } },
-  teams: { inviteCode: { fields: ['inviteCode'], unique: true }, leaderId: { fields: ['leaderId'] } },
+  teams: { inviteCode: { fields: ['inviteCode'], unique: true }, memberInviteCode: { fields: ['memberInviteCode'], unique: true }, leaderId: { fields: ['leaderId'] } },
   orders: {
     buyerId: { fields: ['buyerId'] },
     sharerId: { fields: ['sharerId'] },

@@ -154,7 +154,7 @@
           </view>
           <view class="tree-row" data-type="invite" bindtap="goSub">
             <view class="tree-ic" style="background:#E7F8F1"><icon name="team" color="teal" size="{{32}}" /></view>
-            <view class="tree-tx"><b>邀请好友</b><span>直邀有效用户 {{directInvites}} 人 · 邀请仅用于等级统计</span></view>
+            <view class="tree-tx"><b>邀请好友</b><span>直邀有效用户 {{validInvitees}} 人 · 15 天内下单计入归因与等级统计</span></view>
             <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
           </view>
           <view class="tree-row" data-type="rules" bindtap="goSub">

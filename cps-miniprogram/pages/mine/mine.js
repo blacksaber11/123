@@ -29,7 +29,6 @@ Page({
     statePill: '未开通推客',
     cityLabel: '定位中…',
     realNameText: '未实名',
-    earnedYuan: '0.00',
     savedYuan: '0.00',
     totalBeans: 0,
     beansText: '0',
@@ -43,22 +42,27 @@ Page({
   },
   onLoad() {
     share.init(this);
-    // 先用上次快照秒开页面，再后台刷新最新收益/订单数据，避免进入“我的”先闪一屏空白或未登录态
-    const cached = pageCache.get(mineKey());
-    if (cached) {
-      this._hasView = true;
-      this.setData(Object.assign({}, cached, { loading: false, acting: false }));
-    } else if (API.token) {
-      // 冷启动已恢复本地用户资料时先渲染头部，避免进入“我的”长时间空白
-      const u = API.user || {};
-      this.setData({
-        loading: false, loggedIn: true,
-        displayName: u.phone || u.nickname || '微信用户',
-        avatarUrl: u.avatar || '',
-        roleLabel: u.roleLabel || '普通用户',
-        realNameText: u.realNameVerified ? '已实名' : '未实名'
-      });
-    }
+    // 先用上次快照秒开页面：延后到转场开始后再恢复，避免 onLoad 同步读存储 + setData 阻塞切 Tab/转场
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      try {
+        const cached = pageCache.get(mineKey());
+        if (cached) {
+          this._hasView = true;
+          this.setData(Object.assign({}, cached, { loading: false, acting: false }));
+        } else if (API.token) {
+          // 冷启动已恢复本地用户资料时先渲染头部，避免进入“我的”长时间空白
+          const u = API.user || {};
+          this.setData({
+            loading: false, loggedIn: true,
+            displayName: u.phone || u.nickname || '微信用户',
+            avatarUrl: u.avatar || '',
+            roleLabel: u.roleLabel || '普通用户',
+            realNameText: u.realNameVerified ? '已实名' : '未实名'
+          });
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
   },
   onShow() {
     tabbar.setActive(this, 'mine');
@@ -107,7 +111,6 @@ Page({
         displayName: user.phone || user.nickname || '微信用户',
         statePill: statePill(p, emp),
         realNameText: user.realNameVerified ? '已实名' : '未实名',
-        earnedYuan: emp ? '0.00' : (Number(beans.availableBeans || 0) / 100).toFixed(2),
         savedYuan: emp ? '0.00' : Number(stats.savedYuan || 0).toFixed(2),
         totalBeans: emp ? 0 : Number(beans.totalEarnedBeans || 0),
         beansText: emp ? '0' : String(Number(beans.availableBeans || 0)),
@@ -145,12 +148,19 @@ Page({
   async loginNow() {
     if (this.data.acting) return;
     this.setData({ acting: true });
+    let loginOk = false;
     try {
       await API.login({ force: true });
+      loginOk = true;
       await this.refresh();
     } catch (e) {
       const msg = String((e && e.message) || '');
-      wx.showToast({ title: /[\u4e00-\u9fa5]/.test(msg) ? msg : '登录失败，请稍后重试', icon: 'none' });
+      if (loginOk) {
+        this.setData({ loggedIn: !!API.token, loading: false });
+        wx.showToast({ title: '登录成功，数据刷新失败，请稍后重试', icon: 'none' });
+      } else {
+        wx.showToast({ title: /[\u4e00-\u9fa5]/.test(msg) ? msg : '登录失败，请检查网络后重试', icon: 'none' });
+      }
     } finally {
       this.setData({ acting: false });
     }

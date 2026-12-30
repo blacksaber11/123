@@ -699,11 +699,76 @@ async function refreshTaobaoSession(ctx, channel, config, opts = {}) {
   };
 }
 
-const DEFAULT_JD_ELITE_IDS = [1, 3, 4, 10, 2, 8, 9];
+// 实测当前生效的京粉精选资源位（eliteId 101-426 为全量探测新增），合并去重扩大京东直连商品覆盖
+const DEFAULT_JD_ELITE_IDS = [1, 2, 3, 4, 8, 9, 10, 15, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 40, 41, 101, 108, 109, 110, 129, 153, 210, 213, 238, 341, 343, 406, 407, 426];
 
 function parseEliteIds(raw) {
   if (Array.isArray(raw)) return raw.map(Number).filter(n => Number.isInteger(n) && n > 0);
   return String(raw || '').split(/[,\s]+/).map(Number).filter(n => Number.isInteger(n) && n > 0);
+}
+
+/**
+ * 全量检索后的失效商品对账下架：仅处理指定渠道在架且非人工商品，
+ * 未出现在本轮上游完整返回集合中的商品置为 offline（reason=upstream_removed）。
+ * 防护：上游返回条数过少（低于当前在架的一定比例）时跳过，避免上游偶发不全导致误下架。
+ */
+async function offlineStaleChannelProducts(ctx, channelKey, writes, opts = {}) {
+  const now = opts.nowMs || Date.now();
+  const seen = new Set((writes || []).map(w => w && w.id).filter(Boolean));
+  if (!seen.size) return { skipped: true, reason: 'no_seen', seen: 0, active: 0, offline: 0 };
+  const fields = ['id', 'manual', 'title', 'platformItemId'];
+  const active = [];
+  const pageSize = 2000;
+  for (let offset = 0; offset < 60000; offset += pageSize) {
+    const res = await ctx.store.query('products', {
+      where: { status: 'active', channelKey },
+      fields, orderBy: 'sortWeight', orderDir: 'desc',
+      limit: pageSize, offset, skipCount: true,
+      forceIndex: 'idx_products_status_channel_sort', maxExecutionMs: 5000
+    });
+    const items = (res && res.items) || [];
+    active.push(...items);
+    if (items.length < pageSize) break;
+  }
+  const rawRatio = Number(opts.minSeenRatio);
+  const minRatio = Number.isFinite(rawRatio) && rawRatio > 0 ? Math.min(1, rawRatio) : 0.6;
+  if (active.length && seen.size < active.length * minRatio) {
+    return { skipped: true, reason: 'seen_too_few', seen: seen.size, active: active.length, offline: 0 };
+  }
+  const stale = active.filter(p => p && !p.manual && !seen.has(p.id));
+  let offline = 0;
+  const batchSize = 200;
+  const patch = { status: 'offline', offlineReason: 'upstream_removed', offlineAt: now, updatedAt: now };
+  for (let i = 0; i < stale.length; i += batchSize) {
+    const batch = stale.slice(i, i + batchSize);
+    let applied = 0;
+    try {
+      await ctx.store.transaction(async (tx) => {
+        for (const old of batch) {
+          const cur = await tx.get('products', old.id);
+          if (cur && cur.status === 'active' && !cur.manual) {
+            await tx.update('products', cur.id, patch, { expectedVersion: cur._v });
+            applied += 1;
+          }
+        }
+      });
+      offline += applied;
+    } catch (e) {
+      // 整批回滚（通常是巡检等任务并发更新导致个别商品版本冲突）：降级为逐条下架，单条冲突重试一次
+      for (const old of batch) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const cur = await ctx.store.get('products', old.id);
+            if (!cur || cur.status !== 'active' || cur.manual) break;
+            await ctx.store.update('products', old.id, patch, { expectedVersion: cur._v });
+            offline += 1;
+            break;
+          } catch (err) { /* 单条冲突忽略，下一轮巡检/同步再处理 */ }
+        }
+      }
+    }
+  }
+  return { seen: seen.size, active: active.length, stale: stale.length, offline };
 }
 
 /** 拉取并同步单个直连渠道的在售商品（直连优先、减少聚合抽佣补位类目） */
@@ -746,6 +811,22 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
       aggregate.upserted = applied.upserted || 0;
       aggregate.skipped = applied.skipped || 0;
     }
+    // 全量检索后对账：上游资源位已不再返回的在架商品下架（无效/已下架/过期），仅在所有资源位都成功时执行
+    if (opts.reconcileOffline && writes.length) {
+      const eliteErrors = Object.entries(aggregate.byElite || {}).filter(([, v]) => v && v.error);
+      if (!eliteErrors.length) {
+        try {
+          aggregate.reconcile = await offlineStaleChannelProducts(ctx, key, writes, {
+            now: opts.nowMs || Date.now(),
+            ...(typeof opts.reconcileOffline === 'object' && opts.reconcileOffline ? opts.reconcileOffline : {})
+          });
+        } catch (e) {
+          aggregate.reconcile = { error: (e && e.message) || String(e) };
+        }
+      } else {
+        aggregate.reconcile = { skipped: true, reason: 'elite_errors', errors: eliteErrors.map(([k, v]) => `${k}:${v.error}`).slice(0, 5) };
+      }
+    }
     return aggregate;
   }
   const config = { ...plainChannelConfig(ctx, channel), ...(opts.configOverride || {}) };
@@ -753,7 +834,7 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
   if (missing.length) throw new Error(`渠道 ${key} 缺少必要配置：${missing.join('、')}`);
   const endpoint = opts.endpoint || resolveEndpoint(adapter, config);
   const pageSize = Math.max(1, Math.min(100, Number(opts.pageSize) || 20));
-  const maxPages = Math.max(1, Math.min(150, Number(opts.maxPages) || 2));
+  const maxPages = Math.max(1, Math.min(250, Number(opts.maxPages) || 2));
   const delayMs = Math.max(0, Math.min(2000, Number(opts.delayMs) || 0));
   const now = opts.nowMs || Date.now();
   const platform = adapter.productPlatform || (channel && channel.shortName) || key;
@@ -765,6 +846,8 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
   let page = 1;
   let searchId = opts.searchId || '';
   const seen = new Set();
+  const seenIds = new Set();
+  let completed = false;
   // 上游明确标记「已下架 / 不可售」的商品 externalId：供同城目录同步把本地旧商品一并下架
   const unavailableIds = [];
   const deferWrites = opts.deferWrites === true;
@@ -799,7 +882,7 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
       }
     }
     if (!res) throw lastErr || new Error('上游商品接口请求失败');
-    if (res.noResult) break;
+    if (res.noResult) { completed = true; break; }
     pages = page;
     const items = (res && Array.isArray(res.items)) ? res.items : [];
     fetched += items.length;
@@ -822,6 +905,7 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
       const limitKm = sceneLimit > 0 ? sceneLimit : maxDistanceKm;
       if (limitKm && norm.distanceKm != null && Number.isFinite(Number(norm.distanceKm)) && Number(norm.distanceKm) > limitKm) { filtered += 1; continue; }
       const id = `${key}_${idPrefix ? idPrefix + '_' : ''}${norm.externalId}`.slice(0, 80);
+      seenIds.add(id);
       const priceCents = Math.max(0, Number(norm.priceCents) || 0);
       const commissionCents = Math.max(0, Number(norm.commissionCents) || 0);
       const common = {
@@ -880,7 +964,10 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
       const existing = await ctx.store.get('products', id);
       if (existing) {
         if (existing.status === 'deleted' || existing.manual) continue;
-        await ctx.store.update('products', id, common, { expectedVersion: existing._v });
+        // 上游仍在售：历史因巡检/临时失效下架的商品必须恢复在架，避免商品池只减不增
+        await ctx.store.update('products', id, {
+          ...common, status: 'active', offlineReason: null, offlineAt: null
+        }, { expectedVersion: existing._v });
       } else {
         await ctx.store.insert('products', id, {
           id, ...common, emoji: '🛍️', tags: (common.tags && common.tags.length ? common.tags : ['直连同步']), status: 'active', createdAt: now
@@ -888,6 +975,8 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
       }
       upserted += 1;
     }
+    // 末页判定：hasMore=false 或本页不足一页，视为本轮枚举完整（供失效商品对账下架使用）
+    if (!res.hasMore || items.length < pageSize) completed = true;
     if (!res || !res.hasMore || items.length === 0 || newOnPage === 0) break;
     // searchId 作为会话标识透传（多业务供给翻页期间通常保持不变），按 pageNo 翻页；
     // 本页没有新商品（newOnPage=0）时停止，避免上游忽略分页导致重复拉取同一页
@@ -896,7 +985,23 @@ async function syncChannelProducts(ctx, channel, opts = {}) {
     if (delayMs) await new Promise(r => setTimeout(r, delayMs));
     page += 1;
   }
-  return { channelKey: key, pages, fetched, upserted, skippedItems, filtered, pendingWrites, unavailableIds };
+  const result = { channelKey: key, pages, fetched, upserted, skippedItems, filtered, pendingWrites, unavailableIds, completed };
+  // 全量枚举类渠道（如香折联盟）同步后对账：上游已移除的在架商品下架；仅在完整枚举且未截断时执行
+  if (opts.reconcileOffline && seenIds.size) {
+    if (!completed) {
+      result.reconcile = { skipped: true, reason: 'incomplete_enumeration' };
+    } else if (!deferWrites) {
+      try {
+        result.reconcile = await offlineStaleChannelProducts(ctx, key, Array.from(seenIds).map(id => ({ id })), {
+          now: opts.nowMs || Date.now(),
+          ...(typeof opts.reconcileOffline === 'object' && opts.reconcileOffline ? opts.reconcileOffline : {})
+        });
+      } catch (e) {
+        result.reconcile = { error: (e && e.message) || String(e) };
+      }
+    }
+  }
+  return result;
 }
 
 /** 批量落库商品写入（分批事务）：供同城目录/直连商品一次同步多路供给后统一提交，避免超大单事务长时间锁表影响线上请求 */
@@ -914,7 +1019,7 @@ async function applyProductWrites(ctx, items, batchSize = 300, opts = {}) {
       // 批量多行写入：商品表单条插入需维护 20+ 个索引，逐条写入单城需数分钟，批量写入可缩短到秒级
       const r = await ctx.store.bulkUpsert('products', batch.map(item => ({
         id: item.id,
-        patch: item.common,
+        patch: { ...item.common, status: 'active', offlineReason: null, offlineAt: null },
         insert: () => ({
           ...item.common, emoji: '🛍️', tags: (item.common.tags && item.common.tags.length ? item.common.tags : ['直连同步']), status: 'active', createdAt: item.common.updatedAt || Date.now()
         })
@@ -939,7 +1044,9 @@ async function applyProductWrites(ctx, items, batchSize = 300, opts = {}) {
         const existing = await tx.get('products', item.id);
         if (existing) {
           if (existing.status === 'deleted' || existing.manual) { skipped += 1; continue; }
-          await tx.update('products', item.id, item.common, { expectedVersion: existing._v });
+          await tx.update('products', item.id, {
+            ...item.common, status: 'active', offlineReason: null, offlineAt: null
+          }, { expectedVersion: existing._v });
         } else {
           await tx.insert('products', item.id, {
             id: item.id, ...item.common, emoji: '🛍️', tags: (item.common.tags && item.common.tags.length ? item.common.tags : ['直连同步']), status: 'active', createdAt: item.common.updatedAt || Date.now()
@@ -998,6 +1105,7 @@ module.exports = {
   describeChannel,
   syncChannelOrders,
   syncChannelProducts,
+  offlineStaleChannelProducts,
   applyProductWrites,
   syncChannel,
   syncAllChannels,

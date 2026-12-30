@@ -42,8 +42,8 @@
         <view class="benefit-board">
           <view class="bw">
             <text>可用金豆</text>
-            <b class="hl">¥{{earnedYuan}}</b>
-            <em>{{beansText}} 金豆可用</em>
+            <b class="hl">{{beansText}}</b>
+            <em>金豆可用</em>
           </view>
           <view class="bw">
             <text>累计已省</text>

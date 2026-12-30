@@ -395,32 +395,53 @@ async function jobSyncHaojingkeProducts(ctx) {
     const res = await channelSync.syncChannelProducts(ctx, { ...ch, key: 'haojingke' }, {
       pageSize: 100, maxPages: 60, delayMs: 80, deferWrites: true
     });
-    const applied = await channelSync.applyProductWrites(ctx, res.pendingWrites || [], 300, { pauseMs: 150 });
+    const writes = res.pendingWrites || [];
+    const applied = await channelSync.applyProductWrites(ctx, writes, 300, { pauseMs: 150 });
+    let reconcile = null;
+    if (writes.length && res.completed === true) {
+      try {
+        reconcile = await channelSync.offlineStaleChannelProducts(ctx, 'haojingke', writes.map(w => ({ id: w.id })), { minSeenRatio: 0.5 });
+      } catch (e) {
+        reconcile = { error: (e && e.message) || String(e) };
+      }
+    } else if (writes.length) {
+      reconcile = { skipped: true, reason: 'incomplete_enumeration' };
+    }
     const summary = {
       channelKey: 'haojingke', fetched: res.fetched || 0, upserted: applied.upserted || 0,
-      pages: res.pages || 0, skippedItems: res.skippedItems || 0
+      pages: res.pages || 0, skippedItems: res.skippedItems || 0,
+      offline: Number(reconcile && reconcile.offline) || 0, reconcile
     };
+    const hjkHasError = !!(res.errors && res.errors.length);
     await recordJobRun(ctx, 'haojingke_sync', summary, {
-      channelKey: 'haojingke', status: summary.upserted > 0 || summary.fetched === 0 ? 'success' : 'error',
+      channelKey: 'haojingke', status: hjkHasError ? 'error' : 'success',
       actorId: 'scheduler',
-      note: String(`香折联盟拼多多商品同步 ${summary.upserted} 个（拉取 ${summary.fetched} 条 / ${summary.pages} 页）`).slice(0, 300)
+      note: String(`香折联盟拼多多商品全量检索：上新/更新 ${summary.upserted} 个（拉取 ${summary.fetched} 条 / ${summary.pages} 页${summary.offline ? `，下架失效 ${summary.offline} 个` : ''}${reconcile && reconcile.skipped ? `，失效对账跳过(${reconcile.reason})` : ''}${reconcile && reconcile.error ? `，对账异常(${reconcile.error})` : ''}）`).slice(0, 300)
     });
     return summary;
   });
 }
 
-async function jobSyncJdProducts(ctx) {
+async function jobSyncJdProducts(ctx, opts = {}) {
   if (!ctx.config.liveChannelCalls) return { skipped: true, reason: 'live_disabled' };
   return withLock(ctx, 'job:sync_jd_products', 20 * 60000, async () => {
     const ch = await ctx.store.get('channels', 'jd');
     if (!ch || ch.status !== 'connected' || ch.guideOnly) return { skipped: true, reason: 'channel_not_connected' };
     const res = await channelSync.syncChannel(ctx, { ...ch, key: 'jd' }, {
-      includeProducts: true, pageSize: 50, maxPages: 100, multiElite: true
+      includeProducts: true, pageSize: 50, maxPages: 250, multiElite: true, reconcileOffline: true
     });
     const products = res.products || null;
+    const rec = (products && products.reconcile) || {};
+    const offlineCount = Number(rec.offline) || 0;
+    const eliteFailed = !!(rec.skipped && rec.reason === 'elite_errors');
+    const failed = !!(products && products.error) || eliteFailed;
     await recordJobRun(ctx, 'jd_product_sync', { products, fetched: res.fetched || 0 }, {
-      channelKey: 'jd', status: products && products.error ? 'error' : 'success', actorId: 'scheduler',
-      note: String(products ? (products.error ? `京东直连商品同步失败：${products.error}` : `京东直连商品同步 ${products.upserted || 0} 个（跳过 ${products.skipped || 0}）`) : '京东直连商品同步完成').slice(0, 300)
+      channelKey: 'jd', status: failed ? 'error' : 'success', actorId: opts.actorId || 'scheduler',
+      note: String(products
+        ? (products.error
+          ? `京东直连商品同步失败：${products.error}`
+          : `京东直连商品全量检索：上新/更新 ${products.upserted || 0} 个（跳过未变化 ${products.skipped || 0}${offlineCount ? `，下架失效 ${offlineCount} 个` : ''}${rec.error ? `，失效对账异常(${rec.error})` : (rec.skipped ? `，失效对账跳过(${rec.reason}${eliteFailed && rec.errors && rec.errors[0] ? ':' + String(rec.errors[0]).slice(0, 60) : ''})` : '')}）`)
+        : '京东直连商品同步完成').slice(0, 300)
     });
     /* 商品缓存采用短 TTL + stale-while-revalidate，同步后不暴力清空 catalog: 前缀，避免同步期间缓存持续失效 */
     return res;
@@ -506,8 +527,13 @@ async function jobJutuikeCommissionRefresh(ctx) {
  */
 async function jobChannelPriorityCheck(ctx) {
   const channelPriority = require('./services/channelPriority');
+  const channelPool = require('./services/channelPool');
   return withLock(ctx, 'job:channel_priority_check', 15 * 60000, async () => {
-    const res = await channelPriority.auditChannelPriority(ctx, { perChannel: 400 });
+    const winners = await channelPool.getWinnerMap(ctx).catch(() => null);
+    const res = await channelPriority.auditChannelPriority(ctx, {
+      perChannel: 400,
+      winnerFor: channelPool.makeWinnerFor(winners)
+    });
     const now = Date.now();
     try {
       await ctx.store.transaction(async (tx) => {
@@ -626,9 +652,66 @@ async function jobChannelWatch(ctx, opts = {}) {
   });
 }
 
+const JOB_FAIL_TITLE_PREFIX = '定时任务失败：';
+/** 启动补跑包装名（xxx_startup）与定时任务名归并为同一任务，避免告警重复 */
+function baseJobName(name) {
+  return String(name || '').replace(/_startup$/, '');
+}
+
+async function listOpenJobFailureAlerts(ctx, baseName) {
+  const r = await ctx.store.query('alerts', { where: { status: 'open' }, limit: 200, offset: 0 });
+  const items = (r && r.items) || [];
+  return items.filter(a => a && typeof a.title === 'string' && (baseName
+    ? a.title === `${JOB_FAIL_TITLE_PREFIX}${baseName}`
+    : a.title.startsWith(JOB_FAIL_TITLE_PREFIX)));
+}
+
+/** 任务失败告警：同一任务只保留一条 open 告警并累加失败次数，避免重复堆积；任务下次成功自动闭环 */
 async function jobReportFailure(ctx, name, error) {
+  const base = baseJobName(name);
+  const title = `${JOB_FAIL_TITLE_PREFIX}${base}`;
+  const detail = String((error && error.message) || error || '').slice(0, 300);
+  const now = Date.now();
   try {
-    await ctx.store.insert('alerts', newId('alt'), { level: 'error', title: `定时任务失败：${name}`, detail: String(error && error.message || error).slice(0, 300), status: 'open', createdAt: Date.now() });
+    const open = await listOpenJobFailureAlerts(ctx, base);
+    if (open.length) {
+      const keep = open[0];
+      const extras = open.slice(1);
+      await ctx.store.transaction(async (tx) => {
+        await tx.update('alerts', keep.id, {
+          detail,
+          failCount: (Number(keep.failCount) || 1) + 1,
+          lastAt: now,
+          updatedAt: now
+        }, { expectedVersion: keep._v });
+        for (const a of extras) {
+          await tx.update('alerts', a.id, {
+            status: 'resolved', resolvedBy: 'scheduler_dedupe', resolvedAt: now, updatedAt: now
+          }, { expectedVersion: a._v });
+        }
+      });
+      return;
+    }
+    await ctx.store.insert('alerts', newId('alt'), {
+      level: 'error', title, detail, failCount: 1, lastAt: now, status: 'open', createdAt: now, updatedAt: now
+    });
+  } catch {}
+}
+
+/** 任务成功后自动闭环该任务的失败告警 */
+async function jobClearFailure(ctx, name) {
+  const base = baseJobName(name);
+  try {
+    const open = await listOpenJobFailureAlerts(ctx, base);
+    if (!open.length) return;
+    const now = Date.now();
+    await ctx.store.transaction(async (tx) => {
+      for (const a of open) {
+        await tx.update('alerts', a.id, {
+          status: 'resolved', resolvedBy: 'scheduler', resolvedAt: now, updatedAt: now
+        }, { expectedVersion: a._v });
+      }
+    });
   } catch {}
 }
 
@@ -682,6 +765,118 @@ async function jobProductPatrol(ctx, opts = {}) {
       actorId: opts.actorId || 'scheduler'
     });
     return { skipped: false, ...res };
+  });
+}
+
+async function latestJobSuccessAt(ctx, type) {
+  try {
+    const r = await ctx.store.query('job_runs', {
+      where: { type }, orderBy: 'createdAt', orderDir: 'desc', limit: 5, offset: 0, skipCount: true
+    });
+    const hit = ((r && r.items) || []).find(it => it && (it.status === 'success' || it.status == null));
+    return hit ? Number(hit.createdAt) || 0 : 0;
+  } catch (e) { return 0; }
+}
+
+function summarizeMaintenanceStep(key, res) {
+  const r = res || {};
+  if (r.skipped) return { skipped: true, skippedReason: r.reason || '', note: '' };
+  if (key === 'jd') {
+    const p = r.products || {};
+    const rec = p.reconcile || {};
+    const upserted = Number(p.upserted) || 0;
+    const offline = Number(rec.offline) || 0;
+    return { upserted, offline, note: `更新${upserted}/下架${offline}` };
+  }
+  if (key === 'taobao') {
+    const upserted = Number(r.upserted) || 0;
+    const offline = Number(r.offlineJutuike) || 0;
+    return { upserted, offline, mode: r.mode || '', note: `更新${upserted}/下架重复${offline}` };
+  }
+  if (key === 'pdd') {
+    const upserted = Number(r.upserted) || 0;
+    const offline = Number(r.offlineOld) || 0;
+    return { upserted, offline, note: `更新${upserted}/下架${offline}` };
+  }
+  if (key === 'haojingke') {
+    const upserted = Number(r.upserted) || 0;
+    const offline = Number(r.offline) || 0;
+    return { upserted, offline, note: `更新${upserted}/下架${offline}` };
+  }
+  if (key === 'meituan') {
+    const refreshed = Array.isArray(r.refreshed) ? r.refreshed.length : 0;
+    const upserted = Number(r.upserted) || 0;
+    return { upserted, offline: 0, refreshed, note: `城市${refreshed}/更新${upserted}` };
+  }
+  return {};
+}
+
+/**
+ * 商品库定期维护（每 15 分钟检查一次，各渠道按到期时间触发）：
+ * - 京东直连（6h）：36 个京粉精选资源位全量检索，上新/更新/下架失效对账（京粉接口限额 5000 次/天，单轮约 700 次）；
+ * - 淘宝（4h）：轮换类目关键词直连检索，上新/更新，自动下架已由直连替代的聚推客旧商品（直连不可用回退聚推客）；
+ * - 拼多多（6h）：聚推客 pdd 源全分类检索（自带失效下架）+ 香折联盟全量检索（上新/更新/失效对账下架）；
+ * - 美团（45min）：热门城市目录同步（更新价格/销量，下架上游不可售商品）；全部城市每天由 daily_refresh 兜底刷新；
+ * - 渠道池比较：每轮检查到期池，刷新各「场景+平台」winner，用户端目录选源与转链自动优先 winner。
+ * 商品抽样巡检（product_patrol，每 10 分钟）与同款最低价标注继续由既有任务负责。
+ */
+async function jobProductLibraryMaintenance(ctx, opts = {}) {
+  if (!ctx.config.liveChannelCalls && !opts.force) return { skipped: true, reason: 'live_disabled' };
+  return withLock(ctx, 'job:product_library_maintenance', 60 * 60000, async () => {
+    const now = Date.now();
+    const out = { checkedAt: now, jd: null, taobao: null, pdd: null, haojingke: null, meituan: null, pool: null, errors: [] };
+    const minMs = 10 * 60000;
+    const iv = (v, def) => Math.max(minMs, Number(v) || def);
+    const plan = [
+      { key: 'jd', type: 'jd_product_sync', interval: iv(opts.jdIntervalMs, 6 * 3600 * 1000), fn: () => jobSyncJdProducts(ctx, opts) },
+      { key: 'taobao', type: 'ecommerce_sync', interval: iv(opts.taobaoIntervalMs, 4 * 3600 * 1000), fn: () => jobSyncJutuikeEcommerce(ctx, opts) },
+      { key: 'pdd', type: 'pdd_sync', interval: iv(opts.pddIntervalMs, 6 * 3600 * 1000), fn: () => jobSyncJutuikePddProducts(ctx, opts) },
+      { key: 'haojingke', type: 'haojingke_sync', interval: iv(opts.haojingkeIntervalMs, 6 * 3600 * 1000), fn: () => jobSyncHaojingkeProducts(ctx, opts) },
+      { key: 'meituan', type: 'hot_city_refresh', interval: iv(opts.meituanIntervalMs, 45 * 60000), fn: () => jobHotCityRefresh(ctx, opts) }
+    ];
+    for (const step of plan) {
+      const forceThis = opts.forceAll === true || (step.key === 'jd' && opts.forceJd === true);
+      const last = await latestJobSuccessAt(ctx, step.type);
+      if (!forceThis && last > 0 && now - last < step.interval) {
+        out[step.key] = { skipped: true, reason: 'recently_synced', lastRunAt: last };
+        continue;
+      }
+      const t0 = Date.now();
+      try {
+        const res = await step.fn();
+        out[step.key] = { ok: true, elapsedMs: Date.now() - t0, ...summarizeMaintenanceStep(step.key, res) };
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        out[step.key] = { ok: false, elapsedMs: Date.now() - t0, error: msg };
+        out.errors.push(`${step.key} 维护失败：${msg}`);
+      }
+    }
+    // 渠道池到期比较（按各池 intervalMinutes 自动判定是否到期：电商 2h、外卖/闪购 30min 等）
+    try {
+      const poolRes = await jobChannelPoolCompare(ctx);
+      out.pool = {
+        compared: (poolRes && poolRes.compared) || 0,
+        results: ((poolRes && poolRes.results) || []).map(r => ({
+          key: r.key, winner: r.winner, winnerName: r.winnerName, winnerScore: r.winnerScore
+        }))
+      };
+    } catch (e) {
+      out.errors.push(`渠道池比较失败：${(e && e.message) || e}`);
+    }
+    const labels = { jd: '京东', taobao: '淘宝', pdd: '拼多多', haojingke: '香折拼多多', meituan: '美团' };
+    const actedKeys = ['jd', 'taobao', 'pdd', 'haojingke', 'meituan'].filter(k => out[k] && out[k].ok && !out[k].skipped);
+    const poolActed = !!(out.pool && out.pool.compared > 0);
+    if (actedKeys.length || poolActed || out.errors.length) {
+      await recordJobRun(ctx, 'product_library_maintenance', {
+        steps: { jd: out.jd, taobao: out.taobao, pdd: out.pdd, haojingke: out.haojingke, meituan: out.meituan },
+        pool: out.pool, errors: out.errors.slice(0, 5)
+      }, {
+        status: out.errors.length ? 'error' : 'success',
+        actorId: opts.actorId || 'scheduler',
+        note: String(`商品库维护：${actedKeys.length ? actedKeys.map(k => `${labels[k]}${out[k].note ? '(' + out[k].note + ')' : ''}`).join('、') : '各渠道未到期'}；渠道池比较 ${out.pool ? out.pool.compared : 0} 组${out.errors.length ? '；' + out.errors.slice(0, 2).join('；') : ''}`).slice(0, 300)
+      });
+    }
+    return out;
   });
 }
 
@@ -796,7 +991,13 @@ function createScheduler(ctx, opts = {}) {
     // 修复：调度器启动后应正常执行任务；仅在已停止或同一任务上次尚未结束时跳过
     if (!running || inflight.has(name)) return;
     inflight.add(name);
-    try { await fn(); } catch (e) { await jobReportFailure(ctx, name, e); console.error(JSON.stringify({ level: 'error', job: name, message: e.message })); }
+    try {
+      await fn();
+      await jobClearFailure(ctx, name);
+    } catch (e) {
+      await jobReportFailure(ctx, name, e);
+      console.error(JSON.stringify({ level: 'error', job: name, message: e.message }));
+    }
     finally { inflight.delete(name); }
   };
   return {
@@ -813,18 +1014,12 @@ function createScheduler(ctx, opts = {}) {
       timers.push(setInterval(wrap('jutuike_delayed_orders', () => jobJutuikeDelayedOrders(ctx)), Math.max(60000, intervalMs * 180)));
       // 聚推客长尾佣金刷新（6 小时一次）：回查延迟结算/零佣金订单，真实佣金回传后自动重算
       timers.push(setInterval(wrap('jutuike_commission_refresh', () => jobJutuikeCommissionRefresh(ctx)), Math.max(60000, intervalMs * 360)));
-      // 京东直连商品每天同步一次（30 页 × 50 条），低频拉取降低服务器与上游接口负载
-      timers.push(setInterval(wrap('sync_jd_products', () => jobSyncJdProducts(ctx)), Math.max(60000, intervalMs * 1440)));
-      // 淘宝商品每 12 小时同步一次：淘宝联盟直连优先，直连不可用时自动回退聚推客聚合
-      timers.push(setInterval(wrap('sync_taobao_products', () => jobSyncJutuikeEcommerce(ctx)), Math.max(60000, intervalMs * 240)));
+      // 商品库定期维护（每 15 分钟检查到期渠道）：京东 6h / 淘宝 4h / 拼多多 6h（聚推客+香折）/ 美团热门城市 45min + 渠道池到期比较选优
+      timers.push(setInterval(wrap('product_library_maintenance', () => jobProductLibraryMaintenance(ctx)), Math.max(60000, intervalMs * 15)));
       // 聚推客京东聚合商品（补位直连未覆盖 SKU）：每天同步一次，分页限速 + 分批事务
       timers.push(setInterval(wrap('sync_jutuike_jd', () => jobSyncJutuikeJdProducts(ctx)), Math.max(60000, intervalMs * 1440)));
       // 抖音电商（精选联盟/穿山甲 CPS）+ 抖音团购：每 12 小时低频同步一次，未开通权限时自动跳过
       timers.push(setInterval(wrap('sync_douyin_products', () => jobSyncDouyinProducts(ctx)), Math.max(60000, intervalMs * 720)));
-      // 拼多多（聚推客聚合 pdd 源，免前置费用）：每 12 小时同步一次，作为电商拼多多频道主供给
-      timers.push(setInterval(wrap('sync_jutuike_pdd', () => jobSyncJutuikePddProducts(ctx)), Math.max(60000, intervalMs * 720)));
-      // 香折联盟拼多多（免费开放 API，备用/主渠道比价）：每 6 小时同步一次
-      timers.push(setInterval(wrap('sync_haojingke', () => jobSyncHaojingkeProducts(ctx)), Math.max(60000, intervalMs * 360)));
       // 渠道变动巡检 / 风险修复：每分钟检查是否到达后台配置的巡检周期
       timers.push(setInterval(wrap('channel_watch', () => jobChannelWatch(ctx)), 60000));
       // 渠道优先级巡检（30 分钟一次）：直连优先 + 同层净佣金最高选源核对
@@ -837,8 +1032,6 @@ function createScheduler(ctx, opts = {}) {
       timers.push(setInterval(wrap('product_patrol', () => jobProductPatrol(ctx)), Math.max(60000, intervalMs * 10)));
       // 每日核对与刷新：每天凌晨 3 点后执行一次（活动全量核验 + 商品价格核对 + 本地城市目录刷新）
       timers.push(setInterval(wrap('daily_refresh', () => jobDailyRefresh(ctx)), Math.max(60000, intervalMs * 30)));
-      // 热门城市高频刷新：每 45 分钟一轮（45 分钟内已刷新城市自动跳过），保证热门城市门店/套餐价格更及时
-      timers.push(setInterval(wrap('hot_city_refresh', () => jobHotCityRefresh(ctx)), Math.max(60000, intervalMs * 45)));
       // 上下级绑定过期检查：15 天内未使用小程序下单自动解绑为无归属账号
       timers.push(setInterval(wrap('expire_invite_relations', () => jobExpireInviteRelations(ctx)), Math.max(60000, intervalMs * 10)));
       // 区域代理/团长年度维护：到期释放城市、禁用伙伴账号、到期前 30 天提醒
@@ -874,11 +1067,11 @@ function createScheduler(ctx, opts = {}) {
           } catch {}
         }, delayMs);
       };
-      catchUp('sync_jd_products_startup', 'jd_product_sync', 24 * 3600 * 1000, 60000, () => jobSyncJdProducts(ctx));
+      catchUp('sync_jd_products_startup', 'jd_product_sync', 6 * 3600 * 1000, 60000, () => jobSyncJdProducts(ctx));
       catchUp('sync_jutuike_jd_startup', 'jutuike_jd_sync', 24 * 3600 * 1000, 180000, () => jobSyncJutuikeJdProducts(ctx));
       catchUp('sync_jutuike_ecommerce_startup', 'ecommerce_sync', 4 * 3600 * 1000, 300000, () => jobSyncJutuikeEcommerce(ctx));
       catchUp('sync_douyin_products_startup', 'douyin_sync', 12 * 3600 * 1000, 360000, () => jobSyncDouyinProducts(ctx));
-      catchUp('sync_jutuike_pdd_startup', 'pdd_sync', 12 * 3600 * 1000, 300000, () => jobSyncJutuikePddProducts(ctx));
+      catchUp('sync_jutuike_pdd_startup', 'pdd_sync', 6 * 3600 * 1000, 300000, () => jobSyncJutuikePddProducts(ctx));
       catchUp('sync_haojingke_startup', 'haojingke_sync', 6 * 3600 * 1000, 420000, () => jobSyncHaojingkeProducts(ctx));
       catchUp('product_patrol_startup', 'product_patrol', 10 * 60 * 1000, 120000, () => jobProductPatrol(ctx));
       catchUp('jutuike_delayed_orders_startup', 'jutuike_order_backfill', 3 * 3600 * 1000, 240000, () => jobJutuikeDelayedOrders(ctx));
@@ -898,5 +1091,5 @@ module.exports = {
   acquireLock, withLock, jobSettleDueOrders, jobRetryDeadLetters, jobReplayPendingWebhooks, jobCleanupNonces,
   jobMonthlyLeaderReview, jobSyncJutuikeEcommerce, jobSyncJutuikeJdProducts, jobSyncJutuikePddProducts, jobSyncHaojingkeProducts, jobSyncJdProducts, jobSyncDouyinProducts, jobSyncChannels, jobJutuikeDelayedOrders, jobJutuikeCommissionRefresh, jobChannelPriorityCheck, jobChannelPoolCompare, jobChannelWatch,
   jobMaintainActivities, jobDailyRefresh, jobHotCityRefresh, jobExpireInviteRelations, jobRegionAgentMaintenance, jobRefreshProductStats, jobAutoPayoutWithdraws,
-  jobProductPatrol, createScheduler
+  jobProductPatrol, jobProductLibraryMaintenance, jobReportFailure, jobClearFailure, createScheduler
 };

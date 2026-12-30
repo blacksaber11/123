@@ -557,3 +557,92 @@ html.no-auth .app{display:none}
 .um-dash-map { background: radial-gradient(circle at 48% 40%, #fbfdff 0%, #f3f7fc 60%, #eaf1f9 100%); border-radius: 12px; padding: 2px 6px; }
 .um-dash-map .um-map-svg { max-height: 360px; }
 .um-dash-side { min-width: 0; }
+
+/* ===== 区域代理工作台 · 对账管理 & 移动端适配 ===== */
+.p-side-toggle { display: none; }
+.p-side-backdrop { display: none; }
+.p-recon-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; padding: 12px 16px; border-bottom: 1px solid #eef2f8; background: #fcfdff; }
+.p-recon-filters .field { margin: 0; }
+.p-recon-filters .select, .p-recon-filters .input { min-width: 116px; }
+.p-recon-tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 650; }
+.p-recon-tag.done { background: #eaf8f1; color: #12805c; }
+.p-recon-tag.open { background: #fff6e8; color: #b46a10; }
+.p-recon-tag.none { background: #f1f4f9; color: #7a869c; }
+.p-recon-export { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 900px) {
+  body.partner-page .app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-height: 0; }
+  body.partner-page .side {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 170;
+    width: min(284px, 84vw); height: 100vh; height: 100dvh;
+    transform: translateX(-105%); visibility: hidden;
+    transition: transform .22s ease, visibility .22s ease;
+    box-shadow: 12px 0 40px rgba(15,23,42,.25); overflow-y: auto; -webkit-overflow-scrolling: touch;
+  }
+  body.partner-page.side-open .side { transform: translateX(0); visibility: visible; }
+  body.partner-page.side-open { overflow: hidden; }
+  .p-side-backdrop {
+    display: block; position: fixed; inset: 0; z-index: 165; background: rgba(15,23,42,.42);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  body.partner-page.side-open .p-side-backdrop { opacity: 1; pointer-events: auto; }
+  .p-side-toggle {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 36px; height: 36px; border: 1px solid #dfe6ef; border-radius: 10px; background: #fff;
+    color: #0f172a; font-size: 18px; line-height: 1; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  .p-side-toggle:active { background: #f1f5f9; }
+  body.partner-page .p-main { width: 100%; height: 100vh; height: 100dvh; min-width: 0; }
+  body.partner-page .side .brand { order: 1; justify-content: flex-start; padding: 16px 16px 12px; }
+  body.partner-page .side .brand div:last-child { display: block; }
+  body.partner-page .side .p-org-card { order: 2; margin: 0 12px 8px; }
+  body.partner-page .side .side-nav { order: 3; padding: 6px 10px 8px; flex: 1; }
+  body.partner-page .side .side-foot { order: 4; display: block; }
+  body.partner-page .mod-btn { padding: 10px 12px; font-size: 13px; }
+  body.partner-page .p-top { padding: 0 12px; gap: 8px; }
+  body.partner-page .p-wrap { padding: 14px 12px 36px; }
+  body.partner-page .p-row > * { min-width: 100%; }
+  .p-citybar .pcb-list { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 2px; max-width: 100%; }
+  .p-citybar .pcb-item { flex: none; }
+}
+@media (max-width: 640px) {
+  body.partner-page .p-top { height: 54px; padding: 0 10px; gap: 6px; }
+  body.partner-page .crumb { flex: 1; min-width: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.partner-page .p-right { gap: 5px; font-size: 11px; }
+  body.partner-page .p-right .role-chip { display: none; }
+  body.partner-page .logout-btn { height: 30px; padding: 0 8px; font-size: 11.5px; }
+  .p-side-toggle { width: 34px; height: 34px; font-size: 17px; }
+  body.partner-page .hero { padding: 16px; border-radius: 16px; }
+  body.partner-page .hero h1 { font-size: 20px; }
+  body.partner-page .hero-main { flex-direction: column; align-items: stretch; }
+  body.partner-page .hero-actions { margin-left: 0; width: 100%; gap: 6px; }
+  body.partner-page .hero-actions .hero-btn { flex: 1; min-width: 92px; text-align: center; }
+  body.partner-page .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  body.partner-page .dash-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  body.partner-page .dash-grid-2, body.partner-page .dash-grid-3,
+  body.partner-page .grid-2, body.partner-page .grid-3, body.partner-page .grid-4 { grid-template-columns: 1fr; }
+  body.partner-page .card { border-radius: 12px; margin-bottom: 12px; }
+  body.partner-page .card-h { padding: 11px 13px; flex-wrap: wrap; gap: 6px; }
+  body.partner-page .card-b { padding: 12px 13px; }
+  body.partner-page .chart-head { padding: 12px 13px; flex-wrap: wrap; gap: 6px; }
+  body.partner-page .chart-head .right { margin-left: 0; width: 100%; flex-wrap: wrap; }
+  body.partner-page .page-head { gap: 8px; margin-bottom: 12px; }
+  body.partner-page .page-head h1 { font-size: 18px; }
+  body.partner-page .page-head p { font-size: 12px; }
+  body.partner-page .page-actions { margin-left: 0; width: 100%; gap: 6px; }
+  body.partner-page .filter-bar { padding: 8px; gap: 6px; }
+  body.partner-page .filter-bar .input { width: 100% !important; }
+  body.partner-page .table-wrap { border-radius: 8px; }
+  body.partner-page .p-login { padding: 14px; }
+  body.partner-page .p-login .login-wrap { grid-template-columns: 1fr; border-radius: 16px; }
+  body.partner-page .p-login .login-side { display: none; }
+  body.partner-page .p-login .login-card { padding: 22px 18px; }
+  body.partner-page .p-mask { padding: 12px; }
+  body.partner-page .p-mask .box { padding: 18px; max-height: 88vh; overflow: auto; }
+  body.partner-page .kv { grid-template-columns: 92px minmax(0, 1fr); }
+  .p-recon-filters { padding: 10px 12px; gap: 8px; }
+  .p-recon-filters .field { flex: 1 1 120px; }
+  .p-recon-filters .select, .p-recon-filters .input { width: 100%; min-width: 0; }
+  .p-recon-export { width: 100%; }
+  .p-recon-export .btn { flex: 1; justify-content: center; }
+}
+@media (min-width: 901px) { .p-side-backdrop { display: none !important; } }

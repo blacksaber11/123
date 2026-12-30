@@ -6,7 +6,7 @@
     <block wx:elif="{{!code}}">
       <view class="card">
         <view class="strong" style="font-size:30rpx;margin-bottom:10rpx">输入邀请码绑定好友</view>
-        <view class="small muted" style="line-height:1.8;margin-bottom:14rpx">填写好友分享的邀请码即可绑定邀请关系，用于等级统计（仅一层分佣，不设多级分销、不按人头计酬）；15天内未使用小程序下单将自动解绑，解绑后可重新绑定，两个账号不可互为下级。</view>
+        <view class="small muted" style="line-height:1.8;margin-bottom:14rpx">填写好友分享的邀请码即可绑定邀请关系，用于 15 天内下单归因与等级统计（仅一层分佣，不设多级分销、不按人头计酬）；15 天内未使用小程序下单将自动解绑，解绑后可重新绑定，两个账号不可互为下级。</view>
         <input class="input" value="{{bindCode}}" maxlength="16" placeholder="请输入邀请码（不区分大小写）" bindinput="onBindCodeInput" />
         <view wx:if="{{bindMsg}}" class="small" style="margin-top:12rpx;line-height:1.7;color:{{bindOk ? '#008F5D' : '#D92D20'}}">{{bindMsg}}</view>
         <button class="btn block" style="margin-top:16rpx" bindtap="bindInvite" loading="{{binding}}" disabled="{{binding}}">绑定邀请关系</button>
@@ -34,8 +34,13 @@
         </view>
       </view>
 
+      <view class="card" wx:if="{{card.teamDescription}}">
+        <view class="strong" style="margin-bottom:8rpx">团队简介</view>
+        <view class="small muted" style="line-height:1.8">{{card.teamDescription}}</view>
+      </view>
+
       <view class="tip orange">
-        <icon name="info" color="brand" size="{{26}}" /><text>你通过团长发送的团队邀请进入本页；确认后加入团队。邀请码：{{code}}</text>
+        <icon name="info" color="brand" size="{{26}}" /><text>你通过团队邀请进入本页；确认后加入团队。邀请码：{{code}}</text>
       </view>
 
       <view class="card">

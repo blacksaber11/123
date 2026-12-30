@@ -7,6 +7,11 @@ const directJump = require('../../utils/directJump');
 
 // 列表分页渲染：每次只 setData 一页（美团式滚动懒加载），避免整包商品超过微信 setData 1MB 上限
 const PAGE_SIZE = 20;
+// 电商/外卖触底继续加载服务端平台商品时每次请求的条数（大于首屏 PAGE_SIZE，减少请求次数与本地缓存重叠的翻页消耗）
+const REMOTE_PAGE_SIZE = 40;
+// 这些本地生活场景本地目录展示完后，继续从服务端分页补齐同城同平台商品
+const LOCAL_REMOTE_SCENES = { waimai: 1, instant: 1, groupbuy: 1, hotel: 1, ticket: 1 };
+function isRemoteFeedKey(key) { return key === 'ec' || !!LOCAL_REMOTE_SCENES[key]; }
 
 const SCENE_CATS = {
   waimai: ['全部'],
@@ -230,7 +235,9 @@ function cardView(p) {
   const isWm = p.scene === 'waimai';
   const gbTag = p.scene === 'groupbuy' ? catalog.groupbuyTag(p.platform) : '';
   const wmShort = isWm ? catalog.waimaiShortName(p.platform) : '';
-  const subBits = [p.storeName, p.rating ? '★ ' + p.rating : '', p.distanceText].filter(Boolean);
+  const otherCity = catalog.isOtherCityProduct(p);
+  const cityTag = otherCity ? (String((p.recommendation && p.recommendation.city) || p.city || '').replace(/市$/, '') + '有售') : '';
+  const subBits = [p.storeName, p.rating ? '★ ' + p.rating : '', p.distanceText, cityTag].filter(Boolean);
   const metaBits = [p.rating ? '★ ' + p.rating : '', p.distanceText, p.city].filter(Boolean);
   const isHotel = p.scene === 'hotel';
   const isTicket = p.scene === 'ticket';
@@ -439,7 +446,8 @@ function compactCount(v) {
 }
 function offerView(o) {
   const p = catalog.getProduct(o.pid) || {};
-  const info = catalog.actionInfo(p, o.platform);
+  // 服务端翻页加载的商品不在本地目录里，动作说明用 offer 自身字段兜底，避免按钮文案退化成通用“领取优惠券”
+  const info = catalog.actionInfo(catalog.getProduct(o.pid) || o, o.platform);
   const coupon = Number(o.coupon || 0);
   return {
     id: o.id, pid: o.pid, platform: o.platform, title: o.title, spec: o.spec,
@@ -458,6 +466,27 @@ function offerView(o) {
     finalText: catalog.finalPriceBadge(o),
     shareText: catalog.shareBadgeText(o),
     cta: info.type === 'copy_code' ? '复制淘口令' : (info.type === 'direct' ? ('去' + o.platform + '下单') : ('领券去' + o.platform))
+  };
+}
+
+/** 服务端分页返回的电商商品转成 ecOffers 同结构，供 offerView 统一渲染 */
+function ecOfferOf(p) {
+  return {
+    id: p.id + '__' + p.platform, pid: p.id, scene: p.scene || 'ec', platform: p.platform,
+    price: p.price, origPrice: p.origPrice, coupon: p.coupon,
+    title: p.title, spec: p.spec, brand: p.brand, emoji: p.emoji, bg: p.bg, tags: p.tags,
+    imageUrl: p.imageUrl || '', distanceText: p.distanceText || '', storeName: p.storeName || '',
+    category: p.category, sold: p.sold, shop: p.storeName || p.brand || '',
+    rating: p.rating || '', comments: p.comments || 0, goodRate: p.goodRate || 0,
+    categoryPath: p.categoryPath || [], images: p.images || [], couponList: p.couponList || [],
+    promotionLabels: p.promotionLabels || [], promoLabel: (p.promo && p.promo.label) || '',
+    purchasePriceCents: p.purchasePriceCents || 0, thresholdPriceCents: p.thresholdPriceCents || 0,
+    shopInfo: p.shop || null, purchaseAvailable: p.purchaseAvailable !== false,
+    purchaseNotice: p.purchaseNotice || '', estimateBeans: p.estimateBeans || 0, estimateAmount: p.estimateAmount || '',
+    shareEstimateBeans: p.shareEstimateBeans || 0, shareEstimateAmount: p.shareEstimateAmount || '',
+    sharePreviewBeans: p.sharePreviewBeans || 0, sharePreviewAmount: p.sharePreviewAmount || '',
+    shareOpened: p.shareOpened === true,
+    taobao: catalog.isTaobaoPlatform(p.platform, p.channelKey), linkCapability: p.linkCapability
   };
 }
 
@@ -565,6 +594,7 @@ Page({
   },
   onLoad(query) {
     share.init(this, query);
+    this._pageVisible = true;
     const key = (query && query.key) || 'waimai';
     const sc = catalog.scene(key);
     // 查返利已替代原查券找券：旧入口统一跳到查返利页
@@ -590,39 +620,47 @@ Page({
       recoSeed: Math.floor(Math.random() * 997) + 1
     }));
     wx.setNavigationBarTitle({ title: sc.name || '优惠频道' });
-    // 同城 + 同频道快照秒开：先展示上次内容，再后台静默刷新，避免跳转后先看到空白页
-    try {
-      const loc0 = location.cached() || {};
-      const cached = pageCache.get('scene:' + sc.key + ':' + String(loc0.city || ''));
-      if (cached && cached.key === sc.key) {
-        this._hasView = true;
-        const base = this.data;
-        // 重新打开功能页不保留上次搜索词/筛选条件/平台 Tab：快照只做首屏秒开，筛选与搜索状态统一回到默认
-        const snap = resolvePlatformTabs(sc.key, '', { ignoreSaved: true });
-        this.setData(Object.assign({}, cached, defaultSceneFilters(sc.key), {
-          key: sc.key, scene: sc, note: catalog.SCENE_NOTES[sc.key] || '',
-          isTravel: sc.key === 'travel', isPriceTool: sc.key === 'price-tool', isEc: sc.key === 'ec',
-          productFirst: sc.key === 'groupbuy' || sc.key === 'waimai' || sc.key === 'instant' || sc.key === 'hotel' || sc.key === 'ticket',
-          placeholder: PLACEHOLDERS[sc.key] || '搜索优惠', cats: SCENE_CATS[sc.key] || ['全部'],
-          platform: snap.platform,
-          platforms: snap.values,
-          platformTabs: snap.tabs,
-          platformLabel: snap.label,
-          // 沿用快照的排序 seed，刷新后列表顺序与快照一致，避免重排闪烁；领券通道进入时默认折叠
-          recoSeed: cached.recoSeed || base.recoSeed, couponExpanded: false, loading: false, loadingText: ''
-        }), () => {
-          this._couponActs = this.data.acts || [];
-          this._couponQuick = this.data.quickEntries || [];
-          this._userPickedDist = false;
-          this._ptLookupViews = null;
-          this._ptAll = null;
-          this.applyCouponView();
-        });
-      }
-    } catch (e) { /* 快照异常不影响正常加载 */ }
+    // 同城 + 同频道快照秒开：延后到跳转转场开始后再恢复，避免 onLoad 里同步读存储 + 大 setData 阻塞转场（安卓点功能“卡一下才跳”）
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      if (this._unloaded || this._freshApplied) return;
+      try {
+        const loc0 = location.cached() || {};
+        const cached = pageCache.get('scene:' + sc.key + ':' + String(loc0.city || ''));
+        if (cached && cached.key === sc.key) {
+          this._hasView = true;
+          const base = this.data;
+          // 重新打开功能页不保留上次搜索词/筛选条件/平台 Tab：快照只做首屏秒开，筛选与搜索状态统一回到默认
+          const snap = resolvePlatformTabs(sc.key, '', { ignoreSaved: true });
+          this.setData(Object.assign({}, cached, defaultSceneFilters(sc.key), {
+            key: sc.key, scene: sc, note: catalog.SCENE_NOTES[sc.key] || '',
+            isTravel: sc.key === 'travel', isPriceTool: sc.key === 'price-tool', isEc: sc.key === 'ec',
+            productFirst: sc.key === 'groupbuy' || sc.key === 'waimai' || sc.key === 'instant' || sc.key === 'hotel' || sc.key === 'ticket',
+            placeholder: PLACEHOLDERS[sc.key] || '搜索优惠', cats: SCENE_CATS[sc.key] || ['全部'],
+            platform: snap.platform,
+            platforms: snap.values,
+            platformTabs: snap.tabs,
+            platformLabel: snap.label,
+            // 沿用快照的排序 seed，刷新后列表顺序与快照一致，避免重排闪烁；领券通道进入时默认折叠
+            recoSeed: cached.recoSeed || base.recoSeed, couponExpanded: false, loading: false, loadingText: ''
+          }), () => {
+            this._couponActs = this.data.acts || [];
+            this._couponQuick = this.data.quickEntries || [];
+            this._userPickedDist = false;
+            this._ptLookupViews = null;
+            this._ptAll = null;
+            this.applyCouponView();
+          });
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
     // 目录更新（本地缓存秒开 / 首页兜底 / 增量同步）时立即重绘，即使 refresh 仍在等待网络也让商品先进来
     this._offUpdate = catalog.onUpdate(() => {
       if (!this.data.scene) return;
+      // 首次进入转场尚未完成时不重算列表，等 onReady 后的刷新统一绘制，避免阻塞跳转动画
+      if (!this._ready) return;
+      // 页面被更深的页面盖住时不做筛选与 setData，避免占用 JS 线程拖慢跳转；回到本页时再补算
+      if (this._pageVisible === false) { this._pendingApply = true; return; }
       // bootstrap/首页兜底/增量数据到达即撤销整页 loading，不等完整目录同步完成
       const stNow = catalog.getState() || {};
       if (this.data.loading && Array.isArray(stNow.products) && stNow.products.length) {
@@ -639,11 +677,45 @@ Page({
     });
   },
   onUnload() {
+    this._unloaded = true;
+    if (this._snapTimer) { clearTimeout(this._snapTimer); this._snapTimer = null; }
+    if (this._refreshTimer) { clearTimeout(this._refreshTimer); this._refreshTimer = null; }
     if (this._offUpdate) { this._offUpdate(); this._offUpdate = null; }
   },
+  onHide() {
+    this._pageVisible = false;
+    if (this._refreshTimer) { clearTimeout(this._refreshTimer); this._refreshTimer = null; }
+  },
+  onReady() {
+    // 首帧渲染（转场基本完成）后再开始目录刷新与重计算，保证点击功能后立刻有转场反馈
+    this._ready = true;
+    if (this._pendingShowRefresh) {
+      this._pendingShowRefresh = false;
+      this._scheduleRefresh(90);
+    }
+  },
+  /** 延后到页面转场渲染完成后再跑刷新，避免在跳转瞬间做大量本地筛选阻塞转场 */
+  _scheduleRefresh(delay) {
+    if (this._refreshTimer) return;
+    this._refreshTimer = setTimeout(() => {
+      this._refreshTimer = null;
+      if (this._pageVisible === false || this._unloaded) return;
+      this.refresh(false);
+    }, delay == null ? 60 : delay);
+  },
   onShow() {
+    this._pageVisible = true;
     this._maybeResetOnHome();
-    this.refresh(false);
+    // 首次进入等 onReady（转场完成）再刷新，避免刷新计算与跳转动画抢主线程
+    if (!this._ready) {
+      this._pendingShowRefresh = true;
+    } else {
+      this._scheduleRefresh(80);
+    }
+    if (this._pendingApply) {
+      this._pendingApply = false;
+      setTimeout(() => { try { if (this._pageVisible !== false) this.applyFilters(); } catch (e) { /* 忽略 */ } }, 120);
+    }
   },
   /** 已关闭微信 GPS 定位申请：不触发位置权限，点击定位统一引导到城市页手动选择小区 / 街道（高德解析坐标） */
   async tapNearbyLocate() {
@@ -663,6 +735,8 @@ Page({
     this._homeSeq = seq;
     const d = this.data;
     if (!d.key) return;
+    // 首次进入时 onLoad 已按默认筛选初始化，无需再重置一次并触发整页重算
+    if (!this._ready) return;
     this._searchSeq = (this._searchSeq || 0) + 1;
     this._userPickedDist = false;
     this._ptLookupViews = null;
@@ -721,6 +795,7 @@ Page({
     } finally {
       this._refreshing = false;
     }
+    this._freshApplied = true;
     this._loadedOnce = true;
     // 外卖横幅优先匹配外卖平台（当前外卖商品为美团）：优先美团外卖红包/霸王餐/试吃，不再默认跳到京东券
     const wmScore = a => {
@@ -840,8 +915,22 @@ Page({
     try {
       const key = this.data.key;
       if (!key) return;
-      // 快照只用于首屏秒开：不保存搜索词与筛选条件，避免下次打开还原上次筛选状态
-      const snap = Object.assign({}, this.data, defaultSceneFilters(key), {
+      // 快照只用于首屏秒开：不保存搜索词/筛选/抽屉等临时态，数组裁到首屏长度，避免体积过大拖慢安卓端点击进入
+      const d = this.data;
+      const cap = (arr, n) => (Array.isArray(arr) ? arr.slice(0, n) : []);
+      const snap = Object.assign({}, defaultSceneFilters(key), {
+        key: d.key, scene: d.scene, note: d.note, isTravel: d.isTravel, isPriceTool: d.isPriceTool, isEc: d.isEc,
+        productFirst: d.productFirst, offline: d.offline, placeholder: d.placeholder,
+        platform: d.platform, platformLabel: d.platformLabel, platforms: cap(d.platforms, 12), platformTabs: cap(d.platformTabs, 12),
+        cats: cap(d.cats, 12), products: cap(d.products, PAGE_SIZE), productTotal: d.productTotal,
+        nearbyProducts: cap(d.nearbyProducts, PAGE_SIZE), nearbyTitle: d.nearbyTitle, nearbySub: d.nearbySub,
+        locHintAction: d.locHintAction, offers: cap(d.offers, PAGE_SIZE), offerTotal: d.offerTotal,
+        dyPicks: cap(d.dyPicks, 8), acts: cap(d.acts, 24), actsShow: cap(d.actsShow, 8),
+        quickShow: cap(d.quickShow, 8), couponMore: d.couponMore, couponTotal: d.couponTotal,
+        actsGo: d.actsGo, quickEntries: cap(d.quickEntries, 12), memberProducts: cap(d.memberProducts, 12),
+        wmBannerGo: d.wmBannerGo, wmBannerActivityId: d.wmBannerActivityId,
+        wmBannerTag: d.wmBannerTag, wmBannerTitle: d.wmBannerTitle,
+        recoExcludeIds: d.recoExcludeIds, recoSeed: d.recoSeed, locHint: d.locHint,
         loading: false, loadingText: '', loadingMore: false, bounce: false
       });
       pageCache.set('scene:' + key + ':' + String(city || ''), snap);
@@ -923,8 +1012,14 @@ Page({
   },
   appendPageAnimated() {
     const spec = this._activePageSpec();
-    if (!spec || !Array.isArray(spec.all) || !spec.all.length) return;
-    if ((this[spec.shownKey] || 0) >= spec.all.length || this._pageMoreTimer) return;
+    if (!spec || this._pageMoreTimer) return;
+    const shown = this[spec.shownKey] || 0;
+    const localMore = Array.isArray(spec.all) && shown < spec.all.length;
+    if (!localMore) {
+      // 本地缓存商品已全部展示：电商/外卖不搜索时继续从服务端翻页加载平台商品，全部加载完才承接“猜你喜欢”
+      if (this._remoteMore()) this._loadRemoteNext();
+      return;
+    }
     this.triggerBounce();
     this.setData({ loadingMore: true });
     this._pageMoreTimer = setTimeout(() => {
@@ -936,7 +1031,7 @@ Page({
   },
   onReachBottom() {
     this.appendPageAnimated();
-    // 有限商品列表未展示完时只继续加载本页商品；全部展示完后再加载底部“猜你喜欢”
+    // 商品未全部展示完时只继续加载本页商品；全部展示完后再加载底部“猜你喜欢”
     if (!this.data.listAllShown) return;
     const c = this.selectComponent('#ecReco');
     if (c && c.loadMore) c.loadMore();
@@ -972,7 +1067,7 @@ Page({
   /** 触底加载兜底：点击“上拉或点击加载更多”区域也能继续加载，避免个别机型触底事件未触发 */
   loadMoreTap() {
     const spec = this._activePageSpec();
-    if (spec && Array.isArray(spec.all) && (this[spec.shownKey] || 0) < spec.all.length) {
+    if (spec && ((Array.isArray(spec.all) && (this[spec.shownKey] || 0) < spec.all.length) || this._remoteMore())) {
       this.appendPageAnimated();
       return;
     }
@@ -981,7 +1076,152 @@ Page({
       if (c && c.loadMore) c.loadMore();
     }
   },
-  // 有限列表分页：只展示真实商品，展示完即停止，不重复；无限下滑交由底部“猜你喜欢”承接
+  /* ===== 电商/外卖无限下滑：本地目录展示完后继续按页拉取服务端平台商品 ===== */
+  _remoteMore() {
+    const r = this._remote;
+    return !!(r && r.key === this.data.key && !r.kw && !r.done);
+  },
+  _initRemote(ctx, localIds) {
+    const sig = [ctx.key, ctx.platform || '', ctx.cat || '全部', ctx.priceBand || '全部', ctx.distBand || '不限', ctx.kw || '', ctx.sort || ctx.sortKey || ''].join('|');
+    if (this._remote && this._remote.sig === sig) return this._remote;
+    // 线上诊断：同一场景的远程流被重置（正常只在切换平台/筛选时发生）
+    const old = this._remote;
+    if (old && old.key === ctx.key) {
+      this._reportRemoteDiag('reset;key=' + ctx.key + ';oldp=' + (old.page || 0) + ';oldld=' + (old.loading ? 1 : 0) + ';sig=' + sig.slice(0, 60));
+    }
+    const r = Object.assign({ sig, pageSize: REMOTE_PAGE_SIZE, page: 0, total: 0, done: false, loading: false, attempts: 0, items: [], seen: {} }, ctx);
+    (localIds || []).forEach(id => { if (id) r.seen[String(id)] = 1; });
+    this._remote = r;
+    return r;
+  },
+  /** 轻量诊断上报：仅用于排查线上“滑到底不继续加载”问题，可通过服务端访问日志查看，不影响页面 */
+  _reportRemoteDiag(info) {
+    try {
+      const msg = String(info || '').slice(0, 220);
+      const base = API.getBase ? API.getBase() : '';
+      if (!msg || !base || typeof wx === 'undefined' || typeof wx.request !== 'function') return;
+      wx.request({ url: base + '/api/diag?d=' + encodeURIComponent(msg), method: 'GET', timeout: 4000, success() {}, fail() {} });
+    } catch (e) { /* 忽略诊断异常 */ }
+  },
+  _loadRemoteNext() {
+    const r = this._remote;
+    if (!r || r.loading || r.done || r.kw || r.key !== this.data.key || this._unloaded) return;
+    if (!isRemoteFeedKey(r.key)) return;
+    r.loading = true;
+    this.setData({ loadingMore: true });
+    const pageSize = r.pageSize || REMOTE_PAGE_SIZE;
+    const page = (r.page || 0) + 1;
+    const cityInfo = currentCityInfo();
+    const loc = Object.assign({}, cityInfo.loc || {});
+    if (!loc.city && (cityInfo.city || this._locCity)) loc.city = cityInfo.city || this._locCity;
+    const opts = { scene: r.scene || r.key, page, pageSize, loc };
+    if (r.platform) opts.platform = r.platform;
+    if (r.key === 'ec') {
+      if (r.cat && r.cat !== '全部') opts.category = r.cat;
+      if (r.sort === '价格升序') opts.sort = 'price_asc';
+      else if (r.sort === '价格降序') opts.sort = 'price_desc';
+      else if (r.sort === '销量') opts.sort = 'beans';
+    } else {
+      if (r.sortKey === 'price_asc' || r.sortKey === 'price_desc') opts.sort = r.sortKey;
+      else if (r.sortKey === 'sold') opts.sort = 'beans';
+    }
+    const owner = r;
+    API.productsPage(opts).then((res) => {
+      if (this._remote !== owner || this._unloaded) {
+        // 过期请求：释放 loading，避免旧状态卡住后续翻页
+        owner.loading = false;
+        return;
+      }
+      try {
+        r.total = Math.max(Number(res && res.total) || 0, r.total || 0);
+        const rawItems = (res && Array.isArray(res.items)) ? res.items : [];
+        const raw = rawItems.map(p => catalog.normalizeProduct(p)).filter(Boolean);
+        const accepted = [];
+        const isLocal = r.key !== 'ec';
+        raw.forEach(p => {
+          if (!p || !p.id) return;
+          if (String(p.scene || '') !== r.key) return;
+          if (r.platform) {
+            if (isLocal) { if (!this._matchPlatform(p, r.platform, r.key)) return; }
+            else if (p.platform !== r.platform) return;
+          }
+          if (r.cat && r.cat !== '全部') {
+            if (isLocal) { if (!this._matchCat(p, r.cat, r.key)) return; }
+            else if (p.category !== r.cat) return;
+          }
+          if (r.priceBand && r.priceBand !== '全部' && !inPriceBand(p, r.priceBand)) return;
+          if (isLocal && r.distBand && r.distBand !== '不限' && !inDistBand(p, r.distBand)) return;
+          const pidKey = String(p.id);
+          if (r.seen[pidKey]) return;
+          r.seen[pidKey] = 1;
+          accepted.push(p);
+        });
+        const spec = this._activePageSpec();
+        if (!spec || !Array.isArray(spec.all)) {
+          r.loading = false;
+          this.setData({ loadingMore: false });
+          this._reportRemoteDiag('key=' + r.key + ';p=' + page + ';raw=' + rawItems.length + ';acc=' + accepted.length + ';err=noSpec');
+          return;
+        }
+        if (accepted.length) {
+          accepted.forEach(p => r.items.push(p));
+          const base = spec.all.length;
+          const views = accepted.map((p, i) => Object.assign(
+            r.key === 'ec' ? offerView(ecOfferOf(p)) : cardView(p),
+            { rid: (spec.field === 'offers' ? 'offer_' : 'prod_') + (base + i) }
+          ));
+          spec.all.push.apply(spec.all, views);
+          this.appendPage(spec.field, spec.all, spec.shownKey, views.length);
+        }
+        // 页码在成功处理（追加/过滤）后再推进：中途异常时下次可重试当前页，不会跨页丢数据
+        r.page = page;
+        // 服务端 total 为近似值（深浅页浮动），是否有下一页只按本页实际条数判断
+        const serverMore = rawItems.length >= pageSize;
+        if (!rawItems.length) {
+          // 服务端该页已没有商品：说明平台商品真正加载完，后续才承接底部“猜你喜欢”
+          r.attempts = 0;
+          r.done = true;
+        } else if (accepted.length) {
+          r.attempts = 0;
+          if (!serverMore) r.done = true;
+        } else if (serverMore && r.attempts < 12) {
+          // 本页全是本地缓存/已展示过的商品但服务端还有更多：继续翻下一页补齐，避免还没到底就停止加载
+          r.attempts += 1;
+          r.loading = false;
+          this._loadRemoteNext();
+          return;
+        } else if (!serverMore) {
+          r.attempts = 0;
+          r.done = true;
+        } else {
+          // 连续重复页数较多：保持未结束状态，用户再次触底时继续往后翻，不提前判定到底
+          r.attempts = 0;
+        }
+        r.loading = false;
+        const shownNow = this[spec.shownKey] || 0;
+        const totalField = spec.field === 'offers' ? 'offerTotal' : 'productTotal';
+        const patch = { loadingMore: false, listAllShown: r.done && shownNow >= spec.all.length };
+        patch[totalField] = r.done ? shownNow : Math.max(shownNow + 1, r.total || 0);
+        this.setData(patch);
+        // 只上报首页/末页/空页，避免大量刷页时产生多余请求
+        if (page === 1 || r.done || !accepted.length) {
+          this._reportRemoteDiag('key=' + r.key + ';p=' + page + ';raw=' + rawItems.length + ';acc=' + accepted.length + ';pg=' + r.page + ';done=' + (r.done ? 1 : 0) + ';shown=' + shownNow + ';all=' + spec.all.length);
+        }
+      } catch (e) {
+        r.loading = false;
+        if (this._remote === owner) this.setData({ loadingMore: false });
+        this._reportRemoteDiag('key=' + r.key + ';p=' + page + ';err=' + String((e && e.message) || e).slice(0, 100));
+      }
+    }).catch((e) => {
+      if (this._remote !== owner || this._unloaded) { owner.loading = false; return; }
+      // 网络异常不判定“已全部加载”：保留未结束状态，下次触底可重试
+      r.attempts = 0;
+      r.loading = false;
+      this.setData({ loadingMore: false });
+      this._reportRemoteDiag('key=' + r.key + ';p=' + page + ';netErr=' + String((e && e.message) || e).slice(0, 80));
+    });
+  },
+  // 商品列表分页：本地缓存与远程平台分页统一按页追加，不重复；全部平台商品展示完才承接底部“猜你喜欢”
   appendPage(field, all, shownKey, size) {
     if (!Array.isArray(all) || !all.length) return;
     const shown = this[shownKey] || 0;
@@ -994,7 +1234,10 @@ Page({
       if (item && item.id) newIds.push(String(item.id));
     });
     this[shownKey] = shown + next.length;
-    patch.listAllShown = (shown + next.length) >= all.length;
+    const remotePending = !!(this._remote && this._remote.key === this.data.key && !this._remote.kw && !this._remote.done && isRemoteFeedKey(this.data.key));
+    patch.listAllShown = (shown + next.length) >= all.length && !remotePending;
+    const totalField = field === 'offers' ? 'offerTotal' : 'productTotal';
+    if (!remotePending) patch[totalField] = all.length;
     if (newIds.length) {
       const ex = String(this.data.recoExcludeIds || '').split(',').filter(Boolean);
       const set = new Set(ex);
@@ -1282,6 +1525,8 @@ Page({
     this._fallbackSeq = (this._fallbackSeq || 0) + 1;
   },
   applyFilters() {
+    // 页面不可见（被盖住）时先记下待刷新，不再执行整表筛选与 setData
+    if (this._pageVisible === false) { this._pendingApply = true; return; }
     const key = this.data.key;
     const keep = this._keepPagesNext || {};
     this._keepPagesNext = null;
@@ -1307,10 +1552,28 @@ Page({
         kw, platform, cat, sort: this.data.sort
       }).filter(o => priceBand === '全部' || inPriceBand(o, priceBand))
         .map((p, i) => Object.assign(offerView(p), { rid: 'offer_' + i }));
+      // 电商隐藏券：不搜索时本地目录展示完后继续从服务端翻页加载当前平台商品，全部加载完才承接“猜你喜欢”
+      const remoteOn = !String(kw || '').trim() && !!platform && !ecTaobaoBlocked;
+      const remoteCtx = { key: 'ec', scene: 'ec', platform, cat, priceBand, distBand: '不限', kw: '', sort: this.data.sort || '综合' };
+      const rsig = [remoteCtx.key, remoteCtx.platform || '', remoteCtx.cat || '全部', remoteCtx.priceBand || '全部', remoteCtx.distBand || '不限', '', remoteCtx.sort || ''].join('|');
+      const prevSame = !!(remoteOn && this._remote && this._remote.key === 'ec' && this._remote.sig === rsig);
+      const prevShown = prevSame ? (this._offerShown || 0) : 0;
+      const r = remoteOn ? this._initRemote(remoteCtx, offersAll.map(v => String(v.id || '').split('__')[0])) : (this._remote = null);
+      if (remoteOn && r) offersAll.forEach(v => { const pid = String(v.id || '').split('__')[0]; if (pid) r.seen[pid] = 1; });
+      if (remoteOn && r && r.items && r.items.length) {
+        const ids = new Set(offersAll.map(v => String(v.id)));
+        r.items.forEach(p => {
+          const oid = p.id + '__' + p.platform;
+          if (ids.has(oid)) return;
+          ids.add(oid);
+          offersAll.push(Object.assign(offerView(ecOfferOf(p)), { rid: 'offer_' + offersAll.length }));
+        });
+      }
       this._offerAll = offersAll;
-      const offerLimit = Math.max(PAGE_SIZE, Number(keep.offer) || PAGE_SIZE);
+      const offerLimit = Math.max(PAGE_SIZE, Number(keep.offer) || 0, prevShown);
       this._offerShown = Math.min(offerLimit, offersAll.length);
-      const ecAllShown = this._offerShown >= offersAll.length;
+      const ecAllShown = this._offerShown >= offersAll.length && (!remoteOn || r.done);
+      const ecTotal = (remoteOn && !r.done) ? Math.max(offersAll.length, Number(r.total) || 0, this._offerShown + 1) : offersAll.length;
       // 领券活动：京东 / 淘宝 / 抖音统一展示各自的领券渠道；抖音商品有货时与其它平台一样正常展示（商品口令类活动不重复混入）
       const allEcActs = this._ecActs || [];
       let ecActs = allEcActs.filter(a => a.platform === platform);
@@ -1337,7 +1600,7 @@ Page({
       this.setData({
         platforms, platformTabs, platformLabel: ecLabel, platform, ecTaobao, ecTaobaoBlocked, ecEmptyTitle, ecEmptyTip, ecHeadShow, kw, cats, cat, priceBand,
         sorts: ['综合', '券后价', '销量', '好评'],
-        offers: offersAll.slice(0, offerLimit), offerTotal: offersAll.length,
+        offers: offersAll.slice(0, offerLimit), offerTotal: ecTotal,
         listAllShown: ecAllShown,
         recoExcludeIds, recoPlatform: platform,
         dyPicks: [], acts: ecActs,
@@ -1352,6 +1615,12 @@ Page({
         pddDistBandLabel: ''
       });
       this.applyCouponView();
+      // 本地目录为空时也主动从服务端拉取当前平台的电商商品（不混平台）
+      if (remoteOn && r && !r.done && !offersAll.length) {
+        setTimeout(() => {
+          if (this._remote === r && this._pageVisible !== false) this._loadRemoteNext();
+        }, 30);
+      }
       return;
     }
     // 电影票：以电影购票活动为入口（美团联盟商品接口暂无电影场次商品），按单人/双人套餐分类，选中后一键前往选座购票
@@ -1453,7 +1722,7 @@ Page({
       if (!Array.isArray(arr) || arr.length < 2) return arr;
       const local = [];
       const rec = [];
-      arr.forEach(p => { if (p && p.recommendation) rec.push(p); else local.push(p); });
+      arr.forEach(p => { if (p && (p.recommendation || catalog.isOtherCityProduct(p))) rec.push(p); else local.push(p); });
       return rec.length ? local.concat(rec) : arr;
     };
     // 默认综合：所有本地功能统一为 附近优先 → 中等偏低价格带 → 佣金高优先 → 活动/销量/习惯；
@@ -1499,6 +1768,22 @@ Page({
         : (showPlatTabs ? '按平台分开展示 · 不做跨平台混排与比较' : '按定位优先推荐附近商品'));
     const showDist = interactive && (hasAnyDistance || distBand !== '不限' || key === 'hotel' || key === 'waimai' || key === 'instant' || key === 'groupbuy');
     const views = list.map((p, i) => Object.assign(cardView(p), { rid: 'prod_' + i }));
+    // 外卖/闪购/团购/酒店/门票：不搜索时本地目录展示完后继续从服务端翻页加载当前平台同城商品，全部加载完才承接“猜你喜欢”
+    const remoteOn = !!LOCAL_REMOTE_SCENES[key] && !hasKw && !!platform;
+    const remoteCtx = { key, scene: key, platform, cat, priceBand, distBand, kw: '', sortKey: sortKey || 'default' };
+    const rsig = [remoteCtx.key, remoteCtx.platform || '', remoteCtx.cat || '全部', remoteCtx.priceBand || '全部', remoteCtx.distBand || '不限', '', remoteCtx.sort || remoteCtx.sortKey || 'default'].join('|');
+    const prevSame = !!(remoteOn && this._remote && this._remote.key === key && this._remote.sig === rsig);
+    const prevShown = prevSame ? (this._listShown || 0) : 0;
+    const r = remoteOn ? this._initRemote(remoteCtx, views.map(v => v.id)) : (this._remote = null);
+    if (remoteOn && r) views.forEach(v => { if (v && v.id) r.seen[String(v.id)] = 1; });
+    if (remoteOn && r && r.items && r.items.length) {
+      const ids = new Set(views.map(v => String(v.id)));
+      r.items.forEach(p => {
+        if (!p || !p.id || ids.has(String(p.id))) return;
+        ids.add(String(p.id));
+        views.push(Object.assign(cardView(p), { rid: 'prod_' + views.length }));
+      });
+    }
     this._listAll = views;
     // 空态补位：先展示本地同平台候选（优先同分类），再异步请求服务端同场景兜底；失败保留本地候选
     let nearbyProducts = [];
@@ -1529,9 +1814,10 @@ Page({
     } else {
       this._cancelNearby();
     }
-    const listLimit = Math.max(PAGE_SIZE, Number(keep.list) || PAGE_SIZE);
+    const listLimit = Math.max(PAGE_SIZE, Number(keep.list) || 0, prevShown);
     this._listShown = Math.min(listLimit, views.length);
-    const listAllShown = this._listShown >= views.length;
+    const listAllShown = this._listShown >= views.length && (!remoteOn || r.done);
+    const productTotal = (remoteOn && !r.done) ? Math.max(views.length, Number(r.total) || 0, this._listShown + 1) : views.length;
     // 已展示商品 id（空态兜底展示的同类推荐也计入），底部猜你喜欢只补同场景同品类的其他商品
     const recoExclude = views.slice(0, 60).map(v => v.id).filter(Boolean);
     if (!views.length) (nearbyProducts || []).slice(0, 60).forEach(v => { if (v && v.id) recoExclude.push(String(v.id)); });
@@ -1558,7 +1844,7 @@ Page({
     this.setData({
       platforms, platformTabs, platformLabel, platform, cats, cat, priceBand, distBand, recoPlatform: platform,
       emptyTitle, emptyDesc,
-      products: views.slice(0, listLimit), productTotal: views.length,
+      products: views.slice(0, listLimit), productTotal,
       nearbyProducts, nearbyTitle, nearbySub, nearbyLoading,
       listAllShown, recoExcludeIds: recoExclude.join(','),
       locHint, locHintAction, sortOptions, sortKey, showDist, showFilter: interactive,
@@ -1573,6 +1859,12 @@ Page({
     }, () => {
       this.applyCouponView();
       if (nearbyScope) this._loadNearbyFromServer(nearbyScope);
+      // 本地目录为空时主动拉取当前平台服务端商品
+      if (remoteOn && r && !r.done && !views.length) {
+        setTimeout(() => {
+          if (this._remote === r && this._pageVisible !== false) this._loadRemoteNext();
+        }, 30);
+      }
     });
   },
   /* ===== 机票火车票：仅活动入口，不预选班次日期 ===== */

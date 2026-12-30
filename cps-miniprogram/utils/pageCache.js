@@ -22,7 +22,14 @@ function set(key, data) {
   if (!k || !data) return;
   const rec = { ts: Date.now(), data };
   mem[k] = rec;
-  try { wx.setStorageSync(PREFIX + k, rec); } catch (e) { /* 超出存储上限时仅保留内存缓存 */ }
+  // 异步落盘：快照体积较大，同步写入会卡住 JS 线程（点击跳转变慢），失败时仅保留内存缓存
+  try {
+    if (typeof wx.setStorage === 'function') {
+      wx.setStorage({ key: PREFIX + k, data: rec, fail() {} });
+      return;
+    }
+    wx.setStorageSync(PREFIX + k, rec);
+  } catch (e) { /* 超出存储上限时仅保留内存缓存 */ }
 }
 
 function remove(key) {

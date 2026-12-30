@@ -5,6 +5,10 @@ const { createScheduler } = require('./jobs');
 const cityCatalog = require('./services/cityCatalog');
 
 async function main() {
+  // 独立任务进程（JOBS_ENABLED=true）固定监听独立的内部端口，避免被 --update-env 重置为 API 端口导致重复启动崩溃
+  if (process.env.JOBS_ENABLED === 'true') {
+    process.env.PORT = String(process.env.JOBS_PORT || 3101);
+  }
   const app = await createApp();
   const addr = await app.listen();
   console.log(JSON.stringify({ level: 'info', msg: 'cps-server started', env: app.config.nodeEnv, driver: app.config.dbDriver, host: addr.host, port: addr.port }));

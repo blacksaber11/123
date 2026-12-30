@@ -202,6 +202,31 @@
     }
   } catch (e) { /* 忽略搜索索引增强异常 */ }
 
+  /* ===== 移动端抽屉菜单 ===== */
+  function isMobileNav() {
+    return !!(window.matchMedia && window.matchMedia('(max-width: 900px)').matches);
+  }
+  window.openAdminSide = function () {
+    document.body.classList.add('side-open');
+  };
+  window.closeAdminSide = function () {
+    document.body.classList.remove('side-open');
+  };
+  window.toggleAdminSide = function () {
+    if (!isMobileNav()) return;
+    document.body.classList.toggle('side-open');
+  };
+  document.addEventListener('click', function (e) {
+    const el = e.target && e.target.closest ? e.target.closest('.side-link') : null;
+    if (el) window.closeAdminSide();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') window.closeAdminSide();
+  });
+  window.addEventListener('resize', function () {
+    if (!isMobileNav()) window.closeAdminSide();
+  });
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
       bindSideSearch();

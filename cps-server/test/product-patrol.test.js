@@ -58,6 +58,12 @@ test('商品一致性/最低价巡检：同渠道调价更新、失效下架、�
       priceCents: 3000, origPriceCents: 3900, couponCents: 900,
       createdAt: now - 4000, updatedAt: now - 4000
     }));
+    // 加密令牌 ID（真实平台商品 ID 缺失）：实时查询返回 unsupported，巡检必须跳过而不是误下架
+    await ctx.store.insert('products', 'p_jd_token', productDoc({
+      id: 'p_jd_token', title: '京东令牌ID测试商品', platformItemId: '', itemId: 'JD_ENCRYPTED_TOKEN_XYZ',
+      priceCents: 5000, origPriceCents: 6000, couponCents: 1000,
+      createdAt: now - 4500, updatedAt: now - 4500
+    }));
     // 2) 同款映射：两个实际候选，最低价应为 p_map_b（4000）
     await ctx.store.insert('products', 'p_map_a', productDoc({
       id: 'p_map_a', title: '同款商品A', platform: '唯品会', channelKey: 'vipshop', scene: 'ec',
@@ -124,7 +130,7 @@ test('商品一致性/最低价巡检：同渠道调价更新、失效下架、�
     let res;
     try {
       res = await productPatrol.runProductConsistencyPatrol(ctx, {
-        channels: ['jd'], fetchImpl, samplePerChannel: 10,
+        channels: ['jd'], fetchImpl, samplePerChannel: 10, nowMs: 72_000_000,
         cities: ['南京市'], cityCheckLimit: 1, replenishLimit: 1
       });
     } finally {
@@ -148,6 +154,8 @@ test('商品一致性/最低价巡检：同渠道调价更新、失效下架、�
     const pOffline = await ctx.store.get('products', 'p_jd_offline');
     assert.equal(pOffline.status, 'offline');
     assert.equal(pOffline.offlineReason, 'patrol_not_found');
+    const pToken = await ctx.store.get('products', 'p_jd_token');
+    assert.equal(pToken.status, 'active', '不支持的令牌 ID 实时查询不能误下架商品');
 
     // 同款映射最低价标注（不跨渠道伪造：只取映射内实际商品）
     const mp = await ctx.store.get('same_product_maps', 'map_test_1');
@@ -196,6 +204,47 @@ test('商品一致性/最低价巡检：同渠道调价更新、失效下架、�
     assert.equal(skippedRes.skipped, true);
     assert.equal(skippedRes.reason, 'live_disabled');
     assert.equal(upstreamCalls.length, callsBefore, '真实联调关闭时不应发起上游请求');
+  } finally {
+    try { await app.close(); } catch (e) { /* ignore */ }
+  }
+});
+
+test('直连商品同步：上游仍在售时把历史误下架商品恢复为 active', async () => {
+  const app = await createApp({
+    NODE_ENV: 'test', DB_DRIVER: 'file', DATA_DIR: tmpDir(), HOST: '127.0.0.1', PORT: '0',
+    APP_SECRET: 'test-app-secret-0123456789abcdef', SEED_ADMIN_USERNAME: 'admin', SEED_ADMIN_PASSWORD: '123456',
+    REQUIRE_SIGNED_WRITES: 'true', COOKIE_SECURE: 'false',
+    RATE_LIMIT_GLOBAL: '200000', RATE_LIMIT_LOGIN: '2000', RATE_LIMIT_USER_WRITE: '50000', RATE_LIMIT_ADMIN_WRITE: '50000',
+    RATE_LIMIT_ORDER_PLACE: '5000', RATE_LIMIT_EXCHANGE: '5000', RATE_LIMIT_WITHDRAW: '5000', RATE_LIMIT_REFUND: '5000'
+  });
+  try {
+    const ctx = app.ctx;
+    const now = Date.now();
+    await ctx.store.insert('products', 'jd_100009', productDoc({
+      id: 'jd_100009', title: '恢复测试商品', platformItemId: '100009', itemId: 'JD_ENCRYPTED_TOKEN',
+      status: 'offline', offlineReason: 'patrol_not_found', offlineAt: now - 1000,
+      priceCents: 1000, origPriceCents: 2000, couponCents: 1000,
+      createdAt: now - 2000, updatedAt: now - 1000
+    }));
+    const fakeAdapter = {
+      endpoint: 'https://example.test/jd', requiredFields: [], productPlatform: '京东', productScene: 'ec',
+      async fetchProducts() { return { items: [{ skuId: '100009' }], hasMore: false }; },
+      normalizeProduct() {
+        return {
+          externalId: '100009', skuId: '100009', title: '恢复测试商品',
+          priceCents: 1990, origPriceCents: 2990, couponCents: 1000, commissionCents: 200
+        };
+      }
+    };
+    const channelSync = require('../src/integrations/channelSync');
+    const res = await channelSync.syncChannelProducts(ctx, { key: 'jd', type: 'direct', name: '京东' }, {
+      adapter: fakeAdapter, pageSize: 20, maxPages: 1
+    });
+    assert.equal(res.upserted, 1);
+    const restored = await ctx.store.get('products', 'jd_100009');
+    assert.equal(restored.status, 'active');
+    assert.ok(!restored.offlineReason, '恢复在架后应清理误下架原因');
+    assert.equal(restored.priceCents, 1990);
   } finally {
     try { await app.close(); } catch (e) { /* ignore */ }
   }

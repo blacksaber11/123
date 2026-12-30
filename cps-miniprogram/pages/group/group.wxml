@@ -102,12 +102,9 @@
       <b class="empty-title">暂无商品</b>
       <span class="empty-desc">下拉刷新后再试试</span>
     </view>
-    <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{items.length && items.length < total}}">
+    <view class="end-note {{loadingMore ? 'lm-loading' : ''}}" wx:if="{{items.length}}">
       <view wx:if="{{loadingMore}}" class="lm-spinner"></view>
-      <text wx:else>上拉加载更多</text>
+      <text wx:else>{{feedDone ? '已经到底啦～' : '上拉加载更多'}}</text>
     </view>
   </block>
-  <!-- 列表展示完后按当前分组同一首页分类向下承接“猜你喜欢”（同平台同品类，本地生活不混电商）；大牌总览页使用本地生活团购猜你喜欢 -->
-  <ec-reco wx:if="{{!loading && !brandMode}}" id="ecReco" page-key="groupbuy" seed="{{recoSeed}}"
-    mode="group" home-cat="{{cat}}" platform="{{platform}}" exclude-ids="{{recoExcludeIds}}" />
 </view>

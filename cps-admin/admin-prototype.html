@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>算利聚合 · 运营中台</title>
-<link rel="stylesheet" href="styles.css?v=20261225d">
-<link rel="stylesheet" href="admin-redesign.css?v=20261225d">
+<link rel="stylesheet" href="styles.css?v=20261228c">
+<link rel="stylesheet" href="admin-redesign.css?v=20261228a">
 <script>
 try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.classList.add('no-auth'); } catch (e) { document.documentElement.classList.add('no-auth'); }
 </script>
@@ -23,6 +23,7 @@ try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.clas
   </aside>
   <div class="main">
     <header class="topbar">
+      <button class="side-toggle" id="sideToggle" type="button" aria-label="打开功能菜单" onclick="toggleAdminSide()">☰</button>
       <div class="crumb" id="crumb"></div>
       <div class="right">
         <div class="gsearch">
@@ -91,29 +92,30 @@ try { if (!localStorage.getItem('cps_admin_auth')) document.documentElement.clas
   </div>
 </div>
 <div class="mask-backdrop" id="backdrop"></div>
+<div class="side-backdrop" id="sideBackdrop" onclick="closeAdminSide()"></div>
 <aside class="drawer" id="drawer">
   <div class="drawer-h"><h3 id="drawerTitle">详情</h3><button class="x" onclick="closeDrawer()">✕</button></div>
   <div class="drawer-b" id="drawerBody"></div>
   <div class="drawer-f" id="drawerFoot"></div>
 </aside>
-<script src="admin-api.js?v=20261226d"></script>
+<script src="admin-api.js?v=20261228d"></script>
 <script src="app-core.js?v=20261226d"></script>
 <script src="app-pages-a.js?v=20261225d"></script>
 <script src="app-pages-b.js?v=20261225d"></script>
 <script src="app-pages-c.js?v=20261225d"></script>
 <script src="app-pages-d.js?v=20261225d"></script>
-<script src="admin-live.js?v=20261226d"></script>
+<script src="admin-live.js?v=20261229b"></script>
 <script src="viz.js?v=20261225d"></script>
-<script src="admin-ext-core.js?v=20261226d"></script>
-<script src="admin-ext-roles.js?v=20261225d"></script>
-<script src="admin-ext-emp.js?v=20261225d"></script>
+<script src="admin-ext-core.js?v=20261228d"></script>
+<script src="admin-ext-roles.js?v=20261228g"></script>
+<script src="admin-ext-emp.js?v=20261228b"></script>
 <script src="admin-ext-accounts.js?v=20261225d"></script>
-<script src="admin-ext-dash.js?v=20261225d"></script>
+<script src="admin-ext-dash.js?v=20261228f"></script>
 <script src="admin-ext-analytics.js?v=20261225d"></script>
-<script src="admin-ext-users.js?v=20261225d"></script>
+<script src="admin-ext-users.js?v=20261228f"></script>
 <script src="map-china.js?v=20261225d"></script>
 <script src="admin-ext-map.js?v=20261225d"></script>
 <script src="admin-ext-activities.js?v=20261225d"></script>
-<script src="admin-redesign.js?v=20261226d"></script>
+<script src="admin-redesign.js?v=20261228a"></script>
 </body>
 </html>

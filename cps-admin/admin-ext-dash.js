@@ -224,9 +224,10 @@
       }).join('')}</div>`, { right: `<button class="btn sm" onclick="go('region-overview','m13')">区域经营总览</button>` });
     } else {
       const ld = L.data.leaders || [];
+      const teamCount = (L.data.leaderSummary && Number(L.data.leaderSummary.teams)) || ld.filter(l => l.teamId && l.teamStatus === 'active').length;
       const pendingApps = (D.apps || []).filter(a => ['pending_review', 'pending_pay', 'pending_activate'].includes(a.status)).length;
       roleCard = H.card('角色与代理动态', `<div class="dash-kpis" style="margin-bottom:0;grid-template-columns:repeat(3,minmax(0,1fr))">
-        <div class="dkpi tone-purple"><div class="dkpi-top"><span class="dkpi-ico">团</span><span>团长</span></div><div class="dkpi-val">${ld.length}<small>人</small></div><div class="dkpi-foot">团队运营中</div></div>
+        <div class="dkpi tone-purple"><div class="dkpi-top"><span class="dkpi-ico">团</span><span>团长</span></div><div class="dkpi-val">${ld.length}<small>人</small></div><div class="dkpi-foot">在营团队 ${teamCount} 个</div></div>
         <div class="dkpi tone-amber"><div class="dkpi-top"><span class="dkpi-ico">申</span><span>待处理申请</span></div><div class="dkpi-val">${pendingApps}<small>笔</small></div><div class="dkpi-foot">角色开通申请</div></div>
         <div class="dkpi tone-cyan"><div class="dkpi-top"><span class="dkpi-ico">邀</span><span>邀请关系</span></div><div class="dkpi-val">${(L.data.invites || []).length}<small>条</small></div><div class="dkpi-foot">最近 300 条</div></div>
       </div>`, { right: `<button class="btn sm" onclick="go('role-applications','m13')">角色申请审核</button>` });

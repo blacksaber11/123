@@ -45,6 +45,8 @@ function normSpec(spec = {}) {
     search = { keyword: String(spec.search.keyword).toLowerCase(), fields: spec.search.fields.map(String) };
     // 严格全词命中（粘贴完整商品标题查返利）：所有二元组同时命中，锁定精确商品
     if (spec.search.andTokens === true) search.andTokens = true;
+    // 全文短语精确检索（布尔模式）：每个词按短语 + 连接（AND），避免近似品牌噪音
+    if (spec.search.boolean === true) search.boolean = true;
     // 召回词分组（别名/拼音/同义词/二元组）：词内 OR、词间 AND
     if (Array.isArray(spec.search.tokenGroups)) {
       const groups = spec.search.tokenGroups
@@ -319,9 +321,15 @@ function buildWhere(table, spec) {
         for (const t of tokens) params.push(`%${escapeLike(t)}%`);
       }
     } else if (tableKey(table) === 'products' && keyword.length >= 2) {
-      // 百万商品关键词检索走 ngram 全文索引；单字关键词回退 LIKE
-      clauses.push('MATCH(g_search) AGAINST (? IN NATURAL LANGUAGE MODE)');
-      params.push(keyword);
+      // 百万商品关键词检索走 ngram 全文索引；支持布尔短语精确匹配（避免近似词噪音）；单字关键词回退 LIKE
+      const boolQuery = spec.search.boolean === true ? fulltextBooleanQuery(keyword) : '';
+      if (boolQuery) {
+        clauses.push('MATCH(g_search) AGAINST (? IN BOOLEAN MODE)');
+        params.push(boolQuery);
+      } else {
+        clauses.push('MATCH(g_search) AGAINST (? IN NATURAL LANGUAGE MODE)');
+        params.push(keyword);
+      }
     } else {
       const parts = spec.search.fields.map(f => `${fieldExpr(table, f)} LIKE ?`);
       clauses.push(`(${parts.join(' OR ')})`);
@@ -360,6 +368,15 @@ function assertField(f) {
 function jsonPath(f) { return `$.${assertField(f)}`; }
 function unquote(f) { return `JSON_UNQUOTE(JSON_EXTRACT(doc, '${jsonPath(f)}'))`; }
 function escapeLike(s) { return String(s).replace(/[\\%_]/g, '\\$&'); }
+/** 全文布尔短语检索：每个词用引号按短语匹配并以 + 连接（AND），避免“茶颜悦色”召回“甲颜悦色”等近似噪音 */
+function fulltextBooleanQuery(keyword) {
+  const parts = String(keyword || '').trim()
+    .split(/[\s,，。、;；:：/\\|()（）\[\]【】"'“”‘’!！?？]+/)
+    .map(p => p.replace(/[+\-<>~*@"]/g, ''))
+    .filter(p => p.length >= 2);
+  if (!parts.length) return '';
+  return parts.map(p => `+"${p}"`).join(' ');
+}
 /** 检索词拆分为二元组（与 MySQL ngram 分词口径一致），单字/单词保持原样，最多 12 个 token */
 function likeTokens(keyword) {
   const runs = String(keyword || '').toLowerCase().split(/[\s,，。、;；:：/\\|()（）\[\]【】"'“”‘’!！?？]+/).filter(Boolean);
@@ -393,8 +410,14 @@ function buildMysqlQuery(table, rawSpec) {
   } else if (spec.fulltextOrder && tableKey(table) === 'products' && spec.search && spec.search.keyword.length >= 2) {
     // 关键词检索按全文相关度排序：MySQL 沿全文索引按相关度顺序扫描，凑够 LIMIT 即提前结束，
     // 避免对全部命中行按 sortWeight 做全量 filesort（大关键词从数秒降到百毫秒级）
-    orderSql = ' ORDER BY MATCH(g_search) AGAINST (? IN NATURAL LANGUAGE MODE) DESC, id DESC';
-    orderParams.push(spec.search.keyword);
+    const boolQuery = spec.search.boolean === true ? fulltextBooleanQuery(spec.search.keyword) : '';
+    if (boolQuery) {
+      orderSql = ' ORDER BY MATCH(g_search) AGAINST (? IN BOOLEAN MODE) DESC, id DESC';
+      orderParams.push(boolQuery);
+    } else {
+      orderSql = ' ORDER BY MATCH(g_search) AGAINST (? IN NATURAL LANGUAGE MODE) DESC, id DESC';
+      orderParams.push(spec.search.keyword);
+    }
   } else if (spec.likeSearch && tableKey(table) === 'products' && spec.search && spec.search.keyword.length >= 2) {
     // LIKE 检索：完整关键词命中的商品优先，其余按默认排序权重，保证精确匹配不会被二元组泛命中挤掉
     const haystack = productSearchHaystack(table, spec);

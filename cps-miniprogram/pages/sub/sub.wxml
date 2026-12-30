@@ -113,31 +113,34 @@
         <view><b>¥{{cashYuan}}</b><span>现金余额</span></view>
       </view>
       <view class="sec-head"><b>金豆明细</b><text>共 {{beanFlows.length}} 条</text></view>
-      <view style="display:flex;gap:12rpx;flex-wrap:wrap;margin-bottom:16rpx">
+      <view class="flow-filter-bar">
         <text class="badge {{beanFlowFilter === item.key ? 'orange' : ''}}" wx:for="{{beanFlowFilters}}" wx:key="key" data-key="{{item.key}}" bindtap="setFlowFilter">{{item.label}}</text>
         <text class="badge {{beanFlowRange === '30' ? 'orange' : ''}}" data-range="30" bindtap="setFlowRange">近30天</text>
         <text class="badge {{beanFlowRange === '' ? 'orange' : ''}}" data-range="" bindtap="setFlowRange">全部时间</text>
       </view>
-      <view class="card">
+      <view class="card flow-list">
         <block wx:if="{{beanFlows.length}}">
-          <view class="tx-row" wx:for="{{beanFlows}}" wx:key="id">
-            <view class="tx-ic" style="background:{{item.delta >= 0 ? '#FFF5E2' : '#F1F3F7'}};color:{{item.delta >= 0 ? '#C07B0A' : '#7C8594'}}">
+          <view class="tx-row flow-row" wx:for="{{beanFlows}}" wx:key="id">
+            <view class="tx-ic" style="background:{{item.delta >= 0 ? '#FFF5E2' : '#F1F3F7'}}">
               <icon name="{{item.delta >= 0 ? 'coin' : 'exchange'}}" color="{{item.delta >= 0 ? 'goldDeep' : 'ink2'}}" size="{{30}}" />
             </view>
             <view class="tx-tx">
-              <b>{{item.title}}</b>
-              <span>{{item.timeText}}{{item.refText ? ' · ' + item.refText : ''}} · {{item.statusText}}</span>
-              <span wx:if="{{item.noteText}}">{{item.noteText}}</span>
-              <span>{{item.balanceText ? '余额 ' + item.balanceText + ' 金豆 · ' : ''}}流水号 {{item.id}}</span>
+              <view class="flow-head"><b>{{item.title}}</b><text class="flow-time">{{item.timeText}}</text></view>
+              <view class="flow-meta">
+                <text class="flow-pill {{item.delta >= 0 ? 'in' : 'out'}}">{{item.statusText}}</text>
+                <text wx:if="{{item.refText}}" class="flow-ref">{{item.refText}}</text>
+              </view>
+              <view wx:if="{{item.noteText}}" class="flow-note">{{item.noteText}}</view>
+              <view class="flow-foot"><text wx:if="{{item.balanceText}}">余额 {{item.balanceText}} 金豆 · </text><text class="flow-id">流水 {{item.id}}</text></view>
             </view>
             <view class="tx-amt {{item.delta >= 0 ? 'in' : 'out'}}">{{item.delta >= 0 ? '+' : ''}}{{item.delta}}<text class="st">金豆</text></view>
           </view>
         </block>
-        <view wx:else class="small muted" style="text-align:center;padding:34rpx 0">{{beanFlowFilter || beanFlowRange ? '该筛选条件下暂无金豆明细' : '暂无金豆明细，对应平台订单完成且结算到账后入账'}}</view>
+        <view wx:else class="small muted" style="text-align:center;padding:34rpx 0">{{beanFlowFilter || beanFlowRange ? '该筛选条件下暂无金豆明细' : '暂无金豆明细，对应订单完成且结算到账后入账'}}</view>
       </view>
       <view class="comp-bar">
         <icon name="shield" color="gray" size="{{24}}" />
-        <text>金豆是平台返利记账：对应平台订单完成、过售后期且平台实际收到对应平台结算款后才入账；入账后可兑换现金并申请提现。退款将按实际所得冲正，余额不足时形成负金豆。</text>
+        <text>金豆为返利记账：对应订单完成、过售后期且实际收到结算款后入账；入账后可兑换现金并申请提现。退款将按实际所得冲正，余额不足时形成负金豆。</text>
       </view>
     </block>
 
@@ -196,7 +199,7 @@
           <view class="rc-ic"><icon name="shield" color="{{receiverBound ? 'green' : 'orange'}}" size="{{32}}" /></view>
           <view class="flex1">
             <b class="rc-title">微信收款账户</b>
-            <span wx:if="{{receiverBound}}" class="rc-desc">已绑定微信账户{{receiverOpenidMask ? '（' + receiverOpenidMask + '）' : ''}}，提现将打款到该微信零钱</span>
+            <span wx:if="{{receiverBound}}" class="rc-desc">已绑定微信，提现将打款到微信零钱</span>
             <span wx:else class="rc-desc">提现前请先绑定微信账户，绑定后提现将打款到该微信零钱</span>
           </view>
           <text class="badge {{receiverBound ? 'green' : 'orange'}}">{{receiverBound ? '已绑定' : '未绑定'}}</text>
@@ -357,7 +360,7 @@
         <view class="empty">
           <view class="empty-ic"><icon name="team" color="muted" size="{{48}}" /></view>
           <b class="empty-title">开通推客后可邀请好友</b>
-          <span class="empty-desc">邀请仅用于等级统计，不按人头计酬</span>
+          <span class="empty-desc">好友绑定后 15 天内下单计入归因与等级统计，不按人头计酬</span>
           <button class="btn" bindtap="goOpenPromoter">0 元开通推客</button>
         </view>
       </view>
@@ -365,7 +368,7 @@
         <view class="pk-hero pro">
           <view class="pk-top">
             <view class="pk-av"><icon name="team" color="white" size="{{36}}" /></view>
-            <view class="pk-nm"><b>邀请好友</b><span>邀请仅用于等级统计与成长，不产生人头奖励</span></view>
+            <view class="pk-nm"><b>邀请好友</b><span>15 天内下单计入归因与等级统计，不产生人头奖励</span></view>
           </view>
           <view class="pk-stats">
             <view><span>直邀有效用户</span><b>{{validInvitees}}</b></view>
@@ -379,7 +382,7 @@
             <button class="btn soft xs" style="margin:0" bindtap="copyInviteCode">复制邀请码</button>
           </view>
           <view class="divider"></view>
-          <view class="small muted">好友打开你的小程序邀请卡片并绑定后，将计入直邀人数；仅用于等级统计。</view>
+          <view class="small muted">好友打开你的小程序邀请卡片并绑定后，计入直邀人数；15 天内下单计入归因与等级统计，每次下单续期 15 天，超过 15 天未下单自动解绑。</view>
           <view style="display:flex;gap:14rpx;margin-top:19rpx">
             <button class="btn sm" style="margin:0" open-type="share">转发邀请卡片</button>
             <button class="btn soft sm" style="margin:0" bindtap="copyInvitePath">复制邀请路径</button>
@@ -402,7 +405,7 @@
         </view>
         <view class="tip">
           <icon name="info" color="blue" size="{{26}}" />
-          <text>邀请关系用于等级统计（直邀有效用户）；不按人头计酬。团队邀请另由团长发起，好友需打开链接确认后加入。</text>
+          <text>邀请关系用于 15 天内下单归因与等级统计（直邀有效用户）；不按人头计酬。团队邀请另由团长发起，好友需打开链接确认后加入。</text>
         </view>
       </block>
     </block>
@@ -423,7 +426,7 @@
         <view class="rule-list">
           <view class="rule-item"><text class="rule-no">1</text><text class="rule-tx"><b>普通用户（自购返利）：</b>所有用户通过本平台专属链接自购均可获得返利金豆；是否开通推客、加入团队或角色身份不改变自购返利比例。</text></view>
           <view class="rule-item"><text class="rule-no">2</text><text class="rule-tx"><b>推客（分享返佣）：</b>仅已开通推客分享给好友下单可享，按推客等级约为用户返利的 44% / 56% / 67%（Lv1 / Lv2 / Lv3），等级越高返佣越高；好友本人同时享自购返利；自己分享给自己不重复发放。</text></view>
-          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx"><b>团长（团长管理津贴）：</b>团内团员自购或团员分享产生的订单，团长额外获得约为用户返利的 11%；团长本人购买或本人分享不重复发放；团长自购仍享自购返利。</text></view>
+          <view class="rule-item"><text class="rule-no">3</text><text class="rule-tx"><b>团长（团长管理津贴）：</b>团内团员自购或团员分享产生的订单，团长额外获得该订单（自购返利 + 推客返佣）合计的 5%，约为用户返利的 5%～8.3%；团长本人购买或本人分享不重复发放；团长自购仍享自购返利。</text></view>
           <view class="rule-item"><text class="rule-no">4</text><text class="rule-tx"><b>区域代理（区域代理津贴）：</b>授权城市内本地生活（到店团购、外卖、闪购、酒店、门票等）有效订单，按（用户返利 + 推客返佣 + 团长管理津贴）的 10% 结算，约为用户返利的 10%～18%；代理本人购买或分享不发放，代理兼团长时同一订单只发区域代理津贴、不重复发团长津贴；非本地生活订单不计区域代理津贴。</text></view>
           <view class="rule-item"><text class="rule-no">5</text><text class="rule-tx"><b>员工账号：</b>不展示个人返利、分享佣金、金豆与提现入口；员工消费贡献与拓展贡献归集到所属团长 / 区域代理，由所属组织统一结算。</text></view>
           <view class="rule-item"><text class="rule-no">6</text><text class="rule-tx"><b>单层分享：</b>每单仅一层分享关系，不设二级 / 三级分佣——A 分享给 B、B 再分享给 C 时，C 的订单只归属 B，A 不再获得分佣；平台不按人头计酬、不收入门费。</text></view>
@@ -435,8 +438,8 @@
         <view class="sec-head" style="margin-top:0"><b>有返利的场景</b></view>
         <view class="rule-list">
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>电商隐藏券：</b>京东、淘宝、拼多多等平台精选商品。</text></view>
-          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>外卖红包：</b>美团、淘宝闪购等外卖商品 / 活动；使用通用优惠券（红包 / 神券 / 券包等）的订单除外。</text></view>
-          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>到店团购：</b>美团等到店套餐；大牌在线点单及使用通用优惠券的订单除外。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>外卖红包：</b>美团、淘宝闪购等外卖商品 / 活动，含通用券、红包、神券、赏金红包等优惠券转链下单。</text></view>
+          <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>到店团购：</b>美团等到店套餐；大牌在线点单除外。</text></view>
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>酒店民宿：</b>已接入平台的酒店、民宿、公寓等住宿商品。</text></view>
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>景点门票：</b>已接入平台的景区、乐园、演出等门票商品。</text></view>
           <view class="rule-item"><text class="rule-no">✓</text><text class="rule-tx"><b>闪购 / 即时零售：</b>美团闪购、淘宝闪购等即时零售商品。</text></view>
@@ -451,7 +454,6 @@
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>电影票：</b>电影票、影城通兑券、观影套餐等不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>软件会员购买：</b>视频、音乐、网盘、办公软件等会员充值 / 会员卡券不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>大牌在线点单：</b>团购场景下肯德基、星巴克、瑞幸等品牌在线点单 / 点餐不返金豆。</text></view>
-          <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>通用优惠券订单：</b>外卖 / 团购使用通用优惠券（红包 / 神券 / 券包等）下单不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>打车出行 / 加油：</b>打车券、加油券、充电券等出行类商品不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>快递寄件：</b>快递寄件券、寄件优惠券包等不返金豆。</text></view>
           <view class="rule-item"><text class="rule-no">×</text><text class="rule-tx"><b>其他场景：</b>未在「有返利的场景」列出的其他场景均不返利；风控拦截、异常或退款订单不返利。</text></view>
@@ -520,29 +522,16 @@
           <view class="flex1"><b style="font-size:28rpx">团长招募</b><view class="small muted">在线申请 · 平台审核确认收款后开通并设置有效期</view></view>
           <text class="badge orange">在线申请</text>
         </view>
-        <view class="sec-head"><b>开通流程</b></view>
-        <view class="tree-menu" style="padding-bottom:0">
-          <view class="tree-row" bindtap="goLeaderApplyOnline">
-            <view class="tree-ic" style="background:#FFF3EA"><icon name="idcard" color="orange" size="{{32}}" /></view>
-            <view class="tree-tx"><b>1. 在线提交团长申请</b><span>填写申请信息与手机号/微信号，方便平台审核与联系</span></view>
-            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+        <block wx:if="{{leaderApply && leaderApply.process && leaderApply.process.length}}">
+          <view class="sec-head"><b>开通流程</b></view>
+          <view class="tree-menu" style="padding-bottom:0">
+            <view class="tree-row" wx:for="{{leaderApply.process}}" wx:key="index" bindtap="goLeaderApplyOnline">
+              <view class="tree-ic" style="background:{{item.bg}}"><icon name="{{item.icon}}" color="{{item.color}}" size="{{32}}" /></view>
+              <view class="tree-tx"><b>{{item.title}}</b><span>{{item.desc}}</span></view>
+              <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
+            </view>
           </view>
-          <view class="tree-row" bindtap="goLeaderApplyOnline">
-            <view class="tree-ic" style="background:#EAF2FF"><icon name="shield" color="blue2" size="{{32}}" /></view>
-            <view class="tree-tx"><b>2. 平台审核资质</b><span>平台在后台查看申请并通过手机号或微信号联系你</span></view>
-            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
-          </view>
-          <view class="tree-row" bindtap="goLeaderApplyOnline">
-            <view class="tree-ic" style="background:#E7F8F1"><icon name="headset" color="teal" size="{{32}}" /></view>
-            <view class="tree-tx"><b>3. 付款并上传凭证</b><span>按申请页付款说明完成付款，上传付款凭证等待平台确认收款</span></view>
-            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
-          </view>
-          <view class="tree-row" bindtap="goLeaderApplyOnline">
-            <view class="tree-ic" style="background:#F1EDFF"><icon name="team" color="purple" size="{{32}}" /></view>
-            <view class="tree-tx"><b>4. 开通团长并管理团队</b><span>平台确认收款后开通团长权限并设置有效期，可进入「我的团队」邀请团员</span></view>
-            <view class="tree-chev"><icon name="chev" color="gray" size="{{24}}" /></view>
-          </view>
-        </view>
+        </block>
         <button class="btn block" style="margin-top:24rpx" bindtap="goLeaderApplyOnline">在线申请团长</button>
         <button class="btn" style="margin-top:16rpx" bindtap="openContact">联系客服咨询</button>
         <block wx:if="{{leaderApply && leaderApply.rulesItems && leaderApply.rulesItems.length}}">
@@ -577,7 +566,7 @@
         <view class="pk-hero leader">
           <view class="pk-top">
             <view class="pk-av"><icon name="crown" color="white" size="{{38}}" /></view>
-            <view class="pk-nm"><b>{{leaderData.teamName}}</b><span>团长 · {{leaderData.qualified ? '本月已达标' : '本月考核中'}}</span></view>
+            <view class="pk-nm"><b>{{leaderData.teamName}}</b><span>团长 · {{leaderData.protected ? '首月保护期' : (leaderData.suspended ? '考核暂停中' : (leaderData.qualified ? '本月已达标' : '本月考核中'))}}</span></view>
             <text class="pk-lv">团长</text>
           </view>
           <view class="pk-stats">
@@ -585,38 +574,34 @@
             <view><span>团员下级</span><b>{{leaderData.teamDownlineCount}}<small>人</small></b></view>
             <view><span>本月团队订单</span><b>{{leaderData.monthOrders}}<small>/ {{leaderData.monthTarget}}</small></b></view>
           </view>
-          <view class="leader-meta">
-            <view class="lm-row"><text>我的金豆（可兑换提现）</text><b>{{leaderData.beans}} 金豆 ≈ ¥{{leaderData.beansYuan}}</b></view>
-            <view class="lm-row"><text>团长管理津贴（已入账 / 待结算）</text><b>{{leaderData.awardSettledBeans}} / {{leaderData.awardPendingBeans}} 金豆</b></view>
-            <view class="lm-row"><text>累计团长管理津贴</text><b>{{leaderData.awardTotalBeans}} 金豆</b></view>
-          </view>
         </view>
-        <view class="pk-note">本月达标进度：团队有效订单 {{leaderData.monthOrders}} / {{leaderData.monthTarget}} 单（{{leaderData.qualified ? '已达标' : '考核中'}}）。团长仅可查看本团团员、团员下级与佣金记录，不展示其他团队及平台数据。</view>
+        <view class="pk-note">本月达标进度：团队有效订单 {{leaderData.monthOrders}} / {{leaderData.monthTarget}} 单（{{leaderData.protected ? '首月保护期按达标处理' : (leaderData.suspended ? '考核暂停中' : (leaderData.qualified ? '已达标' : '考核中'))}}）</view>
 
-        <view class="card" style="display:flex;align-items:center;gap:12rpx">
-          <button class="btn xs soft" style="margin:0;flex:1" bindtap="goWithdraw">提现（¥{{leaderData.cashYuan}}）</button>
-          <button class="btn xs soft" style="margin:0;flex:1" data-type="wallet" bindtap="goSub">金豆明细</button>
-          <button class="btn xs soft" style="margin:0;flex:1" data-type="levels" bindtap="goSub">我的等级</button>
-        </view>
-
-        <view class="card" style="display:flex;align-items:center;gap:20rpx" bindtap="goTeamCenter">
-          <view class="tree-ic" style="background:#E7F8F1"><icon name="team" color="teal" size="{{34}}" /></view>
-          <view class="flex1"><b style="font-size:26rpx">我的团队总业绩与排名</b><view class="small muted">查看团队总业绩、我的业绩与团员业绩排名</view></view>
-          <text class="badge orange">查看 ›</text>
-        </view>
-        <view class="card" style="display:flex;align-items:center;gap:20rpx">
-          <view class="tree-ic" style="background:#FFF3EA"><icon name="megaphone" color="orange" size="{{34}}" /></view>
-          <view class="flex1"><b style="font-size:26rpx">邀请好友入团</b><view class="small muted">生成团队邀请，好友确认后成为团员</view></view>
-          <button class="btn xs" style="margin:0" bindtap="inviteTeam" loading="{{acting}}">生成邀请</button>
+        <view class="leader-actions">
+          <button class="la-btn primary" bindtap="goTeamCenter">
+            <view class="la-ic"><icon name="team" color="white" size="{{30}}" /></view>
+            <view class="la-tx"><b>团队业绩</b><span>业绩 · 排名</span></view>
+          </button>
+          <button class="la-btn" bindtap="openTeamManage">
+            <view class="la-ic" style="background:#F1EDFF"><icon name="settings" color="purple" size="{{30}}" /></view>
+            <view class="la-tx"><b>管理团队</b><span>名称 · 公告 · 设置</span></view>
+          </button>
+          <button class="la-btn" bindtap="inviteTeam" loading="{{acting}}">
+            <view class="la-ic" style="background:#FFF3EA"><icon name="megaphone" color="orange" size="{{30}}" /></view>
+            <view class="la-tx"><b>邀请入团</b><span>生成团队邀请</span></view>
+          </button>
         </view>
 
-        <view class="sec-head"><b>我的团员</b><text>共 {{leaderData.members.length}} 人 · 仅展示本团脱敏数据</text></view>
+        <view class="sec-head"><b>我的团员</b><text>共 {{leaderData.members.length}} 人 · 仅展示脱敏数据</text></view>
         <view class="card" wx:if="{{leaderData.members.length}}">
           <block wx:for="{{leaderData.members}}" wx:key="index">
             <view class="member-row" style="padding-bottom:10rpx">
               <view class="m-av" style="background:#F1EDFF;color:#6B4EE6;font-weight:700;font-size:26rpx">{{item.shortName}}</view>
               <view class="m-tx"><b>{{item.name}}</b><span>Lv{{item.level}} 团员 · 订单 {{item.orders}} 单 · 团员佣金 ¥{{item.commission}} · 下级 {{item.downlineCount}} 人</span></view>
-              <text class="badge {{item.orders >= 10 ? 'green' : 'orange'}}">{{item.orders >= 10 ? '活跃' : '本月'}}</text>
+              <view style="display:flex;flex-direction:column;align-items:flex-end;gap:8rpx;flex:none">
+                <text class="badge {{item.orders >= 10 ? 'green' : 'orange'}}">{{item.orders >= 10 ? '活跃' : '本月'}}</text>
+                <button class="btn xs ghost" style="margin:0;height:48rpx;line-height:48rpx;padding:0 16rpx;font-size:20rpx" data-uid="{{item.userId}}" catchtap="removeTeamMember">移除</button>
+              </view>
             </view>
             <view class="down-box" wx:if="{{item.downlines.length}}">
               <view class="small muted" style="margin-bottom:4rpx">团员下级</view>
@@ -628,24 +613,22 @@
             <view wx:else class="small muted" style="margin:0 0 18rpx 76rpx">暂无团员下级</view>
           </block>
         </view>
-        <view wx:else class="card small muted" style="text-align:center;padding:32rpx 0">还没有团员，生成邀请分享给好友吧</view>
-        <view class="small muted" style="padding:0 8rpx 18rpx;line-height:1.65">团员佣金为该团员订单产生的返利汇总；团长管理津贴由平台按规则结算入团长金豆账户。团长不可查看团员手机号、实名、地址等敏感信息。</view>
+        <view wx:else class="card small muted" style="text-align:center;padding:32rpx 0">还没有团员，点击「邀请入团」分享给好友吧</view>
 
-        <view class="sec-head"><b>佣金记录</b><text>按收益来源分类 · 共 {{leaderFlows.length}} 笔</text></view>
+        <view class="sec-head"><b>团长收益记录</b><text>按收益来源分类 · 共 {{leaderFlows.length}} 笔</text></view>
         <scroll-view scroll-x class="flow-cats">
           <text wx:for="{{leaderFlowCats}}" wx:key="key" class="badge {{leaderFlowCat === item.key ? 'orange' : ''}}" data-cat="{{item.key}}" bindtap="setLeaderFlowCat">{{item.label}}</text>
         </scroll-view>
         <view class="card" wx:if="{{leaderFlows.length}}">
           <view class="tx-row" wx:for="{{leaderFlows}}" wx:key="id">
-            <view class="tx-ic" style="background:{{item.positive ? '#E7F8F1' : '#FFF1EE'}};color:{{item.positive ? '#00A36C' : '#E8430C'}}">
+            <view class="tx-ic" style="background:{{item.positive ? '#E7F8F1' : '#FFF1EE'}}">
               <icon name="{{item.cat === 'leader_award' ? 'crown' : (item.positive ? 'coin' : 'clock')}}" color="{{item.positive ? 'teal' : 'brand'}}" size="{{30}}" />
             </view>
             <view class="tx-tx"><b>{{item.title}}</b><span>{{item.timeText}} · 已入账</span></view>
             <view class="tx-amt {{item.positive ? 'in' : ''}}" style="{{item.positive ? '' : 'color:#E8430C'}}">{{item.deltaText}}<text class="st">金豆</text></view>
           </view>
         </view>
-        <view wx:else class="card small muted" style="text-align:center;padding:30rpx 0">暂无佣金记录</view>
-        <view class="tip orange"><icon name="info" color="brand" size="{{26}}" /><text>团长管理津贴按团内有效订单结算入团长金豆账户，可在金豆明细查看、兑换并申请提现；退款 / 售后对应奖励自动冲正。</text></view>
+        <view wx:else class="card small muted" style="text-align:center;padding:30rpx 0">暂无收益记录</view>
       </block>
     </block>
 
@@ -674,11 +657,15 @@
           <view class="leader-meta">
             <view class="lm-row"><text>我的有效订单</text><b>{{teamData.myOrders}} 单</b></view>
             <view class="lm-row"><text>我的业绩</text><b>¥{{teamData.myGmvYuan}}</b></view>
-            <view class="lm-row" wx:if="{{teamData.role === 'member'}}"><text>我在团队中的排名</text><b>第 {{teamData.myRank || '-'}} 名 / 共 {{teamData.totalMembers}} 人</b></view>
+            <view class="lm-row" wx:if="{{teamData.role === 'member' && teamData.showLeaderboard}}"><text>我在团队中的排名</text><b>第 {{teamData.myRank || '-'}} 名 / 共 {{teamData.totalMembers}} 人</b></view>
             <view class="lm-row" wx:if="{{teamData.joinedText}}"><text>{{teamData.role === 'leader' ? '开通时间' : '入团时间'}}</text><b>{{teamData.joinedText}}</b></view>
           </view>
         </view>
         <view class="pk-note">{{teamData.bindingNote}}</view>
+        <view class="card" wx:if="{{teamData.teamDescription || teamData.teamNotice}}">
+          <view wx:if="{{teamData.teamDescription}}" class="small" style="line-height:1.65;margin-bottom:8rpx"><b>团队简介：</b>{{teamData.teamDescription}}</view>
+          <view wx:if="{{teamData.teamNotice}}" class="small" style="line-height:1.65;white-space:pre-wrap"><b>团队公告：</b>{{teamData.teamNotice}}</view>
+        </view>
 
         <block wx:if="{{teamData.role === 'leader'}}">
           <view class="card" style="display:flex;align-items:center;gap:20rpx">
@@ -688,11 +675,17 @@
           </view>
           <view class="card" style="display:flex;align-items:center;gap:12rpx">
             <button class="btn xs soft" style="margin:0;flex:1" bindtap="goLeaderCenter">团长中心</button>
+            <button class="btn xs soft" style="margin:0;flex:1" bindtap="openTeamManage">管理团队</button>
             <button class="btn xs soft" style="margin:0;flex:1" data-type="promo-orders" bindtap="goSub">推广订单</button>
-            <button class="btn xs soft" style="margin:0;flex:1" data-type="wallet" bindtap="goSub">金豆明细</button>
           </view>
         </block>
+        <view class="card" wx:if="{{teamData.role === 'member' && teamData.allowMemberInvite}}" style="display:flex;align-items:center;gap:20rpx">
+          <view class="tree-ic" style="background:#FFF3EA"><icon name="megaphone" color="orange" size="{{34}}" /></view>
+          <view class="flex1"><b style="font-size:26rpx">邀请好友加入团队</b><view class="small muted">团长已开放团员邀请，好友打开邀请卡片确认后即可加入团队</view></view>
+          <button class="btn xs" style="margin:0" bindtap="inviteTeam" loading="{{acting}}">发送邀请</button>
+        </view>
 
+        <block wx:if="{{teamData.role === 'leader' || teamData.showLeaderboard}}">
         <view class="sec-head"><b>团员业绩排名</b><text>按有效订单数排序 · 昵称已脱敏</text></view>
         <view class="card" wx:if="{{teamData.leaderboard.length}}">
           <view class="member-row" wx:for="{{teamData.leaderboard}}" wx:key="rank">
@@ -702,6 +695,8 @@
           </view>
         </view>
         <view wx:else class="card small muted" style="text-align:center;padding:32rpx 0">还没有团员加入，{{teamData.role === 'leader' ? '点击上方「发送邀请」邀请好友吧' : '暂无排名数据'}}</view>
+        </block>
+        <view wx:if="{{teamData.role === 'member' && !teamData.showLeaderboard}}" class="card small muted" style="text-align:center;padding:26rpx 0">团长已关闭团队排行榜展示</view>
         <view class="small muted" style="padding:0 8rpx 18rpx;line-height:1.65">团队总业绩与我的业绩按团队有效订单（已支付、待结算、已结算等未退款订单）统计；排名仅按有效订单数排序，不展示其他团员手机号、实名信息与个人佣金明细。</view>
         <button wx:if="{{teamData.role === 'member'}}" class="btn ghost block" style="margin-bottom:24rpx" bindtap="leaveTeamInTeamCenter" loading="{{acting}}">退出当前团队</button>
       </block>
@@ -910,6 +905,39 @@
     <view class="sheet-actions">
       <button class="btn" bindtap="shareTeamInvite">转发团队邀请给好友</button>
       <button class="btn ghost" bindtap="closeTeamInvite">关闭</button>
+    </view>
+  </view>
+
+  <!-- 弹层：管理团队 -->
+  <view class="sheet-mask" wx:if="{{teamManage}}" bindtap="closeTeamManage"></view>
+  <view class="sheet" wx:if="{{teamManage}}">
+    <view class="sheet-title">管理团队</view>
+    <view class="sheet-sub">设置团队名称、简介、公告与入团规则</view>
+    <view class="sheet-card">
+      <view class="form-item">
+        <label>团队名称</label>
+        <input class="input" value="{{teamManage.name}}" maxlength="20" data-field="name" bindinput="onTeamManageInput" placeholder="2-20个字" />
+      </view>
+      <view class="form-item">
+        <label>团队简介（邀请卡片展示）</label>
+        <textarea class="input" value="{{teamManage.description}}" maxlength="100" data-field="description" bindinput="onTeamManageInput" placeholder="一句话介绍你的团队，最多100字" style="height:120rpx" />
+      </view>
+      <view class="form-item">
+        <label>团队公告（团员可见）</label>
+        <textarea class="input" value="{{teamManage.notice}}" maxlength="200" data-field="notice" bindinput="onTeamManageInput" placeholder="入团须知、活动通知等，最多200字" style="height:160rpx" />
+      </view>
+      <view class="tm-switch-row">
+        <view class="tm-switch-tx"><b>允许团员邀请他人入团</b><span>开启后团员可生成团队邀请；关闭后仅团长可邀请</span></view>
+        <switch checked="{{teamManage.allowMemberInvite}}" color="#FF6A1F" data-field="allowMemberInvite" bindchange="onTeamManageSwitch" />
+      </view>
+      <view class="tm-switch-row">
+        <view class="tm-switch-tx"><b>向团员展示团队排行榜</b><span>关闭后团员仅查看团队与个人业绩，不显示排名</span></view>
+        <switch checked="{{teamManage.showLeaderboard}}" color="#FF6A1F" data-field="showLeaderboard" bindchange="onTeamManageSwitch" />
+      </view>
+    </view>
+    <view class="sheet-actions">
+      <button class="btn" bindtap="saveTeamManage" loading="{{teamManage.saving}}">保存团队设置</button>
+      <button class="btn ghost" bindtap="closeTeamManage">取消</button>
     </view>
   </view>
 </view>

@@ -7,7 +7,7 @@ const rolesSvc = require('../services/roles');
 const financeSvc = require('../services/finance');
 const withdrawSvc = require('../services/withdraw');
 const { getWithdrawRules } = require('../services/config');
-const { forbidden, notFound, yuan } = require('../util');
+const { forbidden, notFound, yuan, maskNickname } = require('../util');
 
 const COOKIE_PARTNER = 'cps_partner_sid';
 const ORDER_STATUS_LABELS = {
@@ -50,6 +50,62 @@ async function loadOrgCities(h, orgType, orgIds) {
   return list;
 }
 
+/** 按区域代理归属查询用户（users.regionAgentId 无二级索引，走 query 下推分页） */
+async function listUsersByAgent(store, agentId, max = 20000) {
+  if (!agentId) return [];
+  const out = [];
+  let offset = 0;
+  const page = 1000;
+  while (out.length < max) {
+    let res;
+    try {
+      res = await store.query('users', { where: { regionAgentId: agentId }, limit: page, offset, orderBy: 'createdAt', orderDir: 'asc', skipCount: true });
+    } catch (e) {
+      if (offset === 0 && typeof store.list === 'function') {
+        return (await store.list('users', { regionAgentId: agentId }).catch(() => [])) || [];
+      }
+      return out;
+    }
+    const items = (res && res.items) || [];
+    out.push(...items);
+    if (items.length < page) break;
+    offset += page;
+  }
+  return out.slice(0, max);
+}
+
+/** 汇总区域代理名下团长团队数量、成员数与团队明细（按 users.regionAgentId 严格归属） */
+async function loadRegionTeams(store, agentIds) {
+  const ids = Array.from(new Set((agentIds || []).filter(Boolean)));
+  const out = [];
+  const seenTeam = new Set();
+  for (const agentId of ids) {
+    const agent = await store.get('region_agents', agentId).catch(() => null);
+    const cityName = (agent && agent.cityName) || '';
+    const leaders = (await listUsersByAgent(store, agentId))
+      .filter(u => u && u.isLeader && u.leaderTeamId && u.role !== 'employee' && u.isEmployee !== true);
+    for (const u of leaders) {
+      if (seenTeam.has(u.leaderTeamId)) continue;
+      const team = await store.get('teams', u.leaderTeamId).catch(() => null);
+      if (!team || team.status !== 'active') continue;
+      seenTeam.add(team.id);
+      const members = (await store.findBy('team_members', 'teamId', team.id).catch(() => []))
+        .filter(m => m.status === 'active' && m.role !== 'leader' && m.userId !== team.leaderId);
+      out.push({
+        teamId: team.id, teamName: team.name || '未命名团队',
+        leaderUserId: u.id, leaderNickname: maskNickname(u.nickname || '团长'),
+        cityName, memberCount: members.length, peopleCount: members.length + 1,
+        status: team.status, allowMemberInvite: team.allowMemberInvite === true,
+        showLeaderboard: team.showLeaderboard !== false,
+        description: team.description || '', notice: team.notice || '',
+        createdAt: team.createdAt || null
+      });
+    }
+  }
+  out.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  return out;
+}
+
 function registerPartnerRoutes(router) {
   /* ---------- 登录 / 会话（与平台管理端共用登录页入口，接口独立） ---------- */
   router.post('/api/partner/auth/login', { auth: 'none', rate: 'login', signed: false, publicWrite: true }, async (h) => {
@@ -90,6 +146,7 @@ function registerPartnerRoutes(router) {
     ]);
     const pendingChangeCount = (await h.ctx.store.findBy('employee_change_requests', 'partnerAccountId', h.partner.id).catch(() => []))
       .filter(r => r.status === 'pending' && r.fromOwnerType === orgType && activeIds.includes(r.fromOwnerId)).length;
+    const regionTeams = orgType === 'region_agent' ? await loadRegionTeams(h.ctx.store, activeIds) : [];
     const selectedCity = cities.find(c => c.id === selectedId) || null;
     const allCityNames = cities.map(c => c.cityName).filter(Boolean);
     return {
@@ -128,12 +185,18 @@ function registerPartnerRoutes(router) {
         contributionCents: summary.contributionCents,
         contributionYuan: summary.contributionYuan
       },
+      teams: {
+        count: regionTeams.length,
+        members: regionTeams.reduce((s, t) => s + (Number(t.memberCount) || 0), 0),
+        items: regionTeams
+      },
       summary
     };
   });
 
   /* ---------- 员工管理（报备 / 列表 / 变更申请） ---------- */
   router.get('/api/partner/employees', { auth: 'partner' }, async (h) => employeesSvc.listPartnerEmployees(h.ctx, h.partner, h.query));
+  router.post('/api/partner/employees/upload', { auth: 'partner', signed: true }, async (h) => employeesSvc.partnerUploadEmployees(h.ctx, h.partner, h.body, h.meta));
   router.post('/api/partner/employees/report', { auth: 'partner', signed: true }, async (h) => employeesSvc.reportEmployees(h.ctx, h.partner, h.body, h.meta));
   router.get('/api/partner/employee-reports', { auth: 'partner' }, async (h) => employeesSvc.listPartnerReports(h.ctx, h.partner, h.query));
   router.post('/api/partner/employees/:id/request-change', { auth: 'partner', signed: true }, async (h) =>
@@ -227,19 +290,19 @@ function registerPartnerRoutes(router) {
       };
       // 本城市全部团长与全部用户（严格按 regionAgentId 归属过滤：每个账号只隶属于一个区域代理）
       const { maskNickname, maskPhone } = require('../util');
-      const bound = (await h.ctx.store.findBy('users', 'regionAgentId', agent.id).catch(() => []))
+      const bound = (await listUsersByAgent(h.ctx.store, agent.id))
         .filter(u => u && u.role !== 'employee' && u.isEmployee !== true);
+      const teams = await loadRegionTeams(h.ctx.store, [agent.id]);
+      const teamByLeader = new Map(teams.map(t => [t.leaderUserId, t]));
       const leaders = [];
       for (const u of bound.filter(x => x.isLeader)) {
-        let teamName = '';
-        if (u.leaderTeamId) {
-          const team = await h.ctx.store.get('teams', u.leaderTeamId).catch(() => null);
-          teamName = (team && team.name) || '';
-        }
+        const tm = teamByLeader.get(u.id) || null;
         leaders.push({
           userId: u.id, nickname: maskNickname(u.nickname || '团长'), phoneMask: maskPhone(u.phone || ''),
           level: Number(u.level) || 1, city: u.city || agent.cityName || '',
-          leaderStatus: u.leaderStatus || 'active', teamName,
+          leaderStatus: u.leaderStatus || 'active', teamName: tm ? tm.teamName : '',
+          teamId: tm ? tm.teamId : null, teamMemberCount: tm ? tm.memberCount : 0,
+          allowMemberInvite: tm ? tm.allowMemberInvite : false,
           expireAt: u.roleExpireAt || null,
           expireDateText: u.roleExpireAt ? new Date(Number(u.roleExpireAt)).toISOString().slice(0, 10) : '',
           createdAt: u.createdAt || null
@@ -253,8 +316,11 @@ function registerPartnerRoutes(router) {
         createdAt: u.createdAt || null
       }));
       return {
-        orgType, agent, kpi, leaders, users,
-        counts: { leaders: leaders.length, users: users.length },
+        orgType, agent, kpi, leaders, users, teams,
+        counts: {
+          leaders: leaders.length, users: users.length,
+          teams: teams.length, teamMembers: teams.reduce((s, t) => s + (Number(t.memberCount) || 0), 0)
+        },
         cities, cityCount: cities.length, selectedAgentId: agent.id,
         cityNames: cities.map(c => c.cityName).filter(Boolean)
       };
@@ -262,6 +328,18 @@ function registerPartnerRoutes(router) {
     const team = await h.ctx.store.get('teams', orgId).catch(() => null);
     const members = (await h.ctx.store.findBy('team_members', 'teamId', orgId).catch(() => [])).filter(m => m.status === 'active');
     return { orgType, team: team ? { id: team.id, name: team.name, status: team.status, leaderId: team.leaderId, createdAt: team.createdAt } : null, memberCount: members.length, cities: [], cityCount: 0 };
+  });
+
+  /* ---------- 对账管理（区域代理津贴 / 员工贡献 / 提现，按月汇总） ---------- */
+  router.get('/api/partner/reconciliation', { auth: 'partner' }, async (h) => {
+    const { orgType, orgId, orgIds, userId } = orgOf(h);
+    const cities = await loadOrgCities(h, orgType, orgIds);
+    const activeIds = cities.length ? cities.map(c => c.id) : orgIds;
+    const selectedId = cities.some(c => c.id === orgId) ? orgId : (activeIds[0] || orgId);
+    return rolesSvc.getPartnerReconciliation(h.ctx, {
+      userId, orgType, orgIds: activeIds, selectedAgentId: selectedId,
+      year: h.query && h.query.year, month: h.query && h.query.month
+    });
   });
 
   /* ---------- 提现（与小程序共用同一余额与提现记录，需登录密码二次确认） ---------- */
@@ -289,4 +367,4 @@ function registerPartnerRoutes(router) {
   });
 }
 
-module.exports = { registerPartnerRoutes };
+module.exports = { registerPartnerRoutes, loadRegionTeams };

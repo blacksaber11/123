@@ -41,9 +41,14 @@ function orderView(o) {
     id: o.id,
     orderNo: o.orderNo || '',
     title: o.title || '订单商品',
+    imageUrl: o.imageUrl || '',
+    productId: o.productId || '',
+    activityId: o.activityId || '',
     platform: o.platform || '精选优惠',
     status: o.status || '',
     statusLabel: o.statusLabel || o.status || '处理中',
+    settlementStage: o.settlementStage || '',
+    nextStep: o.nextStep || '',
     orderTypeLabel: o.orderTypeLabel || '自购',
     payAmount: Number(o.payAmount || 0).toFixed(2),
     rewardText,
@@ -76,12 +81,17 @@ Page({
   },
   onLoad() {
     share.init(this);
-    // 先用上次订单快照秒开列表，再后台静默刷新最新状态，避免进入订单页先空白
-    const cached = pageCache.get(ordersKey());
-    if (cached) {
-      this._hasView = true;
-      this.setData(Object.assign({}, cached, { loading: false, error: '', detail: null }));
-    }
+    // 先用上次订单快照秒开列表：延后恢复，避免 onLoad 同步读存储 + setData 阻塞切 Tab/转场
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      try {
+        const cached = pageCache.get(ordersKey());
+        if (cached) {
+          this._hasView = true;
+          this.setData(Object.assign({}, cached, { loading: false, error: '', detail: null }));
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
   },
   onShow() {
     tabbar.setActive(this, 'orders');
@@ -138,6 +148,19 @@ Page({
     }
   },
   closeDetail() { this.setData({ detail: null }); tabbar.setHidden(this, false); },
+  openOriginalPage() {
+    const d = this.data.detail;
+    if (!d) return;
+    if (d.activityId) {
+      nav.push('/pages/activity/activity?id=' + encodeURIComponent(d.activityId));
+      return;
+    }
+    if (d.productId) {
+      nav.push('/pages/product/product?id=' + encodeURIComponent(d.productId));
+      return;
+    }
+    wx.showToast({ title: '原商品页面已失效', icon: 'none' });
+  },
   goHome() { nav.push('/pages/index/index'); },
   goMine() { nav.push('/pages/mine/mine'); },
   onShareAppMessage() { return share.friend(this, { title: '算利聚合 · 订单返利随时查' }); },

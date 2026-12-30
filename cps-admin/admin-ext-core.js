@@ -104,9 +104,10 @@
       const A = window.AdminAPI;
       if (!A) return Promise.resolve();
       if (page === 'role-plans') {
-        return Promise.all([A.tierPlans(), A.tierPaymentInfo().catch(() => null)]).then(([plans, pay]) => {
+        return Promise.all([A.tierPlans(), A.tierPaymentInfo().catch(() => null), A.recruitContent().catch(() => null)]).then(([plans, pay, recruit]) => {
           this.data.plans = (plans && plans.items) || [];
           this.data.paymentInfo = pay;
+          this.data.recruitContent = recruit || null;
         });
       }
       if (page === 'role-applications') {

@@ -8,6 +8,8 @@ const directJump = require('../../utils/directJump');
 
 // 分组列表分页渲染：每次只 setData 一页（20 条），滚动到底部追加下一页
 const PAGE_SIZE = 20;
+// 本地目录翻完后继续从服务端分页补齐时，每页请求条数
+const SERVER_PAGE_SIZE = 20;
 
 function money(n) {
   const v = Number(n) || 0;
@@ -70,7 +72,8 @@ Page({
     // 上拉加载更多动画：触底再上滑时列表回弹一下 + 文案变旋转圆圈
     loadingMore: false,
     bounce: false,
-    recoSeed: 0
+    recoSeed: 0,
+    feedDone: false
   },
   onLoad(query) {
     share.init(this, query);
@@ -81,36 +84,94 @@ Page({
     this._brand = safeDecode(query && query.brand);
     this._all = [];
     this._shown = 0;
+    // 服务端分页补位状态：本地目录翻完后，继续按同城同平台从服务端无限追加
+    this._serverViews = [];
+    this._feed = null;
+    this._feedKey = '';
+    this._feedSeq = 0;
+    this._feedLoading = false;
     // 大牌详情：点某个品牌窗口进来只展示该品牌的商品；大牌总览页标题为「附近大牌」
     const title = this._brand ? this._brand : (cat === 'brand' ? '附近大牌' : info.name);
     if (wx.setNavigationBarTitle) wx.setNavigationBarTitle({ title });
     this.setData({ cat, name: title, brand: this._brand, recoSeed: Math.floor(Math.random() * 997) + 1 });
-    // 先用上次列表快照秒开，再后台刷新最新数据；但正在按 IP 识别城市时不展示旧城市/旧快照
-    const app0 = getApp();
-    const ipPending = !!(app0 && app0.globalData && app0.globalData.ipPending);
-    const cached = pageCache.get(this._snapKey());
-    if (cached && !ipPending) {
-      this._hasView = true;
-      this.setData(Object.assign({}, cached, {
-        cat, name: title, brand: this._brand,
-        // 沿用快照 seed，刷新后与本机列表顺序一致
-        recoSeed: cached.recoSeed || this.data.recoSeed, loading: false, recoFeedLoading: false
-      }));
-    }
-    this._offUpdate = catalog.onUpdate(() => { this.rebuild(); });
+    // 先用上次列表快照秒开：延后恢复，避免 onLoad 同步读存储 + 大 setData 阻塞跳转转场
+    this._snapTimer = setTimeout(() => {
+      this._snapTimer = null;
+      if (this._unloaded || this._freshRebuilt) return;
+      try {
+        const app0 = getApp();
+        const ipPending = !!(app0 && app0.globalData && app0.globalData.ipPending);
+        const cached = pageCache.get(this._snapKey());
+        if (cached && !ipPending) {
+          this._hasView = true;
+          this.setData(Object.assign({}, cached, {
+            cat, name: title, brand: this._brand,
+            // 沿用快照 seed，刷新后与本机列表顺序一致
+            recoSeed: cached.recoSeed || this.data.recoSeed, loading: false, recoFeedLoading: false
+          }));
+        }
+      } catch (e) { /* 快照异常不影响正常加载 */ }
+    }, 30);
+    this._offUpdate = catalog.onUpdate(() => {
+      if (this._pageVisible === false || this._unloaded || !this._ready) return;
+      this._scheduleRefresh(60);
+    });
   },
   _currentCity() { return ((location.cached() || location.current() || {}).city) || ''; },
   _snapKey() {
     // 快照按「分组 + 品牌 + 当前城市」隔离：切换城市后不复用旧城快照
     return 'group:' + String(this._cat || '') + ':' + String(this._brand || '') + ':' + String(this._currentCity());
   },
+  _saveSnap() {
+    try {
+      const d = this.data;
+      const cap = (arr, n) => (Array.isArray(arr) ? arr.slice(0, n) : []);
+      pageCache.set(this._snapKey(), {
+        cat: d.cat, name: d.name, platform: d.platform, platforms: cap(d.platforms, 12),
+        brandMode: d.brandMode, brandNearby: d.brandNearby, brand: d.brand, brandDeal: d.brandDeal,
+        brands: cap(d.brands, 24), items: cap(d.items, PAGE_SIZE), reco: cap(d.reco, 12),
+        recoTotal: d.recoTotal, recoExcludeIds: d.recoExcludeIds, total: d.total, recoSeed: d.recoSeed,
+        loading: false, recoFeedLoading: false, loadingMore: false, bounce: false, recoDone: false
+      });
+    } catch (e) { /* 忽略快照写入异常 */ }
+  },
   onUnload() {
+    this._unloaded = true;
+    if (this._snapTimer) { clearTimeout(this._snapTimer); this._snapTimer = null; }
+    if (this._refreshTimer) { clearTimeout(this._refreshTimer); this._refreshTimer = null; }
     if (this._offUpdate) { this._offUpdate(); this._offUpdate = null; }
   },
-  async onShow() {
+  onHide() {
+    this._pageVisible = false;
+    if (this._refreshTimer) { clearTimeout(this._refreshTimer); this._refreshTimer = null; }
+  },
+  onReady() {
+    this._ready = true;
+    if (this._pendingShow) {
+      this._pendingShow = false;
+      this._scheduleRefresh(90);
+    }
+  },
+  _scheduleRefresh(delay) {
+    if (this._refreshTimer) return;
+    this._refreshTimer = setTimeout(async () => {
+      this._refreshTimer = null;
+      if (this._pageVisible === false || this._unloaded) return;
+      try { await catalog.load(false); } catch (e) { /* 网络异常保留已有目录 */ }
+      if (this._pageVisible === false || this._unloaded) return;
+      this._freshRebuilt = true;
+      this.rebuild();
+    }, delay == null ? 60 : delay);
+  },
+  onShow() {
+    this._pageVisible = true;
     if (!this._hasView) this.setData({ loading: this.data.items.length === 0 && this.data.brands.length === 0 });
-    await catalog.load(false);
-    this.rebuild();
+    // 首次进入等 onReady（转场结束）后再拉目录与计算列表，避免阻塞跳转动画
+    if (!this._ready) {
+      this._pendingShow = true;
+    } else {
+      this._scheduleRefresh(80);
+    }
   },
   rebuild() {
     const platforms = catalog.homePlatforms();
@@ -135,6 +196,10 @@ Page({
       this._platform = brandPlatform;
       this._all = [];
       this._shown = 0;
+      // 大牌总览不使用主列表服务端补位流，先释放状态
+      this._feed = null;
+      this._feedLoading = false;
+      this._serverViews = [];
       // 下方「猜你喜欢」：先本地秒出首批，再由服务端全量同城商品分页无限追加（刷不完）
       const feedCity = (location.cached() || location.current() || {}).city || '';
       if (!this._recoFeed || this._recoCity !== feedCity) {
@@ -148,13 +213,22 @@ Page({
         loading: false
       });
       this._hasView = true;
-      pageCache.set(this._snapKey(), Object.assign({}, this.data, { loading: false, recoFeedLoading: false, loadingMore: false, bounce: false }));
+      this._saveSnap();
       return;
     }
     // 离开大牌总览（进入品牌详情/其它分组）时释放无限流状态
     this._recoFeed = null;
     this._recoCity = '';
     this._recoAll = [];
+    // 分组上下文（分类/平台/品牌）变化时重置服务端补位流，避免切换后串数据
+    const feedKey = String(this._cat || '') + '|' + String(platform || '') + '|' + String(this._brand || '');
+    if (this._feedKey !== feedKey) {
+      this._feedKey = feedKey;
+      this._feedSeq = (this._feedSeq || 0) + 1;
+      this._feed = null;
+      this._feedLoading = false;
+      this._serverViews = [];
+    }
     const hist = reco.history();
     const seed = this.data.recoSeed || 1;
     let raw = catalog.homeFeed(this._cat).filter(p => p.platform === platform);
@@ -169,17 +243,110 @@ Page({
     // 保留用户已加载的页数，避免后台同步刷新时列表突然收缩
     const keep = Math.min(Math.max(PAGE_SIZE, this._shown || 0), all.length);
     this._shown = keep;
+    // 服务端补位已追加的商品继续保留在列表末尾，避免后台同步刷新把已加载内容清掉
+    const localIds = new Set(all.map(x => String(x.id)));
+    const serverViews = (this._serverViews || []).filter(v => v && !localIds.has(String(v.id)));
+    this._serverViews = serverViews;
     this.setData({
       platforms, platform, brandMode: false, brandDeal, brands: [],
-      items: all.slice(0, keep),
+      items: all.slice(0, keep).concat(serverViews),
       reco: [], recoTotal: 0, recoFeedLoading: false, recoDone: false,
-      // 已展示商品 id：底部猜你喜欢只补同一首页分类的其他商品（同平台同品类）
-      recoExcludeIds: all.slice(0, 60).map(v => v.id).filter(Boolean).join(','),
       total: all.length,
-      loading: false
+      loading: false,
+      feedDone: !!(this._feed && this._feed.done)
     });
     this._hasView = true;
-    pageCache.set(this._snapKey(), Object.assign({}, this.data, { loading: false, recoFeedLoading: false, loadingMore: false, bounce: false }));
+    this._saveSnap();
+  },
+  /** 本地生活各分组对应的服务端场景顺序：本地目录翻完后继续同城同平台分页补齐 */
+  _serverScenes() {
+    const cat = this._cat || '';
+    if (cat === 'food') return ['groupbuy', 'waimai', 'instant'];
+    if (cat === 'fun') return ['groupbuy', 'ticket'];
+    if (cat === 'trip') return ['hotel', 'ticket'];
+    if (cat === 'home') return ['ec'];
+    return ['groupbuy', 'waimai', 'instant', 'hotel', 'ticket'];
+  },
+  _ensureFeed() {
+    if (this._feed) return this._feed;
+    this._feedSeq = (this._feedSeq || 0) + 1;
+    this._feed = {
+      seq: this._feedSeq,
+      scenes: this._serverScenes(),
+      sceneIdx: 0,
+      page: 1,
+      pageSize: SERVER_PAGE_SIZE,
+      loading: false,
+      done: false,
+      seen: new Set((this._all || []).map(x => String(x.id)))
+    };
+    return this._feed;
+  },
+  /** 本地目录已全部展示完：从服务端按场景分页继续追加，支持一直下滑加载 */
+  async loadMoreServerFeed() {
+    if (this._feedLoading || this.data.brandMode || this.data.loading) return;
+    if (!this._all || !this._all.length) return;
+    const feed = this._ensureFeed();
+    if (!feed || feed.loading || feed.done) return;
+    feed.loading = true;
+    this._feedLoading = true;
+    const seq = feed.seq;
+    this.triggerBounce();
+    this.setData({ loadingMore: true });
+    const loc = location.cached() || location.current() || {};
+    const platform = String(this.data.platform || '');
+    (this._all || []).forEach(x => { if (x && x.id) feed.seen.add(String(x.id)); });
+    const added = [];
+    try {
+      let guard = 0;
+      // 单次最多翻若干页：遇到大量已展示商品时跳过，凑够约一屏或真正翻完再渲染
+      while (guard < 6 && !feed.done) {
+        guard += 1;
+        if (seq !== this._feedSeq || this._unloaded) return;
+        const scene = feed.scenes[feed.sceneIdx] || '';
+        if (!scene) { feed.done = true; break; }
+        let res = null;
+        try {
+          res = await API.productsPage({ scene, platform: platform || undefined, page: feed.page, pageSize: feed.pageSize, loc });
+        } catch (e) { return; }
+        if (seq !== this._feedSeq || this._unloaded) return;
+        const raw = (res && Array.isArray(res.items)) ? res.items : [];
+        const norm = raw.map(p => catalog.normalizeProduct(p)).filter(Boolean)
+          .filter(p => p && p.recommendable !== false && (!platform || p.platform === platform) && catalog.isFairPrice(p));
+        norm.forEach(p => {
+          const id = String(p.id || '');
+          if (!id || feed.seen.has(id)) return;
+          feed.seen.add(id);
+          added.push(p);
+        });
+        const pageEnd = !raw.length || raw.length < feed.pageSize;
+        if (pageEnd) {
+          feed.sceneIdx += 1;
+          feed.page = 1;
+          if (feed.sceneIdx >= feed.scenes.length) feed.done = true;
+        } else {
+          feed.page += 1;
+        }
+        if (added.length >= 16 || feed.done) break;
+      }
+      if (seq !== this._feedSeq || this._unloaded) return;
+      if (added.length) {
+        const base = (this.data.items || []).length;
+        const views = added.map((p, i) => Object.assign(cardView(p, false), { rid: 's_' + seq + '_' + (base + i) }));
+        this._serverViews = (this._serverViews || []).concat(views);
+        const patch = {};
+        views.forEach((item, i) => { patch['items[' + (base + i) + ']'] = item; });
+        patch.total = Math.max(Number(this.data.total) || 0, base + views.length);
+        this.setData(patch);
+        this._saveSnap();
+      }
+    } finally {
+      feed.loading = false;
+      if (seq === this._feedSeq) {
+        this._feedLoading = false;
+        if (!this._unloaded) this.setData({ loadingMore: false, feedDone: !!feed.done });
+      }
+    }
   },
   /* ===== 大牌总览页底部「猜你喜欢」：本地生活团购无限流 ===== */
   resetRecoFeed() {
@@ -243,12 +410,17 @@ Page({
           const patch = { recoFeedLoading: false, recoTotal: Math.max(this._recoAll.length, total) };
           views.forEach((item, i) => { patch['reco[' + (base + i) + ']'] = item; });
           this.setData(patch);
-          f.page += 1;
+          // 服务端 total 为近似值，是否翻完只按本页实际条数判断
+          if (!raw.length || raw.length < f.pageSize) {
+            f.sceneIdx += 1;
+            f.page = 1;
+          } else {
+            f.page += 1;
+          }
           break;
         }
         // 本页全是已展示/被过滤商品：继续 next page，翻完切下一个本地生活场景
-        const totalPages = Math.max(1, Math.ceil(total / f.pageSize));
-        if (!raw.length || f.page >= totalPages || raw.length < f.pageSize) {
+        if (!raw.length || raw.length < f.pageSize) {
           f.sceneIdx += 1;
           f.page = 1;
         } else {
@@ -302,13 +474,13 @@ Page({
       const curAll = this._all || [];
       const curShown = this._shown || 0;
       if (curShown < curAll.length) {
-        const next = curAll.slice(curShown, curShown + PAGE_SIZE);
-        const patch = {};
-        next.forEach((item, i) => {
-          patch['items[' + (curShown + i) + ']'] = Object.assign({}, item, { rid: 'g_' + (curShown + i) });
+        const nextShown = Math.min(curAll.length, curShown + PAGE_SIZE);
+        this._shown = nextShown;
+        // 本地目录分页内容始终排在服务端补位商品之前，保持列表顺序稳定
+        this.setData({
+          items: curAll.slice(0, nextShown).concat(this._serverViews || []),
+          loadingMore: false
         });
-        this._shown = curShown + next.length;
-        this.setData(Object.assign(patch, { loadingMore: false }));
       } else {
         this.setData({ loadingMore: false });
       }
@@ -318,15 +490,19 @@ Page({
     // 大牌总览页：底部猜你喜欢（本地生活团购）服务端分页无限加载
     if (this.data.brandMode && !this.data.brand) {
       this.loadMoreRecoAnimated();
+      return;
     }
-    // 有限列表：只展示真实商品，展示完即停止，绝不重复；无限下滑交给底部“猜你喜欢”
+    // 本地目录还有未展示的：先本地分页
     const all = this._all || [];
     if (all.length) {
       const shown = this._shown || 0;
-      if (shown < all.length) this.appendItemsAnimated();
+      if (shown < all.length) {
+        this.appendItemsAnimated();
+        return;
+      }
     }
-    const c = this.selectComponent('#ecReco');
-    if (c && c.loadMore) c.loadMore();
+    // 本地目录全部展示完：继续从服务端按场景分页追加，保证一直能滑出新的商品
+    this.loadMoreServerFeed();
   },
   openBrand(e) {
     const brand = e.currentTarget.dataset.brand || '';

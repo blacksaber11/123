@@ -193,8 +193,8 @@ async function getCommissionConfig(storeOrTx) {
   if (!doc) return { ...normalizeConfig(DEFAULT_CONFIG), configVersion: DEFAULT_CONFIG.version };
   const raw = { ...DEFAULT_CONFIG, ...doc.config };
   let version = Number(doc.version) || 0;
-  // v5 平滑迁移：自购 45%；分享 Lv1/Lv2/Lv3 20%/25%/30%；团长管理津贴 5%；
-  // 区域代理津贴 10%（基数为平台实际分给用户/推客/团长的佣金，不再是订单净佣金 C）；
+  // v5 平滑迁移：自购 45%；分享 Lv1/Lv2/Lv3 20%/25%/30%；团长管理津贴 5%（基数为团内订单自购返利 + 分享佣金）；
+  // 区域代理津贴 10%（基数为自购返利 + 分享佣金 + 团长管理津贴，不再是订单净佣金 C）；
   // 封顶：普通 75%、团内 80%、区域代理城市本地生活 90%（平台至少留存 10%）
   if (version < COMMISSION_CONFIG_VERSION) {
     raw.rSelf = { ...DEFAULT_CONFIG.rSelf };

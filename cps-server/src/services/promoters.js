@@ -113,6 +113,7 @@ async function bindInviterTx(tx, invitee, inviter, { source = 'share_link', meta
   if (!inviterEligible(inviter, now)) return { ok: false, reason: 'NOT_PROMOTER' };
   if (inviter.riskStatus === 'banned' || inviter.riskStatus === 'frozen') return { ok: false, reason: 'INVITER_BLOCKED' };
   if (invitee.riskStatus === 'banned') return { ok: false, reason: 'USER_BLOCKED' };
+  if (invitee.upstreamExempt || invitee.noUpstream || invitee.noInviter) return { ok: false, reason: 'UPSTREAM_EXEMPT' };
   // 先检查当前有效绑定，15 天内未下单的老绑定按过期处理
   const current = await getActiveInviteRelation(tx, invitee.id, now);
   if (current) {
@@ -190,6 +191,7 @@ async function autoBindByPromoter(ctx, user, promoterId, meta = {}, source = 'sh
 
 async function promoterOverview(ctx, user) {
   const { store } = ctx;
+  const nowMs = Date.now();
   const cfg = await getCommissionConfig(store);
   const levels = await getPromoterLevels(store);
   const beanAccount = await store.get('gold_bean_accounts', user.id);
@@ -199,7 +201,7 @@ async function promoterOverview(ctx, user) {
   }
   const orders = Array.from(orderMap.values());
   const shareOrders = orders.filter(o => o.sharerId === user.id && o.buyerId !== user.id);
-  const relations = (await store.findBy('user_relations', 'inviterId', user.id)).filter(r => r.status === 'active');
+  const relations = (await store.findBy('user_relations', 'inviterId', user.id)).filter(r => r.status === 'active' && relationExpiresAtOf(r) > nowMs);
   let validInvitees = 0;
   for (const r of relations) {
     const inviteeOrders = (await store.findBy('orders', 'buyerId', r.inviteeId)).filter(o => isFirstOrderStatus(o.status));
@@ -207,7 +209,7 @@ async function promoterOverview(ctx, user) {
   }
   const member = user.teamId ? (await store.findBy('team_members', 'userId', user.id)).filter(m => m.status === 'active')[0] : null;
   const leaderTeam = user.isLeader ? await store.get('teams', user.leaderTeamId) : null;
-  const currentMonth = monthKey(Date.now());
+  const currentMonth = monthKey(nowMs);
   const monthOrders = orders.filter(o => monthKey(o.creditedAt || o.createdAt) === currentMonth);
   const shareIncomeBeans = shareOrders.reduce((s, o) => {
     const snap = o.commissionSnapshot;
@@ -542,6 +544,78 @@ async function adminLeaderAction(ctx, actor, userId, input, meta = {}) {
   });
 }
 
+function teamSettingsOf(team) {
+  if (!team) return { name: '', description: '', notice: '', allowMemberInvite: false, showLeaderboard: true };
+  return {
+    name: team.name || '我的团队',
+    description: team.description || '',
+    notice: team.notice || '',
+    allowMemberInvite: team.allowMemberInvite === true,
+    showLeaderboard: team.showLeaderboard !== false
+  };
+}
+
+/** 通过邀请码找团队：团长邀请码始终有效；团员邀请码仅在团长开放“团员邀请”时有效 */
+async function findTeamByInviteCode(storeOrTx, rawCode) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) return { team: null, via: null };
+  const byLeader = (await storeOrTx.findBy('teams', 'inviteCode', code)).filter(t => t.status === 'active');
+  if (byLeader.length) return { team: byLeader[0], via: 'leader' };
+  const byMember = (await storeOrTx.findBy('teams', 'memberInviteCode', code)).filter(t => t.status === 'active');
+  if (byMember.length) {
+    const team = byMember[0];
+    if (team.allowMemberInvite !== true) return { team: null, via: 'member_disabled' };
+    return { team, via: 'member' };
+  }
+  return { team: null, via: null };
+}
+
+/** 团长修改团队设置：团队名称、简介、公告、是否允许团员邀请、是否展示团队排行榜 */
+async function updateLeaderTeam(ctx, user, input = {}, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (!fresh.isLeader || fresh.leaderStatus !== 'active') throw forbidden('仅有效团长可管理团队');
+    const team = await tx.get('teams', fresh.leaderTeamId);
+    if (!team || team.status !== 'active') throw notFound('团队不存在');
+    const clean = (v, max) => String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f<>]/g, '').trim().slice(0, max);
+    const name = clean(input.name != null ? input.name : (team.name || ''), 20);
+    if (name.length < 2) throw badRequest('团队名称需为 2-20 个字');
+    const description = input.description !== undefined ? clean(input.description, 100) : String(team.description || '');
+    const notice = input.notice !== undefined ? clean(input.notice, 200) : String(team.notice || '');
+    const allowMemberInvite = input.allowMemberInvite !== undefined ? !!input.allowMemberInvite : team.allowMemberInvite === true;
+    const showLeaderboard = input.showLeaderboard !== undefined ? !!input.showLeaderboard : team.showLeaderboard !== false;
+    const nowMs = Date.now();
+    const patch = { name, description, notice, allowMemberInvite, showLeaderboard, updatedAt: nowMs };
+    await tx.update('teams', team.id, patch, { expectedVersion: team._v });
+    await audit(tx, { action: 'leader_update_team', module: 'users', actor: { type: 'user', id: fresh.id, name: fresh.nickname, role: 'leader' }, target: team.id, detail: { name, allowMemberInvite, showLeaderboard }, ip: meta.ip, requestId: meta.requestId });
+    return { ok: true, teamId: team.id, teamSettings: { ...patch } };
+  });
+}
+
+/** 团员生成团队邀请：需团长在团队设置中开启“允许团员邀请他人入团” */
+async function memberGenerateInvite(ctx, user, meta = {}) {
+  const { store } = ctx;
+  return store.transaction(async (tx) => {
+    const fresh = await tx.get('users', user.id);
+    if (!fresh) throw notFound('用户不存在');
+    const member = (await tx.findBy('team_members', 'userId', fresh.id))
+      .filter(m => m.status === 'active' && m.role !== 'leader' && m.teamId)[0];
+    if (!member) throw forbidden('仅团队成员可生成邀请');
+    const team = await tx.get('teams', member.teamId);
+    if (!team || team.status !== 'active') throw notFound('团队不存在');
+    if (team.allowMemberInvite !== true) throw forbidden('团长暂未开放团员邀请，请联系团长');
+    const inviteCode = team.memberInviteCode || crypto.randomBytes(5).toString('hex').toUpperCase();
+    await tx.update('teams', team.id, { memberInviteCode: inviteCode, updatedAt: Date.now() }, { expectedVersion: team._v });
+    return {
+      teamId: team.id, teamName: team.name, inviteCode, invitedBy: 'member',
+      sharePath: `/join-confirm/${encodeURIComponent(inviteCode)}`,
+      miniPath: `/pages/team-join/team-join?code=${encodeURIComponent(inviteCode)}`,
+      note: '将邀请发送给好友，好友打开后点击同意即可加入团队；加入后与团长的绑定关系长期有效'
+    };
+  });
+}
+
 async function leaderGenerateInvite(ctx, user, meta = {}) {
   const { store } = ctx;
   return store.transaction(async (tx) => {
@@ -553,7 +627,7 @@ async function leaderGenerateInvite(ctx, user, meta = {}) {
     // 邀请链接长期有效（团队关闭或团长取消时失效），不因一段时间未下单重置
     await tx.update('teams', team.id, { inviteCode, inviteExpiresAt: 0, updatedAt: Date.now() });
     return {
-      teamId: team.id, teamName: team.name, inviteCode,
+      teamId: team.id, teamName: team.name, inviteCode, invitedBy: 'leader',
       sharePath: `/join-confirm/${encodeURIComponent(inviteCode)}`,
       miniPath: `/pages/team-join/team-join?code=${encodeURIComponent(inviteCode)}`,
       note: '将邀请发送给好友，好友打开后点击同意即可加入团队；加入后与团长的绑定关系长期有效'
@@ -563,14 +637,18 @@ async function leaderGenerateInvite(ctx, user, meta = {}) {
 
 async function getTeamCard(ctx, code) {
   const { store } = ctx;
-  const inviteCode = String(code || '').trim().toUpperCase();
-  const team = (await store.findBy('teams', 'inviteCode', inviteCode)).filter(t => t.status === 'active')[0];
-  if (!team) throw notFound('团队邀请无效或已失效');
+  const { team, via } = await findTeamByInviteCode(store, code);
+  if (!team) {
+    if (via === 'member_disabled') throw forbidden('该团队暂未开放团员邀请');
+    throw notFound('团队邀请无效或已失效');
+  }
   const leader = await store.get('users', team.leaderId);
   return {
     teamId: team.id,
     teamName: team.name,
-    leaderNickname: maskNickname(leader.nickname),
+    leaderNickname: leader ? maskNickname(leader.nickname) : '团长',
+    teamDescription: team.description || '',
+    invitedBy: via || 'leader',
     benefits: ['团内分享佣金更有优势', '自购返现规则入团不变', '入团不收费', '加入后与团长绑定长期有效，不因一段时间未下单解除'],
     rules: { lockDays: 30, exitCooldownDays: 30, oneTeamOnly: true },
     agreementNote: '需勾选「我已阅读并同意《团规》与信息授权」后确认加入',
@@ -585,11 +663,15 @@ async function joinTeam(ctx, user, input, meta = {}) {
   const code = String(input.inviteCode || '').trim().toUpperCase();
   return store.transaction(async (tx) => {
     const fresh = await tx.get('users', user.id);
+    if (fresh.upstreamExempt || fresh.noUpstream || fresh.teamJoinBlocked) throw forbidden('该账号不参与任何团队归属');
     if (!fresh.opened) throw badRequest('请先 0 元开通推客后再确认入团');
     if (!fresh.realNameVerified) throw badRequest('请先完成实名认证');
     if (fresh.riskStatus !== 'normal') throw forbidden('账号存在风控限制，暂不可入团');
-    const team = (await tx.findBy('teams', 'inviteCode', code)).filter(t => t.status === 'active')[0];
-    if (!team) throw notFound('团队邀请无效或已失效');
+    const { team, via } = await findTeamByInviteCode(tx, code);
+    if (!team) {
+      if (via === 'member_disabled') throw forbidden('该团队暂未开放团员邀请');
+      throw notFound('团队邀请无效或已失效');
+    }
     if (fresh.isLeader) throw conflict('团长不可加入其他团队');
     if (team.leaderId === fresh.id) throw badRequest('不可加入自己的团队');
     const nowMs = Date.now();
@@ -641,7 +723,9 @@ async function leaderCenter(ctx, user) {
   const cfg = await getCommissionConfig(store);
   const team = fresh.leaderTeamId ? await store.get('teams', fresh.leaderTeamId) : null;
   if (!team) throw notFound('团队不存在');
-  const members = (await store.findBy('team_members', 'teamId', team.id)).filter(m => m.status === 'active');
+  // 仅统计实际团员，不把团长自身的 team_members 记录混入团员列表 / 人数
+  const members = (await store.findBy('team_members', 'teamId', team.id))
+    .filter(m => m.status === 'active' && m.role !== 'leader' && m.userId !== fresh.id);
   const teamOrders = await store.findBy('orders', 'teamId', team.id);
   const teamMemberFlows = await Promise.all(members.map(m => store.findBy('profit_flows', 'userId', m.userId)));
   const memberViews = [];
@@ -656,7 +740,7 @@ async function leaderCenter(ctx, user) {
       .filter(f => (f.type === 'buyer_self' || f.type === 'share') && f.teamId === team.id)
       .reduce((sum, f) => sum + (f.amountCents || 0), 0);
     // 团员下级：团员通过专属链接 / 邀请码直接邀请的好友（仅脱敏展示昵称、等级、是否有效）
-    const downRels = (await store.findBy('user_relations', 'inviterId', m.userId)).filter(r => r.status === 'active');
+    const downRels = (await store.findBy('user_relations', 'inviterId', m.userId)).filter(r => r.status === 'active' && relationExpiresAtOf(r) > nowMs);
     const downlines = [];
     for (const rel of downRels.slice(0, 30)) {
       const du = await store.get('users', rel.inviteeId).catch(() => null);
@@ -687,6 +771,7 @@ async function leaderCenter(ctx, user) {
   const status = fresh.leaderStatus === 'active' ? (qualifiedNow ? (fresh.protectedMonth === mk ? 'protected' : 'qualified') : 'pending_review') : fresh.leaderStatus;
   return {
     leader: { isLeader: true, status, teamId: team.id, teamName: team.name, inviteCode: team.inviteCode, protectedMonth: fresh.protectedMonth || null },
+    teamSettings: teamSettingsOf(team),
     monthlyProgress: {
       month: mk,
       teamOrders: monthTeamOrders.length,
@@ -724,14 +809,21 @@ async function leaderRemoveMember(ctx, user, memberUserId, input, meta = {}) {
     if (!leader.isLeader || leader.leaderStatus !== 'active') throw forbidden('仅有效团长可管理团员');
     const team = await tx.get('teams', leader.leaderTeamId);
     if (!team || team.status !== 'active') throw notFound('团队不存在');
-    const member = (await tx.findBy('team_members', 'teamId', team.id)).filter(m => m.userId === memberUserId && m.status === 'active')[0];
+    if (!memberUserId || memberUserId === leader.id) throw badRequest('不可移除团长本人');
+    const targetUser = await tx.get('users', memberUserId).catch(() => null);
+    const member = (await tx.findBy('team_members', 'teamId', team.id))
+      .filter(m => m.userId === memberUserId && m.status === 'active' && m.role !== 'leader')[0];
     if (!member) throw notFound('团员不存在或已退出');
     const nowMs = Date.now();
+    const cooldownDays = 30;
     await tx.update('team_members', member.id, { status: 'removed', leftAt: nowMs, removedBy: leader.id, removeReason: reason.slice(0, 200) });
     await tx.update('users', memberUserId, { teamId: null, updatedAt: nowMs });
-    await notify(tx, memberUserId, 'team_removed', '已被移出团队', `您已被移出团队，原因：${reason}。如有异议可通过客服工单申诉，30 天内不可加入新团队`);
-    await audit(tx, { action: 'leader_remove_member', module: 'users', actor: { type: 'user', id: leader.id, name: leader.nickname, role: 'leader' }, target: memberUserId, detail: { teamId: team.id, reason }, ip: meta.ip, requestId: meta.requestId });
-    return { ok: true, removed: true, note: '已移除并通知团员；团员可通过客服工单申诉' };
+    await notify(tx, memberUserId, 'team_removed', '已被移出团队', `您已被移出团队，原因：${reason}。如有异议可通过客服工单申诉，${cooldownDays} 天内不可加入新团队`);
+    await audit(tx, { action: 'leader_remove_member', module: 'users', actor: { type: 'user', id: leader.id, name: leader.nickname, role: 'leader' }, target: memberUserId, detail: { teamId: team.id, reason, cooldownDays }, ip: meta.ip, requestId: meta.requestId });
+    return {
+      ok: true, removed: true, memberUserId, memberNickname: targetUser ? maskNickname(targetUser.nickname || '团员') : '团员',
+      cooldownDays, note: `已移除并通知团员；团员 ${cooldownDays} 天内不可加入新团队，可通过客服工单申诉`
+    };
   });
 }
 
@@ -790,7 +882,9 @@ async function teamOverview(ctx, user) {
       rules: { bindingNote: '加入团队后与团长的绑定关系长期有效，不因一段时间未下单自动解除' }
     };
   }
-  const memberRows = (await store.findBy('team_members', 'teamId', team.id)).filter(m => m.status === 'active' && m.role !== 'leader');
+  const memberRows = (await store.findBy('team_members', 'teamId', team.id)).filter(m => m.status === 'active' && m.role !== 'leader' && m.userId !== team.leaderId);
+  const settings = teamSettingsOf(team);
+  const canSeeLeaderboard = role === 'leader' || settings.showLeaderboard !== false;
   const teamOrders = await store.findBy('orders', 'teamId', team.id);
   const valid = (teamOrders || []).filter(o => o && ['paid', 'verifying', 'pending_review', 'completed', 'credited'].indexOf(o.status) >= 0);
   const gmvOf = (list) => list.reduce((s, o) => s + (Number(o.payAmountCents) || 0), 0);
@@ -819,14 +913,19 @@ async function teamOverview(ctx, user) {
     role,
     teamId: team.id,
     teamName: team.name || '我的团队',
+    teamDescription: settings.description,
+    teamNotice: settings.notice,
+    allowMemberInvite: settings.allowMemberInvite,
+    showLeaderboard: canSeeLeaderboard,
+    teamSettings: settings,
     leaderNickname: leader ? maskNickname(leader.nickname || '团长') : '团长',
     joinedAt: role === 'leader' ? (fresh.leaderApprovedAt || fresh.roleStartAt || null) : (member ? (member.joinedAt || null) : null),
     teamStats: { memberCount: rows.length, orders: valid.length, gmvCents: totalGmv, gmvYuan: yuan(totalGmv) },
     myStats: {
       orders: myStat.orders, gmvCents: myStat.gmvCents, gmvYuan: yuan(myStat.gmvCents),
-      rank: role === 'member' && myRow ? myRow.rank : null, totalMembers: rows.length
+      rank: (role === 'member' && canSeeLeaderboard && myRow) ? myRow.rank : null, totalMembers: rows.length
     },
-    leaderboard: rows.slice(0, 10).map(r => ({ rank: r.rank, nickname: r.nickname, level: r.level, orders: r.orders, isMe: r.userId === fresh.id })),
+    leaderboard: canSeeLeaderboard ? rows.slice(0, 10).map(r => ({ rank: r.rank, nickname: r.nickname, level: r.level, orders: r.orders, isMe: r.userId === fresh.id })) : [],
     inviteCode: role === 'leader' ? (team.inviteCode || '') : '',
     visibility: {
       scope: role === 'leader' ? 'own_team_summary' : 'own_team_member_summary',
@@ -922,7 +1021,7 @@ async function evaluatePromoterUpgrade(ctx, userId, actor, meta = {}) {
     const validOrders = orders.length;
     const acc = await tx.get('gold_bean_accounts', userId);
     const totalBeans = acc ? Math.max(0, acc.totalEarnedBeans || 0) : 0;
-    const relations = (await tx.findBy('user_relations', 'inviterId', userId)).filter(r => r.status === 'active');
+    const relations = (await tx.findBy('user_relations', 'inviterId', userId)).filter(r => r.status === 'active' && relationExpiresAtOf(r) > Date.now());
     let validInvitees = 0;
     for (const r of relations) {
       const o = (await tx.findBy('orders', 'buyerId', r.inviteeId)).filter(x => isFirstOrderStatus(x.status))[0];
@@ -1064,8 +1163,8 @@ module.exports = {
   createPromoterLink, createClick, bindInvite, bindInviterTx, bindByShareClick, autoBindByPromoter,
   getActiveInviteRelation, touchInviteRelationOnOrder, relationExpiresAtOf, INVITE_WINDOW_DAYS,
   leaderApplyProgress, registerLeaderContact,
-  adminLeaderAction, leaderGenerateInvite, getTeamCard, joinTeam, leaveTeam, leaderCenter,
-  leaderRemoveMember, currentTeam, teamOverview,
+  adminLeaderAction, leaderGenerateInvite, memberGenerateInvite, updateLeaderTeam, getTeamCard, joinTeam, leaveTeam, leaderCenter,
+  leaderRemoveMember, currentTeam, teamOverview, teamSettingsOf,
   runLeaderMonthlyReview, evaluatePromoterUpgrade, adminAdjustPromoterLevel, adminSetUserCommissionOverride, listPromoters,
   publicTeamMember
 };

@@ -87,8 +87,9 @@
       });
     },
     'us-list': function () {
-      return settle(AdminAPI.users({ pageSize: 500 })).then(r => {
+      return Promise.all([settle(AdminAPI.users({ pageSize: 500 })), settle(AdminAPI.leaders())]).then(([r, lds]) => {
         if (r.ok) { this.data.users = r.v.items || []; this.data.usersTotal = r.v.total || this.data.users.length; }
+        if (lds.ok) { this.data.leaders = lds.v.leaders || []; this.data.leaderApplies = lds.v.applies || []; this.data.leaderSummary = lds.v.summary || null; this.data.teamGroups = lds.v.byAgent || []; }
         return this.data;
       });
     },
@@ -97,7 +98,7 @@
         const d = this.data;
         if (prs.ok) { d.promoters = prs.v.items || []; d.promotersTotal = prs.v.total || d.promoters.length; }
         if (rpr.ok) d.reportPromoters = Array.isArray(rpr.v) ? rpr.v : [];
-        if (lds.ok) { d.leaders = lds.v.leaders || []; d.leaderApplies = lds.v.applies || []; }
+        if (lds.ok) { d.leaders = lds.v.leaders || []; d.leaderApplies = lds.v.applies || []; d.leaderSummary = lds.v.summary || null; d.teamGroups = lds.v.byAgent || []; }
         if (invs.ok) d.invites = Array.isArray(invs.v) ? invs.v : (invs.v.items || []);
         return d;
       });
@@ -191,7 +192,7 @@
         if (alerts.ok) d.alerts = Array.isArray(alerts.v) ? alerts.v : (alerts.v.items || []);
         if (us.ok) { d.users = us.v.items || []; d.usersTotal = us.v.total || d.users.length; }
         if (prs.ok) { d.promoters = prs.v.items || []; d.promotersTotal = prs.v.total || d.promoters.length; }
-        if (lds.ok) { d.leaders = lds.v.leaders || []; d.leaderApplies = lds.v.applies || []; }
+        if (lds.ok) { d.leaders = lds.v.leaders || []; d.leaderApplies = lds.v.applies || []; d.leaderSummary = lds.v.summary || null; d.teamGroups = lds.v.byAgent || []; }
         if (invs.ok) d.invites = Array.isArray(invs.v) ? invs.v : (invs.v.items || []);
         if (audits.ok) d.auditLogs = (audits.v.items || []);
         d.errors = [chs, rov, rch, rpr, ords, wds, tks, alerts, us, prs, lds, invs, audits].filter(x => !x.ok).map(x => (x.e && x.e.message) || '加载失败');
@@ -2032,10 +2033,10 @@
       ${H.field('自购返利比例（%，所有等级/用户统一）', `<input class="input" id="cf_self" type="number" step="0.1" min="0" max="50" value="${bpsPct(cfg.rSelf && cfg.rSelf[1])}">`, '默认 45%；未开通推客也可享，开通推客/加团/角色身份后自购不变')}
       ${rateRowHtml('分享返佣（%，Lv1/Lv2/Lv3）', cfg.rShareNormal || cfg.rShare, 'cf_share_normal')}
       ${rateRowHtml('团内分享返佣（%，Lv1/Lv2/Lv3）', cfg.rShareTeam || cfg.rShare, 'cf_share_team')}
-      ${H.field('团长管理津贴（%）', `<input class="input" id="cf_leader" type="number" step="0.1" min="0" max="30" value="${bpsPct(cfg.rLeader)}">`, '默认 5%，按团员订单净佣金 C；团长本人购买/分享不叠加')}
-      ${H.field('区域代理津贴（%）', `<input class="input" id="cf_regional" type="number" step="0.1" min="0" max="15" value="${bpsPct(cfg.rRegional)}">`, '默认 10%，基数为平台实际分给用户/推客/团长的佣金（自购返利+分享佣金+团长管理津贴），不是订单净佣金 C 或平台留存；代理本人购买/分享不发放')}
+      ${H.field('团长管理津贴（%）', `<input class="input" id="cf_leader" type="number" step="0.1" min="0" max="30" value="${bpsPct(cfg.rLeader)}">`, '默认 5%，基数为团内订单的自购返利 + 分享佣金合计（不再按订单净佣金 C）；团长本人购买/分享不叠加')}
+      ${H.field('区域代理津贴（%）', `<input class="input" id="cf_regional" type="number" step="0.1" min="0" max="15" value="${bpsPct(cfg.rRegional)}">`, '默认 10%，基数为自购返利 + 分享佣金 + 团长管理津贴合计，不是订单净佣金 C 或平台留存；代理本人购买/分享不发放；津贴不计入小程序金豆，在区域代理工作台对账并按约定结算')}
       ${H.field('普通订单封顶（%）', `<input class="input" id="cf_cap_normal" type="number" step="0.1" min="50" max="90" value="${bpsPct(cfg.capNormalBps || 7500)}">`, '默认 75% C（自购45%+分享30%）；平台留存 ≥ 25% C')}
-      ${H.field('团内订单封顶（%）', `<input class="input" id="cf_cap_team" type="number" step="0.1" min="50" max="90" value="${bpsPct(cfg.capTeamBps || 8000)}">`, '默认 80% C（自购45%+分享30%+团长5%）；平台留存 ≥ 20% C')}
+      ${H.field('团内订单封顶（%）', `<input class="input" id="cf_cap_team" type="number" step="0.1" min="50" max="90" value="${bpsPct(cfg.capTeamBps || 8000)}">`, '默认 80% C（自购45%+分享30%+团长津贴约3.75%）；平台留存 ≥ 20% C')}
       ${H.field('区域代理城市订单封顶（%）', `<input class="input" id="cf_cap_regional" type="number" step="0.1" min="50" max="90" value="${bpsPct(cfg.capRegionalBps || 9000)}">`, '默认 90% C；平台至少留存 10% C')}
       ${H.field('团长体系开关', `<label class="small"><input type="checkbox" id="cf_leader_enabled" ${cfg.leaderSystemEnabled !== false ? 'checked' : ''}> 开启团长管理奖与团内订单规则</label>`, '关闭时团内订单退回普通规则')}
       ${H.field('活动加码系数（%）', `<input class="input" id="cf_activity" type="number" step="0.1" min="0" max="10" value="${bpsPct(cfg.activityRateBps)}">`, '0~10%，默认 0')}
@@ -2074,7 +2075,7 @@
       H.notice('真实接口：GET/PUT /api/admin/configs/commission、GET/PUT /api/admin/configs/promoter-levels、POST /api/admin/configs/rollback。个人专属佣金在「推客管理」中按人设置。', 'blue') +
       H.grid(cfgCard, levelsCard, '', 'grid-2') +
       versionsCard +
-      H.note('分润硬约束（v5 单层分佣）：自购返利所有用户统一 45% C；分享返佣 Lv1/Lv2/Lv3 20%/25%/30% C；团长管理津贴 5%（团员订单净佣金 C，团长本人购买/分享不发）；区域代理津贴 10%（基数为平台实际分给用户/推客/团长的佣金：自购返利 + 分享佣金 + 团长管理津贴，不是订单净佣金 C 或平台留存；代理本人购买/分享不发，兼团长不重复发团长津贴）；普通订单整链 ≤ 75% C，团内订单 ≤ 80% C，区域代理城市本地生活订单 ≤ 90% C（平台至少留存 10%）；电影票、软件会员、大牌在线点单、外卖/团购通用优惠券下单整单不返利；A→B→C 仅 B 与 C 订单有关，无二级分佣。');
+      H.note('分润硬约束（v5 单层分佣）：自购返利所有用户统一 45% C；分享返佣 Lv1/Lv2/Lv3 20%/25%/30% C；团长管理津贴 5%（团员订单净佣金 C，团长本人购买/分享不发）；区域代理津贴 10%（基数为平台实际分给用户/推客/团长的佣金：自购返利 + 分享佣金 + 团长管理津贴，不是订单净佣金 C 或平台留存；代理本人购买/分享不发，兼团长不重复发团长津贴）；普通订单整链 ≤ 75% C，团内订单 ≤ 80% C，区域代理城市本地生活订单 ≤ 90% C（平台至少留存 10%）；电影票、软件会员、大牌在线点单、打车加油、快递寄件等整单不返利（外卖/团购优惠券转链下单正常返利）；A→B→C 仅 B 与 C 订单有关，无二级分佣。');
   };
   window.adminPublishCommission = async function () {
     const selfPct = readPctBps('cf_self');
@@ -2325,10 +2326,18 @@
     const rows = defs.map(d => {
       const rep = reportPools[d.key] || {};
       const poolChannels = (d.channels || []).map(c => `${c.connected ? '●' : '○'}${esc(c.name)}${c.connected ? '' : '（' + esc(c.status || 'pending') + '）'}`).join(' / ');
-      const rank = (rep.channels || []).map((c, i) => `${i === 0 ? '★' : String(i + 1)} ${esc(c.name)} ${c.score}分${c.validCount ? `（${c.validCount}品` : '（无数据'}${c.overlapGroups ? `，同款胜${c.winGroups}/${c.overlapGroups}` : ''}）`).join('<br>');
+      let eligibleIdx = 0;
+      const rank = (rep.channels || []).map((c) => {
+        if (c.eligible === false) {
+          const why = (c.excludedReasons || []).map(esc).join('；');
+          return `<span class="muted">✕ ${esc(c.name)} 硬前置淘汰${why ? '：' + why : ''}</span>`;
+        }
+        eligibleIdx += 1;
+        return `${eligibleIdx === 1 ? '★' : String(eligibleIdx)} ${esc(c.name)} ${c.score}分${c.validCount ? `（${c.validCount}品` : '（无数据'}${c.overlapGroups ? `，同款胜${c.winGroups}/${c.overlapGroups}` : ''}）`;
+      }).join('<br>');
       const winnerHtml = rep.winner
         ? `${H.badge('推荐 ' + (rep.winnerName || rep.winner), 'ok')}<div class="small muted">综合 ${rep.winnerScore} 分</div>`
-        : (rep.status === 'pending' ? H.badge('待接入', 'warn') : (rep.status ? H.badge('暂无供给', 'off') : '<span class="small muted">未比较</span>'));
+        : (rep.status === 'blocked' ? H.badge('前置淘汰', 'danger') : (rep.status === 'pending' ? H.badge('待接入', 'warn') : (rep.status ? H.badge('暂无供给', 'off') : '<span class="small muted">未比较</span>')));
       return H.tr([
         `<label><input type="checkbox" id="pool_en_${escAttr(d.key)}" ${d.enabled ? 'checked' : ''}> 启用</label><div class="small muted">${esc(d.key)}</div>`,
         `<span class="strong">${esc(d.name)}</span><div class="small muted">${esc(d.scene)}${d.platform ? ' · ' + esc(d.platform) : ''}</div>`,
@@ -2341,10 +2350,10 @@
     }).join('');
     const historyRows = ((st.report && st.report.history) || []).slice().reverse().map(h => H.tr([
       dt(h.at), `${h.compared} 组`,
-      (h.winners || []).slice(0, 8).map(w => `${esc(w.key)}：${w.winner ? esc(w.winner) : '-'}${w.status === 'pending' ? '(待接入)' : ''}`).join(' · ')
+      (h.winners || []).slice(0, 8).map(w => `${esc(w.key)}：${w.winner ? esc(w.winner) : '-'}${w.status === 'pending' ? '(待接入)' : (w.status === 'blocked' ? '(前置淘汰)' : '')}`).join(' · ')
     ])).join('');
     const lastGenerated = st.report && st.report.generatedAt ? dt(st.report.generatedAt) : '';
-    return H.head('渠道池比较', '按「功能场景 + 平台」定时抽样比较渠道池内各渠道的价格竞争力、净佣金、商品覆盖、同款胜率与稳定性，自动给出最优渠道推荐；未接入渠道自动跳过，新渠道连接后下一周期自动纳入', [
+    return H.head('渠道池比较', '按「功能场景 + 平台」定时抽样比较渠道池内各渠道的价格竞争力、净佣金、商品覆盖、同款胜率与稳定性，自动给出最优渠道推荐；评优前先做硬前置筛查：渠道必须已接入且可售、开通该场景、配置齐全、具备商品回传 + 转链/归因 + 订单回传完整链路、巡检健康，任一不满足直接淘汰且不产生 winner', [
       `<button class="btn" onclick="AdminLive.refresh()">刷新</button>`,
       `<button class="btn" onclick="adminSaveChannelPool()">保存设置</button>`,
       `<button class="btn" onclick="adminRunChannelPool(false)">运行到期比较</button>`,
@@ -2381,7 +2390,7 @@
       .map(([k, l]) => `<option value="${k}" ${curPreset === k ? 'selected' : ''}>${l}</option>`).join('');
     const startVal = curPreset === 'all' ? '' : chProfitDateInput(pf.start);
     const endVal = curPreset === 'all' ? '' : chProfitDateInput(pf.end);
-    const statusLabel = { compared: ['多渠道比较', 'ok'], single: ['单渠道供给', 'info'], pending: ['待接入', 'warn'], empty: ['暂无供给', 'off'], error: ['比较失败', 'danger'], never: ['未比较', 'off'] };
+    const statusLabel = { compared: ['多渠道比较', 'ok'], single: ['单渠道供给', 'info'], pending: ['待接入', 'warn'], blocked: ['前置淘汰', 'danger'], empty: ['暂无供给', 'off'], error: ['比较失败', 'danger'], never: ['未比较', 'off'] };
     const kindLabel = { initial: ['首次确定', 'ok'], switch: ['更换渠道', 'warn'], cleared: ['清空 / 回落', 'off'] };
     const triggerLabel = { auto: '自动比较', manual: '人工调整', baseline: '初始化' };
     const poolRows = pools.map(p => {
